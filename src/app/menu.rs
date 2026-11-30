@@ -52,6 +52,9 @@ pub(crate) enum MenuAction {
     FindPrevious,
     ClearScrollback,
     SelectTheme(&'static str),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     ScrollToTop,
     ScrollToBottom,
     PreviousTab,
@@ -104,6 +107,9 @@ pub(crate) struct MenuShortcuts {
     pub(crate) find_next: Option<MenuShortcut>,
     pub(crate) find_prev: Option<MenuShortcut>,
     pub(crate) clear_scrollback: Option<MenuShortcut>,
+    pub(crate) zoom_in: Option<MenuShortcut>,
+    pub(crate) zoom_out: Option<MenuShortcut>,
+    pub(crate) zoom_reset: Option<MenuShortcut>,
 }
 
 impl MenuShortcuts {
@@ -163,6 +169,9 @@ impl MenuShortcuts {
         let find_next = claim(&mut used, true, false, "g");
         let find_prev = claim(&mut used, true, true, "g");
         let clear_scrollback = claim(&mut used, true, false, "k");
+        let zoom_in = claim_fixed(&mut used, input.zoom_super, false, '+');
+        let zoom_out = claim_fixed(&mut used, input.zoom_super, false, '-');
+        let zoom_reset = claim(&mut used, input.zoom_super, false, "0");
 
         Self {
             new_tab,
@@ -178,6 +187,9 @@ impl MenuShortcuts {
             find_next,
             find_prev,
             clear_scrollback,
+            zoom_in,
+            zoom_out,
+            zoom_reset,
         }
     }
 }
@@ -191,6 +203,23 @@ fn single_shortcut_char(raw: &str) -> Option<char> {
     Some(ch.to_ascii_lowercase())
 }
 
+fn claim_fixed(
+    used: &mut Vec<MenuShortcut>,
+    enabled: bool,
+    shift: bool,
+    key: char,
+) -> Option<MenuShortcut> {
+    if !enabled {
+        return None;
+    }
+    let shortcut = MenuShortcut { shift, key };
+    if used.contains(&shortcut) {
+        return None;
+    }
+    used.push(shortcut);
+    Some(shortcut)
+}
+
 fn claim(
     used: &mut Vec<MenuShortcut>,
     enabled: bool,
@@ -201,12 +230,7 @@ fn claim(
         return None;
     }
     let key = single_shortcut_char(raw_key)?;
-    let shortcut = MenuShortcut { shift, key };
-    if used.contains(&shortcut) {
-        return None;
-    }
-    used.push(shortcut);
-    Some(shortcut)
+    claim_fixed(used, true, shift, key)
 }
 
 /// Snapshot of every dynamic menu item property (enablement, titles, active
@@ -235,6 +259,9 @@ pub(crate) struct MenuState {
     pub(crate) clear_scrollback_enabled: bool,
     pub(crate) theme_enabled: bool,
     pub(crate) active_theme: &'static str,
+    pub(crate) zoom_in_enabled: bool,
+    pub(crate) zoom_out_enabled: bool,
+    pub(crate) zoom_reset_enabled: bool,
     pub(crate) scroll_to_top_enabled: bool,
     pub(crate) scroll_to_bottom_enabled: bool,
     pub(crate) switch_tab_enabled: bool,
@@ -354,6 +381,9 @@ impl App {
                 && (scrollback_len > 0 || scroll_offset > 0),
             theme_enabled: self.settings.cli_theme_override.is_none(),
             active_theme: self.theme.name,
+            zoom_in_enabled: !settings_open && self.can_zoom_in(),
+            zoom_out_enabled: !settings_open && self.can_zoom_out(),
+            zoom_reset_enabled: !settings_open && self.is_zoomed(),
             scroll_to_top_enabled: !settings_open
                 && has_tab
                 && !active_is_alt
@@ -720,6 +750,21 @@ impl App {
             MenuAction::SelectTheme(name) => {
                 self.select_theme_from_menu(name);
             }
+            MenuAction::ZoomIn => {
+                if !self.settings.open {
+                    self.zoom_in();
+                }
+            }
+            MenuAction::ZoomOut => {
+                if !self.settings.open {
+                    self.zoom_out();
+                }
+            }
+            MenuAction::ZoomReset => {
+                if !self.settings.open {
+                    self.zoom_reset();
+                }
+            }
             MenuAction::ScrollToTop => {
                 if !self.settings.open {
                     self.scroll_active_to_top();
@@ -903,6 +948,27 @@ mod tests {
                 key: 'k'
             })
         );
+        assert_eq!(
+            defaults.zoom_in,
+            Some(MenuShortcut {
+                shift: false,
+                key: '+'
+            })
+        );
+        assert_eq!(
+            defaults.zoom_out,
+            Some(MenuShortcut {
+                shift: false,
+                key: '-'
+            })
+        );
+        assert_eq!(
+            defaults.zoom_reset,
+            Some(MenuShortcut {
+                shift: false,
+                key: '0'
+            })
+        );
 
         // Disabling a super toggle drops the menu accelerator so AppKit stops
         // intercepting that key.
@@ -910,6 +976,7 @@ mod tests {
             copy_super: false,
             new_tab_key: "k".to_string(), // collides with default Cmd+K
             close_tab_key: "q".to_string(), // collides with reserved Cmd+Q
+            search_key: "0".to_string(),  // collides with default Cmd+0
             ..InputConfig::default()
         };
         let resolved = MenuShortcuts::from_input(&custom);
@@ -929,6 +996,19 @@ mod tests {
             resolved.close_tab, None,
             "reserved OS shortcut Cmd+Q cannot be shadowed"
         );
+        assert_eq!(
+            resolved.zoom_reset, None,
+            "user-configured [input] shortcut wins over Cmd+0"
+        );
+
+        let no_zoom = InputConfig {
+            zoom_super: false,
+            ..InputConfig::default()
+        };
+        let resolved = MenuShortcuts::from_input(&no_zoom);
+        assert_eq!(resolved.zoom_in, None);
+        assert_eq!(resolved.zoom_out, None);
+        assert_eq!(resolved.zoom_reset, None);
     }
 
     #[test]
@@ -1237,5 +1317,74 @@ mod tests {
         assert_ne!(app.tabs[0].search.counter().0, first);
         app.handle_menu_action(MenuAction::FindPrevious, false);
         assert_eq!(app.tabs[0].search.counter().0, first);
+    }
+
+    #[test]
+    fn zoom_is_session_only_clamped_and_cleared_by_settings_font_size_edit() {
+        let mut app = test_app(1, None);
+        let base = app.config.font.size;
+        assert_eq!(app.effective_font_size(), base);
+        assert!(!app.is_zoomed());
+        let s = app.menu_state_with_text_edit(false);
+        assert!(s.zoom_in_enabled && s.zoom_out_enabled && !s.zoom_reset_enabled);
+
+        // Zoom in (including key repeat): updates effective size without
+        // mutating config.toml or queueing ConfigSaver.
+        app.handle_menu_action(MenuAction::ZoomIn, false);
+        app.handle_menu_action(MenuAction::ZoomIn, true);
+        assert_eq!(app.effective_font_size(), base + 2.0);
+        assert_eq!(app.config.font.size, base);
+        assert!(app.config_saver.deadline().is_none());
+        assert!(app.menu_state_with_text_edit(false).zoom_reset_enabled);
+
+        // Stepping back to baseline clears the override cleanly.
+        assert!(app.zoom_out());
+        assert!(app.zoom_out());
+        assert_eq!(app.effective_font_size(), base);
+        assert!(!app.is_zoomed());
+        assert!(!app.menu_state_with_text_edit(false).zoom_reset_enabled);
+        assert!(!app.zoom_reset());
+
+        // Reset restores configured size.
+        assert!(app.zoom_out());
+        assert_eq!(app.effective_font_size(), base - 1.0);
+        app.handle_menu_action(MenuAction::ZoomReset, false);
+        assert_eq!(app.effective_font_size(), base);
+        assert!(!app.is_zoomed());
+
+        // Clamping at MIN_FONT_SIZE / MAX_FONT_SIZE disables the boundary item.
+        app.font_size_override = Some(crate::config::MAX_FONT_SIZE);
+        assert!(!app.can_zoom_in());
+        assert!(!app.menu_state_with_text_edit(false).zoom_in_enabled);
+        assert!(!app.zoom_in());
+        app.font_size_override = Some(crate::config::MIN_FONT_SIZE);
+        assert!(!app.can_zoom_out());
+        assert!(!app.menu_state_with_text_edit(false).zoom_out_enabled);
+        assert!(!app.zoom_out());
+
+        // Settings modal blocks zoom actions and disables menu items.
+        app.font_size_override = Some(base + 3.0);
+        app.settings.open = true;
+        let s_modal = app.menu_state_with_text_edit(false);
+        assert!(
+            !s_modal.zoom_in_enabled && !s_modal.zoom_out_enabled && !s_modal.zoom_reset_enabled
+        );
+        app.handle_menu_action(MenuAction::ZoomIn, false);
+        assert_eq!(app.effective_font_size(), base + 3.0);
+        app.settings.open = false;
+
+        // Non-size settings edit preserves active zoom; editing `[font] size`
+        // clears the temporary override and adopts the new saved size.
+        let before = app.config.clone();
+        app.config.font.family = "sans".into();
+        app.apply_settings_changes(&before);
+        assert_eq!(app.effective_font_size(), base + 3.0);
+        assert!(app.is_zoomed());
+
+        let before = app.config.clone();
+        app.config.font.size = 18.0;
+        app.apply_settings_changes(&before);
+        assert_eq!(app.effective_font_size(), 18.0);
+        assert!(!app.is_zoomed());
     }
 }

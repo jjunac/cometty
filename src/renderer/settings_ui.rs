@@ -567,7 +567,13 @@ fn show_section(
                 ui.label("Custom family (not in the preset list):");
                 ed.text(ui, "Custom family", &mut config.font.family, &d.font.family);
             }
-            ed.f32(ui, "Size", &mut config.font.size, 6.0..=72.0, d.font.size);
+            ed.f32(
+                ui,
+                "Size",
+                &mut config.font.size,
+                crate::config::MIN_FONT_SIZE..=crate::config::MAX_FONT_SIZE,
+                d.font.size,
+            );
             ed.f32(
                 ui,
                 "Line height factor",
@@ -1156,6 +1162,18 @@ fn show_section(
                 "Search on Cmd/Super",
                 &mut config.input.search_super,
                 d.input.search_super,
+            );
+            ed.flag(
+                ui,
+                "Zoom on Ctrl",
+                &mut config.input.zoom_ctrl,
+                d.input.zoom_ctrl,
+            );
+            ed.flag(
+                ui,
+                "Zoom on Cmd/Super",
+                &mut config.input.zoom_super,
+                d.input.zoom_super,
             );
             ed.flag(
                 ui,

@@ -48,6 +48,9 @@ pub struct NativeMenu {
     find_prev: MenuItem,
     clear_scrollback: MenuItem,
     themes: Vec<(&'static str, CheckMenuItem)>,
+    zoom_in: MenuItem,
+    zoom_out: MenuItem,
+    zoom_reset: MenuItem,
     scroll_to_top: MenuItem,
     scroll_to_bottom: MenuItem,
     prev_tab: MenuItem,
@@ -282,6 +285,30 @@ impl NativeMenu {
             theme_submenu.append(&entry)?;
             themes.push((name, entry));
         }
+        let zoom_in = menu_item(
+            &mut actions,
+            "cometty-zoom-in",
+            "Zoom In",
+            true,
+            shortcuts.zoom_in,
+            MenuAction::ZoomIn,
+        );
+        let zoom_out = menu_item(
+            &mut actions,
+            "cometty-zoom-out",
+            "Zoom Out",
+            true,
+            shortcuts.zoom_out,
+            MenuAction::ZoomOut,
+        );
+        let zoom_reset = menu_item(
+            &mut actions,
+            "cometty-zoom-reset",
+            "Actual Size",
+            false,
+            shortcuts.zoom_reset,
+            MenuAction::ZoomReset,
+        );
         let scroll_to_top = menu_item(
             &mut actions,
             "cometty-scroll-top",
@@ -302,6 +329,10 @@ impl NativeMenu {
         let view_submenu = Submenu::new("View", true);
         view_submenu.append_items(&[
             &theme_submenu,
+            &PredefinedMenuItem::separator(),
+            &zoom_in,
+            &zoom_out,
+            &zoom_reset,
             &PredefinedMenuItem::separator(),
             &scroll_to_top,
             &scroll_to_bottom,
@@ -438,6 +469,9 @@ impl NativeMenu {
             find_prev,
             clear_scrollback,
             themes,
+            zoom_in,
+            zoom_out,
+            zoom_reset,
             scroll_to_top,
             scroll_to_bottom,
             prev_tab,
@@ -571,6 +605,21 @@ impl NativeMenu {
             }
         }
         sync_enabled(
+            &self.zoom_in,
+            prev.map(|p| p.zoom_in_enabled),
+            next.zoom_in_enabled,
+        );
+        sync_enabled(
+            &self.zoom_out,
+            prev.map(|p| p.zoom_out_enabled),
+            next.zoom_out_enabled,
+        );
+        sync_enabled(
+            &self.zoom_reset,
+            prev.map(|p| p.zoom_reset_enabled),
+            next.zoom_reset_enabled,
+        );
+        sync_enabled(
             &self.scroll_to_top,
             prev.map(|p| p.scroll_to_top_enabled),
             next.scroll_to_top_enabled,
@@ -685,6 +734,8 @@ fn code_for_char(ch: char) -> Option<Code> {
         '7' => Code::Digit7,
         '8' => Code::Digit8,
         '9' => Code::Digit9,
+        '+' => Code::NumpadAdd,
+        '-' => Code::Minus,
         _ => return None,
     })
 }
@@ -699,6 +750,8 @@ mod tests {
         assert_eq!(code_for_char('Z'), Some(Code::KeyZ));
         assert_eq!(code_for_char('0'), Some(Code::Digit0));
         assert_eq!(code_for_char('9'), Some(Code::Digit9));
+        assert_eq!(code_for_char('+'), Some(Code::NumpadAdd));
+        assert_eq!(code_for_char('-'), Some(Code::Minus));
         assert_eq!(code_for_char(','), None);
     }
 

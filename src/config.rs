@@ -183,6 +183,11 @@ fn d_key_f() -> String {
 fn d_search_ctrl() -> bool {
     !cfg!(target_os = "macos")
 }
+/// Ctrl++ / Ctrl+- / Ctrl+0 zoom only off macOS by default; on macOS Cmd is
+/// the app modifier and Ctrl stays free for the shell/TUI.
+fn d_zoom_ctrl() -> bool {
+    !cfg!(target_os = "macos")
+}
 fn d_lines_per_tick() -> f64 {
     7.0
 }
@@ -217,6 +222,12 @@ impl Default for ThemeConfig {
         }
     }
 }
+
+/// Accepted bounds for font size in logical points (Settings UI + zoom).
+pub const MIN_FONT_SIZE: f32 = 6.0;
+pub const MAX_FONT_SIZE: f32 = 72.0;
+/// Increment applied per keyboard/menu zoom step (logical points).
+pub const FONT_ZOOM_STEP: f32 = 1.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FontConfig {
@@ -620,6 +631,13 @@ pub struct InputConfig {
     pub search_ctrl: bool,
     #[serde(default = "d_true")]
     pub search_super: bool,
+    /// `Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` font zoom (off by default on
+    /// macOS where `Cmd` is the app modifier).
+    #[serde(default = "d_zoom_ctrl")]
+    pub zoom_ctrl: bool,
+    /// `Cmd++` / `Cmd+=` / `Cmd+-` / `Cmd+0` font zoom.
+    #[serde(default = "d_true")]
+    pub zoom_super: bool,
     #[serde(default = "d_true")]
     pub tab_switch_ctrl: bool,
     #[serde(default = "d_true")]
@@ -664,6 +682,8 @@ impl Default for InputConfig {
             close_tab_super: true,
             search_ctrl: d_search_ctrl(),
             search_super: true,
+            zoom_ctrl: d_zoom_ctrl(),
+            zoom_super: true,
             tab_switch_ctrl: true,
             tab_switch_super: true,
             background_super: true,

@@ -14,9 +14,12 @@ in this order:
 
 1. Settings and Logs shortcuts, including while settings is open.
 2. Settings early return: all remaining keys belong to the panel; Esc closes it.
-3. Search open/re-focus shortcut, after that settings guard.
-4. Search Esc, Enter/Shift+Enter, F3/Shift+F3, before the egui-consumed check.
-5. egui-consumed keys, then copy/paste/tab/local-scroll shortcuts, then PTY input.
+3. Session-only font zoom shortcuts (`Cmd`/`Ctrl` + `+`/`=`/`-`/`0` and numpad
+   equivalents, withheld from egui alongside `egui::Options::zoom_with_keyboard
+   = false` so egui chrome never rescales out of sync with cell metrics).
+4. Search open/re-focus shortcut, after that settings guard.
+5. Search Esc, Enter/Shift+Enter, F3/Shift+F3, before the egui-consumed check.
+6. egui-consumed keys, then copy/paste/tab/local-scroll shortcuts, then PTY input.
 
 Search open is not a toggle. Pending search focus swallows printable/edit keys
 until egui grants focus, preventing the opening keystrokes from reaching the
@@ -72,12 +75,15 @@ is the thin macOS `muda` adapter building **Cometty**, **Shell**, **Edit**,
   the window).
 - **Configurable shortcuts and `muda` 0.19 quirks:** `MenuShortcuts::from_input`
   gives user-configured `[input]` shortcuts priority over secondary menu
-  defaults (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`) and never shadows fixed OS
+  defaults (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘0`) and never shadows fixed OS
   shortcuts (`⌘H`, `⌘Q`, `⌘M`, `⌘,`, `⇧⌘L`). When `[input]` changes, the menu is
   rebuilt and reinstalled because `muda` 0.19's `set_accelerator(None)` does not
   clear an existing macOS `keyEquivalent`. **Window → Show Previous/Next Tab**
   intentionally carry no `muda` accelerators because `muda` 0.19 maps
-  `Code::Tab` to `"⇥"` instead of `"\t"`.
+  `Code::Tab` to `"⇥"` instead of `"\t"`. **View → Zoom In / Zoom Out / Actual
+  Size** adjust the session-only font size override (`6..=72` pt, 1 pt step,
+  cleared by `Actual Size` or a Settings `[font] size` edit) without modifying
+  `config.toml`.
 - **Dirty-checked state & theme radio checks:** `NativeMenu::apply_state` diffs
   `MenuState` against the last applied snapshot so idle and streaming frames
   make zero AppKit calls. After a **View → Theme** click, `sync_menu(true)`

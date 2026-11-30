@@ -102,6 +102,7 @@ package prerequisites and build instructions.
 | Peek background tab | `Cmd+Shift+B` | Click the tray badge |
 | Find / re-focus search | `Cmd+F` | `Ctrl+F` |
 | Find next / previous | `Cmd+G` / `Cmd+Shift+G` | `Enter` / `Shift+Enter` |
+| Zoom in / out / reset | `Cmd++` / `Cmd+-` / `Cmd+0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | Settings | `Cmd+,` | `Ctrl+,` |
 | Logs | `Cmd+Shift+L` (`Help → Logs…`) | `Ctrl+Shift+L` |
 | Page through history | `Shift+PageUp` / `Shift+PageDown` | `Shift+PageUp` / `Shift+PageDown` |
@@ -150,9 +151,8 @@ every option, custom shortcuts, tab-label templates, and logging filters.
   state directory and removed after the next launch. Set
   `[session] restore = "tabs"` or `"off"` if history should never touch disk.
 - **Closing tabs:** Closing a tab stops its shell without a confirmation prompt.
-- **Current limitations:** No audible/visual bell (unseen tabs glow instead), no
-  keyboard font zoom yet, and prebuilt releases are currently macOS-only
-  (ad-hoc signed, not notarized).
+- **Current limitations:** No audible/visual bell (unseen tabs glow instead), and
+  prebuilt releases are currently macOS-only (ad-hoc signed, not notarized).
 
 See the [User Guide](docs/usage.md#safety-and-privacy) for full details on
 updates, privacy, and known limitations.

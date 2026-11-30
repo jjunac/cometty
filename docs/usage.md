@@ -175,10 +175,16 @@ file opening completely, set `[links] open_files = false`.
   Settings…, Services, Hide, Quit), **Shell** (New/Duplicate/Close Tab,
   Background/Peek tab actions, bulk foreground closes, Close Window `Cmd+Shift+W`),
   **Edit** (Cut/Copy/Paste/Select All, Copy Path, Find submenu, Clear
-  Scrollback), **View** (Theme quick-switcher, Scroll to Top/Bottom, Full
-  Screen), **Window** (Minimize, Zoom, tab switching and reordering, macOS
-  window management), and **Help** (Help search, Logs…, User Guide, Releases,
-  Report an Issue…). Menu shortcuts follow your `[input]` settings live.
+  Scrollback), **View** (Theme quick-switcher, Zoom In/Out/Actual Size, Scroll
+  to Top/Bottom, Full Screen), **Window** (Minimize, Zoom, tab switching and
+  reordering, macOS window management), and **Help** (Help search, Logs…, User
+  Guide, Releases, Report an Issue…). Menu shortcuts follow your `[input]`
+  settings live.
+- Zoom the terminal font temporarily for the current session with `Cmd++` /
+  `Cmd+=`, `Cmd+-`, and `Cmd+0` on macOS (`Ctrl++` / `Ctrl+=`, `Ctrl+-`, and
+  `Ctrl+0` on Linux, plus numpad `+`/`-`/`0`), without changing your saved
+  `[font] size` in `config.toml`. Editing `[font] size` in Settings clears the
+  temporary zoom.
 
 ### Cursor blinking
 
@@ -282,8 +288,7 @@ update from the releases page.
 
 - **Bell:** The bell makes no sound and does not flash the screen; it only makes
   an unseen tab glow.
-- **Controls:** There is no keyboard font zoom and no close confirmation for
-  running jobs yet.
+- **Controls:** There is no close confirmation for running jobs yet.
 - **Program status & notifications:** Status messages are not displayed (only
   per-tab counts). Desktop notifications and terminal progress bars (`OSC 9;4`)
   are not supported yet.
