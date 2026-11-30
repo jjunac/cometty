@@ -129,9 +129,12 @@ pub(crate) fn spawn_job(
 // Check job
 // ---------------------------------------------------------------------------
 
-/// The release feed: the latest published, non-draft, non-prerelease release.
+/// The static release manifest published as an asset on the latest non-draft,
+/// non-prerelease GitHub release. Served via GitHub Releases / CDN rather than
+/// `api.github.com` so unauthenticated checks never hit the 60 req/hr API rate
+/// limit.
 pub(crate) const RELEASE_FEED_URL: &str =
-    "https://api.github.com/repos/jjunac/cometty/releases/latest";
+    "https://github.com/jjunac/cometty/releases/latest/download/latest.json";
 
 /// Inputs of one check job, captured by the controller when it spawns it.
 #[derive(Clone, Debug)]
@@ -309,7 +312,7 @@ fn fetch_release<F: Fetch>(
     match classify_status(response.status) {
         StatusClass::Parse => {}
         StatusClass::UpToDate => {
-            log::debug!(target: TARGET, "release feed returned 404: no published release");
+            log::debug!(target: TARGET, "release manifest returned 404: no published manifest");
             ctx.emit(Event::UpToDate);
             return Ok(None);
         }
@@ -328,8 +331,8 @@ fn fetch_release<F: Fetch>(
     match classify_release(raw, running) {
         CheckOutcome::UpToDate(reason) => {
             match reason {
-                UpToDateReason::BadTag(tag) => {
-                    log::info!(target: TARGET, "ignoring release with tag {tag:?}: not vX.Y.Z");
+                UpToDateReason::BadVersion(version) => {
+                    log::info!(target: TARGET, "ignoring release with version {version:?}: not X.Y.Z");
                 }
                 other => log::debug!(target: TARGET, "up to date ({other:?})"),
             }
@@ -1159,14 +1162,15 @@ pub(crate) mod check_tests {
         }
     }
 
-    /// A feed for v1.3.0 whose assets advertise the given sizes.
+    /// A manifest for v1.3.0 whose assets advertise the given sizes.
     fn feed(archive_size: usize, checksum_size: usize) -> Reply {
         let doc = json!({
-            "tag_name": "v1.3.0",
-            "html_url": "https://github.com/jjunac/cometty/releases/tag/v1.3.0",
+            "schema": crate::update::release::MANIFEST_SCHEMA,
+            "version": "1.3.0",
+            "page_url": "https://github.com/jjunac/cometty/releases/tag/v1.3.0",
             "assets": [
-                { "name": archive_name(NEW), "size": archive_size, "browser_download_url": ARCHIVE_URL },
-                { "name": checksum_name(NEW), "size": checksum_size, "browser_download_url": CHECKSUM_URL },
+                { "name": archive_name(NEW), "size": archive_size, "url": ARCHIVE_URL },
+                { "name": checksum_name(NEW), "size": checksum_size, "url": CHECKSUM_URL },
             ],
         });
         Reply::Body(200, serde_json::to_vec(&doc).unwrap())
@@ -1220,11 +1224,11 @@ pub(crate) mod check_tests {
                         "User-Agent",
                         format!("cometty/{}", crate::update::RUNNING_VERSION)
                     ),
-                    ("Accept", "application/vnd.github+json".into()),
+                    ("Accept", "application/json".into()),
                 ],
             }]
         );
-        assert!(RELEASE_FEED_URL.starts_with("https://api.github.com/"));
+        assert!(RELEASE_FEED_URL.starts_with("https://github.com/"));
     }
 
     #[test]

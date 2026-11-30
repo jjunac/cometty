@@ -43,7 +43,7 @@ pub(crate) fn user_agent() -> String {
 /// The `Accept` value for `kind`.
 pub(crate) const fn accept(kind: RequestKind) -> &'static str {
     match kind {
-        RequestKind::Feed => "application/vnd.github+json",
+        RequestKind::Feed => "application/json",
         RequestKind::Checksum | RequestKind::Archive => "application/octet-stream",
     }
 }
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn accept_header_per_kind() {
-        assert_eq!(accept(RequestKind::Feed), "application/vnd.github+json");
+        assert_eq!(accept(RequestKind::Feed), "application/json");
         assert_eq!(accept(RequestKind::Checksum), "application/octet-stream");
         assert_eq!(accept(RequestKind::Archive), "application/octet-stream");
     }

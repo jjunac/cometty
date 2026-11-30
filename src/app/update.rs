@@ -1874,18 +1874,19 @@ mod tests {
         fn feed_body() -> Vec<u8> {
             let base = "https://github.com/jjunac/cometty/releases";
             let doc = serde_json::json!({
-                "tag_name": format!("v{NEW}"),
-                "html_url": format!("{base}/tag/v{NEW}"),
+                "schema": crate::update::release::MANIFEST_SCHEMA,
+                "version": NEW.to_string(),
+                "page_url": format!("{base}/tag/v{NEW}"),
                 "assets": [
                     {
                         "name": archive_name(NEW),
                         "size": 1000,
-                        "browser_download_url": format!("{base}/download/v{NEW}/{}", archive_name(NEW)),
+                        "url": format!("{base}/download/v{NEW}/{}", archive_name(NEW)),
                     },
                     {
                         "name": checksum_name(NEW),
                         "size": 100,
-                        "browser_download_url": format!("{base}/download/v{NEW}/{}", checksum_name(NEW)),
+                        "url": format!("{base}/download/v{NEW}/{}", checksum_name(NEW)),
                     },
                 ],
             });

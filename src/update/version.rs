@@ -1,5 +1,5 @@
-//! Release version parsing (`vX.Y.Z` tags and plain `X.Y.Z`) and numeric
-//! ordering (`docs/update.md#check-job`).
+//! Release version parsing (plain `X.Y.Z`) and numeric ordering
+//! (`docs/update.md#check-job`).
 
 use std::fmt;
 
@@ -16,12 +16,7 @@ pub(crate) struct Version {
     pub patch: u64,
 }
 
-/// Parses a release `tag_name` of the exact form `vX.Y.Z`.
-pub(crate) fn parse_tag(tag: &str) -> Option<Version> {
-    parse_plain(tag.strip_prefix('v')?)
-}
-
-/// Parses a plain `X.Y.Z` version (`CARGO_PKG_VERSION`, plist values).
+/// Parses a plain `X.Y.Z` version (`CARGO_PKG_VERSION`, release manifest, plist values).
 ///
 /// Each component is a non-empty run of ASCII digits with no leading zero
 /// unless it is exactly `0`, and fits in a `u64`. Nothing else is accepted, so
@@ -80,49 +75,42 @@ mod tests {
     }
 
     #[test]
-    fn accepts_canonical_tags() {
-        assert_eq!(parse_tag("v0.2.0"), Some(v(0, 2, 0)));
-        assert_eq!(parse_tag("v10.0.1"), Some(v(10, 0, 1)));
+    fn accepts_canonical_versions() {
+        assert_eq!(parse_plain("0.2.0"), Some(v(0, 2, 0)));
+        assert_eq!(parse_plain("10.0.1"), Some(v(10, 0, 1)));
         assert_eq!(
-            parse_tag("v18446744073709551615.0.0"),
+            parse_plain("18446744073709551615.0.0"),
             Some(v(u64::MAX, 0, 0))
         );
         assert_eq!(parse_plain("1.2.3"), Some(v(1, 2, 3)));
     }
 
     #[test]
-    fn rejects_non_canonical_tags() {
-        for tag in [
-            "v01.2.3",
-            "v1.02.3",
-            "v1.2.03",
-            "v1.2",
-            "v1.2.3.4",
-            "v1.2.3-rc1",
-            "v1.2.3+build",
-            " v1.2.3",
-            "v1.2.3 ",
-            "v 1.2.3",
-            "1.2.3",
+    fn rejects_non_canonical_versions() {
+        for raw in [
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.2",
+            "1.2.3.4",
+            "1.2.3-rc1",
+            "1.2.3+build",
+            " 1.2.3",
+            "1.2.3 ",
+            " 1.2.3 ",
+            "v1.2.3",
             "V1.2.3",
-            "vv1.2.3",
-            "v+1.2.3",
-            "v-1.2.3",
-            "v1..3",
-            "v1.2.",
-            "v.1.2.3",
-            "v",
+            "+1.2.3",
+            "-1.2.3",
+            "1..3",
+            "1.2.",
+            ".1.2.3",
             "",
-            "v1.2.18446744073709551616",
-            "v١.2.3",
+            "1.2.18446744073709551616",
+            "١.2.3",
         ] {
-            assert_eq!(parse_tag(tag), None, "{tag:?} must be rejected");
+            assert_eq!(parse_plain(raw), None, "{raw:?} must be rejected");
         }
-    }
-
-    #[test]
-    fn plain_rejects_tag_prefix() {
-        assert_eq!(parse_plain("v1.2.3"), None);
     }
 
     #[test]

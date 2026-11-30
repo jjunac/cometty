@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release the current branch or generate a Conventional Commits changelog.
+"""Release the current branch, generate a changelog, or build `latest.json`.
 
 Release usage:
   ./scripts/release.py [--bump auto|patch|minor|major] [--version X.Y.Z]
@@ -10,6 +10,11 @@ Changelog usage:
   ./scripts/release.py changelog [--from TAG] [--to REF] [--version X.Y.Z]
                                  [--from-tag TAG] [--remote NAME]
                                  [--repo-url URL] [--output PATH] [--raw]
+
+Manifest usage:
+  ./scripts/release.py manifest --version X.Y.Z [--dist-dir PATH]
+                                [--remote NAME] [--repo-url URL]
+                                [--output PATH]
 
 Defaults (release mode):
   --bump auto      pre-select patch/minor/major in the interactive version
@@ -76,6 +81,9 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 U64_MAX = (1 << 64) - 1
+MANIFEST_SCHEMA = 1
+ARCHIVE_CAP = 256 * 1024 * 1024
+CHECKSUM_CAP = 1024
 
 CANONICAL_VERSION_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
@@ -1866,6 +1874,144 @@ def run_changelog(argv: Sequence[str]) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: manifest
+# ---------------------------------------------------------------------------
+
+
+def _is_https_url(url: str) -> bool:
+    """Match `src/update/release.rs::is_https` plus printable non-space ASCII."""
+    if not url or not all(0x21 <= ord(ch) <= 0x7E for ch in url):
+        return False
+    if not url[:8].lower() == "https://":
+        return False
+    rest = url[8:]
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    host = authority.rsplit("@", 1)[-1]
+    return bool(host) and not host.startswith(":")
+
+
+def build_release_manifest(
+    version: str,
+    archive_size: int,
+    checksum_size: int,
+    repo_url: str,
+) -> Dict[str, object]:
+    """Build the `schema: 1` `latest.json` manifest consumed by `src/update/`."""
+    if parse_version(version) is None:
+        raise ReleaseError(f"version must be canonical X.Y.Z: {version}")
+    repo = repo_url.strip().rstrip("/")
+    if not _is_https_url(repo):
+        raise ReleaseError(f"repo URL must use https: {repo_url!r}")
+    if archive_size <= 0 or archive_size > ARCHIVE_CAP:
+        raise ReleaseError(
+            f"archive size {archive_size} out of range (1..={ARCHIVE_CAP})"
+        )
+    if checksum_size <= 0 or checksum_size > CHECKSUM_CAP:
+        raise ReleaseError(
+            f"checksum size {checksum_size} out of range (1..={CHECKSUM_CAP})"
+        )
+
+    tag = f"v{version}"
+    archive_name = f"Cometty-{version}-macos-universal.zip"
+    checksum_name = f"{archive_name}.sha256"
+    download_base = f"{repo}/releases/download/{tag}"
+
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "version": version,
+        "page_url": f"{repo}/releases/tag/{tag}",
+        "assets": [
+            {
+                "name": archive_name,
+                "size": archive_size,
+                "url": f"{download_base}/{archive_name}",
+            },
+            {
+                "name": checksum_name,
+                "size": checksum_size,
+                "url": f"{download_base}/{checksum_name}",
+            },
+        ],
+    }
+
+
+def build_manifest_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="release.py manifest",
+        description="Generate the latest.json update manifest for a release.",
+    )
+    parser.add_argument(
+        "--version",
+        required=True,
+        help="canonical X.Y.Z release version",
+    )
+    parser.add_argument(
+        "--dist-dir",
+        default="dist",
+        help="directory holding the built release archive and .sha256 (default: dist)",
+    )
+    parser.add_argument(
+        "--remote",
+        default="origin",
+        help="git remote used to infer the repository URL (default: origin)",
+    )
+    parser.add_argument(
+        "--repo-url",
+        help="override repository base URL (e.g. https://github.com/owner/repo)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        help="write manifest JSON to PATH instead of stdout",
+    )
+    return parser
+
+
+def run_manifest(argv: Sequence[str]) -> int:
+    args = build_manifest_parser().parse_args(argv)
+    if parse_version(args.version) is None:
+        raise ReleaseError(f"version must be canonical X.Y.Z: {args.version}")
+
+    dist_dir = Path(args.dist_dir)
+    if not dist_dir.is_absolute():
+        dist_dir = Path.cwd() / dist_dir
+    out_path: Optional[Path] = None
+    if args.output:
+        out_path = Path(args.output)
+        if not out_path.is_absolute():
+            out_path = Path.cwd() / out_path
+
+    repo_url = resolve_repo_url(args.remote, args.repo_url)
+    if not repo_url:
+        raise ReleaseError(
+            "could not determine repository URL; pass --repo-url https://github.com/owner/repo"
+        )
+
+    archive_name = f"Cometty-{args.version}-macos-universal.zip"
+    checksum_name = f"{archive_name}.sha256"
+    archive_path = dist_dir / archive_name
+    checksum_path = dist_dir / checksum_name
+    if not archive_path.is_file():
+        raise ReleaseError(f"release archive not found: {archive_path}")
+    if not checksum_path.is_file():
+        raise ReleaseError(f"release checksum not found: {checksum_path}")
+
+    manifest = build_release_manifest(
+        version=args.version,
+        archive_size=archive_path.stat().st_size,
+        checksum_size=checksum_path.stat().st_size,
+        repo_url=repo_url,
+    )
+    rendered = json.dumps(manifest, indent=2) + "\n"
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    else:
+        sys.stdout.write(rendered)
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Main command: release
 # ---------------------------------------------------------------------------
 
@@ -2318,6 +2464,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if raw_argv and raw_argv[0] == "changelog":
             return run_changelog(raw_argv[1:])
+        if raw_argv and raw_argv[0] == "manifest":
+            return run_manifest(raw_argv[1:])
         return run_release(raw_argv)
     except ReleaseError as err:
         c = Palette()

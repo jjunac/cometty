@@ -51,10 +51,10 @@ archive digest against a detached signature made with a key held outside the
 GitHub release pipeline. It would run right after the digest comparison in
 [check step 8](#check-job), before extraction.
 
-The release page opened by a notify-only notice is the feed's `html_url` only if
-it starts with `https://github.com/jjunac/cometty/releases/` and is printable,
-non-space ASCII. Otherwise it is `…/releases/latest`. Opening still goes through
-`links::open`'s scheme allowlist and detached spawn.
+The release page opened by a notify-only notice is the manifest's `page_url`
+only if it starts with `https://github.com/jjunac/cometty/releases/` and is
+printable, non-space ASCII. Otherwise it is `…/releases/latest`. Opening still
+goes through `links::open`'s scheme allowlist and detached spawn.
 
 ## Mode selection
 
@@ -118,10 +118,15 @@ Generic over `F: Fetch` ([`worker.rs`](../src/update/worker.rs)). `RemoveOnDrop`
 guards make every failure or cancellation remove what the step created before
 `Failed` is emitted. A cancelled job emits nothing further.
 
-1. GET the feed. A 404 emits `UpToDate`. Any status other than 200 or 404 is
-   `Failed(Status)`. The body (≤ 1 MiB) is parsed and classified. A draft, a
-   prerelease, a tag that is not `vX.Y.Z` (logged at `info`), or a version that
-   is not newer emits `UpToDate`. Otherwise the job emits `Newer(release)`.
+1. GET the static `latest.json` release manifest at
+   `https://github.com/jjunac/cometty/releases/latest/download/latest.json`
+   (served via GitHub Releases / CDN, avoiding `api.github.com`'s 60 req/hr
+   unauthenticated per-IP rate limit). A 404 emits `UpToDate`. Any status other
+   than 200 or 404 is `Failed(Status)`. The body (≤ 1 MiB) is parsed and
+   validated for `schema = 1` (unknown fields are ignored; an unsupported schema
+   is `Failed(Parse)`). A draft, a prerelease, a version that is not canonical
+   `X.Y.Z` (logged at `info`), or a version that is not newer emits `UpToDate`.
+   Otherwise the job emits `Newer(release)`.
 2. Stops when cancelled, when the mode is notify-only, or when asset selection
    failed (missing, duplicate, archive > 256 MiB, checksum > 1 KiB, or a
    non-HTTPS URL; logged at `info`).
@@ -385,7 +390,7 @@ recorded in `Cargo.lock`.
 
 | Kind | Accept | Resolve / connect | Global | Per read | Body cap |
 | --- | --- | --- | --- | --- | --- |
-| Feed (`api.github.com/repos/jjunac/cometty/releases/latest`) | `application/vnd.github+json` | 10 s / 10 s | 30 s | none | 1 MiB |
+| Feed (`github.com/jjunac/cometty/releases/latest/download/latest.json`) | `application/json` | 10 s / 10 s | 30 s | none | 1 MiB |
 | Checksum asset | `application/octet-stream` | 10 s / 10 s | 30 s | none | 1 KiB |
 | Archive asset | `application/octet-stream` | 10 s / 10 s | 15 min | 30 s | min(advertised size, 256 MiB); short body fails |
 
@@ -417,12 +422,13 @@ Each of these failures is retried at the next daily check.
 **Modeled tests** (`cargo test --locked update::`, `app::update::`,
 `renderer::update_ui::`). All are offline; no test opens a socket.
 
-- **Pure helpers.** Examples and fixtures cover versions, release metadata (a
-  realistic GitHub fixture with unknown fields, plus newer, equal, older, draft,
-  prerelease, bad-tag, missing, duplicate, and oversized assets), checksum
-  lines, streaming SHA-256, plist and bundle rules, cleanup plans, instance
-  counting, mode resolution, the scheduler, and the limits table. An exhaustive
-  `UpdateState × Event` test covers every transition.
+- **Pure helpers.** Examples and fixtures cover versions, release manifests (a
+  `schema: 1` `latest.json` fixture with unknown future fields, unsupported
+  schema rejection, plus newer, equal, older, draft, prerelease, bad-version,
+  missing, duplicate, and oversized assets), checksum lines, streaming SHA-256,
+  plist and bundle rules, cleanup plans, instance counting, mode resolution, the
+  scheduler, and the limits table. An exhaustive `UpdateState × Event` test
+  covers every transition.
 - **Swap.** The rename fallback, its move-back, and non-fallback errnos run on
   real temporary directories with an injected swap result.
 - **Transport.** `classify_error` is tested on constructed `ureq` errors, and

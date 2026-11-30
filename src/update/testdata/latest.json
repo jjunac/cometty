@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": "1.3.0",
+  "page_url": "https://github.com/jjunac/cometty/releases/tag/v1.3.0",
+  "published_at": "2025-01-01T00:10:00Z",
+  "notes": "## Changes\n\n- Example release notes.",
+  "assets": [
+    {
+      "name": "Cometty-1.3.0-macos-universal.zip",
+      "size": 12345678,
+      "url": "https://github.com/jjunac/cometty/releases/download/v1.3.0/Cometty-1.3.0-macos-universal.zip",
+      "content_type": "application/zip"
+    },
+    {
+      "name": "Cometty-1.3.0-macos-universal.zip.sha256",
+      "size": 100,
+      "url": "https://github.com/jjunac/cometty/releases/download/v1.3.0/Cometty-1.3.0-macos-universal.zip.sha256",
+      "content_type": "text/plain"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import io
+import json
 import os
 import subprocess
 import sys
@@ -687,6 +688,125 @@ class VersionPickerTests(unittest.TestCase):
         finally:
             os.close(master_fd)
             os.close(slave_fd)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_build_release_manifest_matches_updater_schema(self) -> None:
+        manifest = release.build_release_manifest(
+            version="0.3.4",
+            archive_size=12_345_678,
+            checksum_size=100,
+            repo_url="https://github.com/jjunac/cometty/",
+        )
+        self.assertEqual(
+            manifest,
+            {
+                "schema": 1,
+                "version": "0.3.4",
+                "page_url": "https://github.com/jjunac/cometty/releases/tag/v0.3.4",
+                "assets": [
+                    {
+                        "name": "Cometty-0.3.4-macos-universal.zip",
+                        "size": 12_345_678,
+                        "url": "https://github.com/jjunac/cometty/releases/download/v0.3.4/Cometty-0.3.4-macos-universal.zip",
+                    },
+                    {
+                        "name": "Cometty-0.3.4-macos-universal.zip.sha256",
+                        "size": 100,
+                        "url": "https://github.com/jjunac/cometty/releases/download/v0.3.4/Cometty-0.3.4-macos-universal.zip.sha256",
+                    },
+                ],
+            },
+        )
+
+    def test_build_release_manifest_validates_inputs(self) -> None:
+        with self.assertRaises(release.ReleaseError):
+            release.build_release_manifest("v0.3.4", 10, 10, "https://github.com/jjunac/cometty")
+        with self.assertRaises(release.ReleaseError):
+            release.build_release_manifest("0.3.4", 10, 10, "http://github.com/jjunac/cometty")
+        with self.assertRaises(release.ReleaseError):
+            release.build_release_manifest("0.3.4", 0, 10, "https://github.com/jjunac/cometty")
+        with self.assertRaises(release.ReleaseError):
+            release.build_release_manifest(
+                "0.3.4", release.ARCHIVE_CAP + 1, 10, "https://github.com/jjunac/cometty"
+            )
+        with self.assertRaises(release.ReleaseError):
+            release.build_release_manifest("0.3.4", 10, 0, "https://github.com/jjunac/cometty")
+        with self.assertRaises(release.ReleaseError):
+            release.build_release_manifest(
+                "0.3.4", 10, release.CHECKSUM_CAP + 1, "https://github.com/jjunac/cometty"
+            )
+
+    def test_run_manifest_cli_writes_file_with_exact_asset_sizes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            dist.mkdir()
+            zip_bytes = b"PK\x03\x04fake-archive-payload"
+            sha_bytes = (
+                b"0" * 64 + b"  Cometty-0.3.4-macos-universal.zip\n"
+            )
+            (dist / "Cometty-0.3.4-macos-universal.zip").write_bytes(zip_bytes)
+            (dist / "Cometty-0.3.4-macos-universal.zip.sha256").write_bytes(sha_bytes)
+            out_path = dist / "latest.json"
+
+            code = release.main(
+                [
+                    "manifest",
+                    "--version",
+                    "0.3.4",
+                    "--dist-dir",
+                    str(dist),
+                    "--repo-url",
+                    "https://github.com/jjunac/cometty",
+                    "--output",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(code, 0)
+            written = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["schema"], 1)
+            self.assertEqual(written["version"], "0.3.4")
+            self.assertEqual(
+                written["page_url"],
+                "https://github.com/jjunac/cometty/releases/tag/v0.3.4",
+            )
+            self.assertEqual(written["assets"][0]["size"], len(zip_bytes))
+            self.assertEqual(written["assets"][1]["size"], len(sha_bytes))
+
+    def test_run_manifest_fails_when_asset_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            dist.mkdir()
+            (dist / "Cometty-0.3.4-macos-universal.zip").write_bytes(b"zip")
+            with self.assertRaises(release.ReleaseError):
+                release.run_manifest(
+                    [
+                        "--version",
+                        "0.3.4",
+                        "--dist-dir",
+                        str(dist),
+                        "--repo-url",
+                        "https://github.com/jjunac/cometty",
+                    ]
+                )
+
+
+    def test_manifest_matches_rust_updater_fixture_contract(self) -> None:
+        fixture_path = release.ROOT / "src" / "update" / "testdata" / "latest.json"
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        generated = release.build_release_manifest(
+            version=fixture["version"],
+            archive_size=fixture["assets"][0]["size"],
+            checksum_size=fixture["assets"][1]["size"],
+            repo_url="https://github.com/jjunac/cometty",
+        )
+        self.assertEqual(generated["schema"], fixture["schema"])
+        self.assertEqual(generated["version"], fixture["version"])
+        self.assertEqual(generated["page_url"], fixture["page_url"])
+        self.assertEqual(len(generated["assets"]), len(fixture["assets"]))
+        for gen_asset, fix_asset in zip(generated["assets"], fixture["assets"]):
+            for key in ("name", "size", "url"):
+                self.assertEqual(gen_asset[key], fix_asset[key], key)
 
 
 if __name__ == "__main__":
