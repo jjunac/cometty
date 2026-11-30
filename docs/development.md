@@ -68,9 +68,11 @@ changelog and plan without changing, committing, or pushing anything; refused
 checks become warnings. `make changelog` previews unreleased notes at any time
 (styled on an interactive terminal; pass `--raw` or pipe stdout for raw Markdown).
 Pushing the tag triggers [`release.yml`](../.github/workflows/release.yml),
-which runs the shared [`.github/actions/verify`](../.github/actions/verify/action.yml)
-gate (avoiding a duplicate `ci.yml` run for `chore: release v*` commits), builds
-and verifies the universal macOS bundle, and **publishes the GitHub release
+which runs the shared [`verify.yml`](../.github/workflows/verify.yml)
+reusable workflow (avoiding a duplicate `ci.yml` run for `chore: release v*`
+commits) in parallel with per-architecture (`aarch64`/`x86_64`) macOS release
+builds, then packages and verifies the universal macOS bundle via
+`scripts/bundle-macos.sh --no-build` and **publishes the GitHub release
 directly** with the annotated tag's notes (falling back to regenerating them
 from git history if a tag was pushed manually). Output is colored on a terminal
 unless `NO_COLOR` is set.
@@ -131,10 +133,13 @@ release; macOS only):
 (Apple Silicon + Intel) binary, assembles `dist/Cometty.app` from
 [`packaging/macos/Info.plist`](../packaging/macos/Info.plist), signs it ad-hoc
 by default, and writes `Cometty-<version>-macos-universal.zip` plus a SHA-256
-file. Pass `--identity "Developer ID Application: ..."` and
-`--notary-profile NAME` for a hardened, notarized build; create the notary
-profile once with `xcrun notarytool store-credentials NAME --apple-id ... --team-id ...`.
-The script reads the version from `Cargo.toml`, so run `make release` before
+file. Pass `--no-build` to package already-compiled binaries under
+`CARGO_TARGET_DIR` (used by [`release.yml`](../.github/workflows/release.yml)
+after building `aarch64` and `x86_64` in parallel). Pass
+`--identity "Developer ID Application: ..."` and `--notary-profile NAME` for a
+hardened, notarized build; create the notary profile once with
+`xcrun notarytool store-credentials NAME --apple-id ... --team-id ...`. The
+script reads the version from `Cargo.toml`, so run `make release` before
 building a bundle for a tag. [`release.yml`](../.github/workflows/release.yml)
 runs the same script on `v*` tags and publishes the GitHub release directly.
 
@@ -170,15 +175,18 @@ and locked dependency inventories. Those preserve
 the commands and limitations documented here and in [performance](performance.md).
 
 [CI](../.github/workflows/ci.yml) runs the shared
-[`.github/actions/verify`](../.github/actions/verify/action.yml) action
-(`cargo test --locked`, `sh -n install.sh`,
-`python3 -B -m unittest discover -s scripts -p 'test_*.py'`,
-`cargo clippy --locked --all-targets -- -D warnings`,
-and `cargo fmt --check`) on macOS for branch pushes and pull requests (skipping
-`chore: release v*` branch pushes, which [`release.yml`](../.github/workflows/release.yml)
-verifies in the release job itself). Linux/Windows/backend branches exist, but
-CI does not establish non-macOS build/runtime coverage. `--offline` is optional
-only when dependencies are already cached.
+[`verify.yml`](../.github/workflows/verify.yml) reusable workflow on macOS for
+`main` pushes and pull requests (cancelling superseded PR runs, skipping
+docs-only commits via `paths-ignore`, and skipping `chore: release v*` pushes,
+which [`release.yml`](../.github/workflows/release.yml) verifies itself).
+`verify.yml` runs `lint` (`cargo fmt --check`, `sh -n install.sh`,
+`python3 -B -m unittest discover -s scripts -p 'test_*.py'`, and
+`cargo clippy --locked --all-targets -- -D warnings`) in parallel with `test`
+(`cargo test --locked` with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`), using
+separate `macos-lint`/`macos-test` caches (`save-cache: false` on release tags
+so tag runs do not upload dead caches). Linux/Windows/backend branches exist,
+but CI does not establish non-macOS build/runtime coverage. `--offline` is
+optional only when dependencies are already cached.
 
 Ordinary tests need no display, GPU, or external service. Unix lifecycle tests
 do spawn/clean up short-lived local children and use real PTYs. Process-wide
@@ -208,7 +216,7 @@ Do not run all `--ignored` tests indiscriminately without a working GPU.
 | Search / selection / links | `search::`, `selection::`, `links::`, `app::search::`, `app::tab::`: projected columns, eviction/recycling, security gates, no background reveal |
 | Tab reordering | `tabbar::`, `renderer::tabbar_ui::`, `app::tab::`, `app::mouse::`, `app::scheduling::`, `app::session::`: gesture/preview/drop, stable identity, capture/cancellation, overflow/idle, preserved caches/transport/drain cursor, saved order |
 | Updates | `update::`, `app::update::`, `renderer::update_ui::`: version/asset rules, checksum-before-archive order, staged-digest reuse, staging/lock, swap fallback, instance counting, stale job ids, focus-free notice |
-| Installer & release scripts | `make test-scripts` (`scripts/test_install.py`, `scripts/test_release.py`): `install.sh` syntax, redirect/version/checksum/bundle/signature/running-app/fallback/rollback checks, release version/changelog/tag helpers |
+| Installer & release scripts | `make test-scripts` (`scripts/test_install.py`, `scripts/test_release.py`, `scripts/test_bundle.py`): `install.sh` syntax, redirect/version/checksum/bundle/signature/running-app/fallback/rollback checks, release version/changelog/tag helpers, `bundle-macos.sh` syntax and `--no-build` checks |
 | Panels / settings / logs | `app::settings::`, `app::persistence::`, `logbuf::`, `logging::`, `renderer::log_ui::`: generation ordering, bounded indexing, independent filters, focus and fixed-height rows |
 
 For memory/parser or optimization changes, also run the relevant tests with

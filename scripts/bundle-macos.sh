@@ -3,11 +3,13 @@
 #
 # Usage:
 #   ./scripts/bundle-macos.sh [--arch universal|arm64|x86_64]
+#                             [--no-build]
 #                             [--identity "Developer ID Application: ..."]
 #                             [--notary-profile NAME]
 #
 # Defaults:
 #   --arch universal     build both aarch64 and x86_64, then lipo them
+#   --no-build           package existing release binaries under CARGO_TARGET_DIR
 #   --identity -         ad-hoc signature (Gatekeeper warns on downloaded copies)
 #   no notarization
 #
@@ -38,6 +40,7 @@ PLIST_TEMPLATE="$ROOT/packaging/macos/Info.plist"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 ARCH="universal"
+NO_BUILD=0
 IDENTITY="${CODESIGN_IDENTITY:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 
@@ -54,6 +57,10 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || die "--arch needs a value"
             ARCH="$2"
             shift 2
+            ;;
+        --no-build)
+            NO_BUILD=1
+            shift
             ;;
         --identity)
             [[ $# -ge 2 ]] || die "--identity needs a value"
@@ -83,8 +90,10 @@ case "$ARCH" in
 esac
 
 [[ "$(uname -s)" == "Darwin" ]] || die "this script only builds macOS bundles"
-command -v cargo >/dev/null 2>&1 || die "cargo not found"
-command -v rustup >/dev/null 2>&1 || die "rustup not found"
+if [[ "$NO_BUILD" -eq 0 ]]; then
+    command -v cargo >/dev/null 2>&1 || die "cargo not found"
+    command -v rustup >/dev/null 2>&1 || die "rustup not found"
+fi
 command -v lipo >/dev/null 2>&1 || die "lipo not found"
 command -v plutil >/dev/null 2>&1 || die "plutil not found"
 command -v ditto >/dev/null 2>&1 || die "ditto not found"
@@ -107,12 +116,17 @@ if [[ -n "$NOTARY_PROFILE" ]]; then
 fi
 
 for target in "${TARGETS[@]}"; do
-    if ! rustup target list --installed | grep -qx "$target"; then
-        info "installing Rust target $target"
-        rustup target add "$target"
+    if [[ "$NO_BUILD" -eq 1 ]]; then
+        bin="$TARGET_DIR/$target/release/cometty"
+        [[ -f "$bin" ]] || die "missing prebuilt binary: $bin (run without --no-build first)"
+    else
+        if ! rustup target list --installed | grep -qx "$target"; then
+            info "installing Rust target $target"
+            rustup target add "$target"
+        fi
+        info "building $target"
+        cargo build --release --locked --target "$target"
     fi
-    info "building $target"
-    cargo build --release --locked --target "$target"
 done
 
 info "assembling $APP"

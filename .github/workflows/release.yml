@@ -11,29 +11,69 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  macos:
+  verify:
+    uses: ./.github/workflows/verify.yml
+    with:
+      # Tag refs cannot share GitHub Actions caches across future tags; only
+      # restore main's caches without uploading dead tag-scoped entries.
+      save-cache: false
+
+  build:
     runs-on: macos-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml
+        run: |
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} must be canonical vX.Y.Z (no leading zeros or suffix)"
+            exit 1
+          fi
+          version="$(PYTHONPATH=scripts python3 -B -c 'import pathlib, release; print(release.read_cargo_version(pathlib.Path("Cargo.toml").read_text(encoding="utf-8")) or "")')"
+          if [[ "v${version}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Upload ${{ matrix.target }} binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: cometty-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/cometty
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, build]
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: macos-stable
 
       - name: Verify tag matches Cargo.toml
         id: version
@@ -49,10 +89,20 @@ jobs:
           fi
           echo "value=${version}" >> "$GITHUB_OUTPUT"
 
-      - uses: ./.github/actions/verify
+      - name: Download aarch64-apple-darwin binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cometty-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
+
+      - name: Download x86_64-apple-darwin binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cometty-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
 
       - name: Build bundle
-        run: ./scripts/bundle-macos.sh
+        run: ./scripts/bundle-macos.sh --no-build
         env:
           BUNDLE_VERSION: ${{ github.run_number }}
 
