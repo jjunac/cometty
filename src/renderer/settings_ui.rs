@@ -6,6 +6,7 @@
 //! edits mutate [`Config`] in place and report back through `changed`; the
 //! app live-applies the diff and auto-saves afterwards.
 
+use super::theme_preview;
 use crate::app::settings::{
     ATTENTION_MODES, CURSOR_SHAPES, CheckButtonState, FONT_FAMILIES, KNOWN_THEMES, LINK_MODIFIERS,
     LINK_UNDERLINES, LOG_LEVELS, OSC52_MODES, SESSION_RESTORE_MODES, SettingsPanel,
@@ -516,18 +517,15 @@ fn show_section(
             ui.horizontal(|ui| {
                 let slot = begin_reset_slot(ui);
                 ui.label("Color theme");
-                egui::ComboBox::from_id_salt("theme-name")
-                    .selected_text(config.theme.name.as_str())
-                    .show_ui(ui, |ui| {
-                        for name in KNOWN_THEMES {
-                            if ui
-                                .selectable_value(&mut config.theme.name, name.to_string(), name)
-                                .changed()
-                            {
-                                ed.mark();
-                            }
+                ui.horizontal_wrapped(|ui| {
+                    for name in KNOWN_THEMES {
+                        let selected = config.theme.name == name;
+                        if theme_preview::theme_button(ui, name, selected) && !selected {
+                            config.theme.name = name.to_string();
+                            ed.mark();
                         }
-                    });
+                    }
+                });
                 if end_reset_slot(ui, slot, "theme", config.theme.name != d.theme.name) {
                     config.theme.name = d.theme.name.clone();
                     ed.mark();
@@ -541,6 +539,8 @@ fn show_section(
                     ed.mark();
                 }
             }
+            ui.add_space(8.0);
+            theme_preview::show_theme_preview(ui, &config.theme.name, cli_override);
         }
         SettingsSection::Font => {
             ui.horizontal(|ui| {
@@ -1764,6 +1764,154 @@ mod tests {
             assert!(!out.check_updates, "disabled in {state:?}");
             assert!(!out.changed, "disabled in {state:?}");
         }
+    }
+
+    /// Clicking another 1-click theme button updates `config.theme.name` and
+    /// reports `changed`; clicking the already-active theme is a no-op.
+    #[test]
+    fn theme_buttons_switch_in_one_click_and_ignore_reselecting_active() {
+        let mut settings = panel(SettingsSection::Theme);
+        let mut config = Config::default();
+        assert_eq!(config.theme.name, "tokyo-night");
+        let ctx = egui::Context::default();
+        let _ = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+        let (shapes, out) = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+        assert!(!out.changed, "painting preview alone does not edit config");
+
+        let vscode_pos = text_pos(&shapes, "vscode").expect("vscode theme button painted");
+        let out = click_at(&ctx, &mut settings, &mut config, vscode_pos);
+        assert!(out.changed, "clicking another theme reports a change");
+        assert_eq!(config.theme.name, "vscode");
+        assert!(
+            ctx.memory(|m| m.focused()).is_none(),
+            "theme buttons stay non-focusable"
+        );
+
+        // Re-clicking the active theme button does not mark a change.
+        let (shapes, _) = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+        let vscode_pos = text_pos(&shapes, "vscode").expect("vscode theme button painted");
+        let out = click_at(&ctx, &mut settings, &mut config, vscode_pos);
+        assert!(!out.changed, "re-clicking active theme is a no-op");
+        assert_eq!(config.theme.name, "vscode");
+    }
+
+    fn has_rect_fill(shapes: &[egui::epaint::ClippedShape], color: egui::Color32) -> bool {
+        fn find(shape: &egui::Shape, color: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill == color,
+                egui::Shape::Vec(v) => v.iter().any(|s| find(s, color)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|c| find(&c.shape, color))
+    }
+
+    /// Preview paints the selected theme's colors (including tiny chrome and
+    /// ANSI palette) without mutating config, handles unknown theme names, and
+    /// previews the saved selection even when a CLI `--theme` override is set.
+    #[test]
+    fn theme_preview_renders_selected_theme_and_handles_unknown_and_cli_override() {
+        let settled_frame = |ctx: &egui::Context,
+                             settings: &mut SettingsPanel,
+                             config: &mut Config|
+         -> (Vec<egui::epaint::ClippedShape>, SettingsUiOutput) {
+            let mut out = SettingsUiOutput::default();
+            for t in [0.0_f64, 1.0] {
+                let mut input = raw_input(Vec::new());
+                input.time = Some(t);
+                let mut full = ctx.run_ui(input, |ui| {
+                    out = show_settings(ui.ctx(), settings, config);
+                });
+                full.textures_delta.clear();
+                if t == 1.0 {
+                    return (std::mem::take(&mut full.shapes), out);
+                }
+            }
+            unreachable!()
+        };
+
+        for theme in crate::theme::Theme::all() {
+            let mut settings = panel(SettingsSection::Theme);
+            let mut config = Config::default();
+            config.theme.name = theme.name.to_string();
+            let before = config.clone();
+            let ctx = egui::Context::default();
+            let (shapes, out) = settled_frame(&ctx, &mut settings, &mut config);
+            assert!(
+                !out.changed,
+                "preview for {} does not edit config",
+                theme.name
+            );
+            assert_eq!(config, before);
+            assert!(text_pos(&shapes, "Preview").is_some(), "caption painted");
+            assert!(
+                text_pos(&shapes, "zsh | ~/app").is_some(),
+                "tiny chrome tab painted for {}",
+                theme.name
+            );
+            assert!(
+                text_pos(&shapes, "Normal").is_some() && text_pos(&shapes, "Bright").is_some(),
+                "palette labels painted for {}",
+                theme.name
+            );
+            assert!(
+                has_rect_fill(&shapes, theme.background.as_egui_color()),
+                "preview canvas uses {} background",
+                theme.name
+            );
+            assert!(
+                has_rect_fill(&shapes, theme.tab_active_bg.as_egui_color()),
+                "preview chrome uses {} active tab color",
+                theme.name
+            );
+            assert!(
+                has_rect_fill(&shapes, theme.scrollbar_thumb.as_egui_color()),
+                "preview chrome uses {} scrollbar thumb color",
+                theme.name
+            );
+            for (idx, rgb) in theme.palette.iter().enumerate() {
+                assert!(
+                    has_rect_fill(&shapes, rgb.as_egui_color()),
+                    "preview palette swatch {idx} painted for {}",
+                    theme.name
+                );
+            }
+        }
+
+        // Unknown theme name omits the preview card cleanly.
+        let mut settings = panel(SettingsSection::Theme);
+        let mut config = Config::default();
+        config.theme.name = "solarized".to_string();
+        let ctx = egui::Context::default();
+        let (shapes, _) = settled_frame(&ctx, &mut settings, &mut config);
+        assert!(text_pos(&shapes, "No built-in preview for unknown theme.").is_some());
+        assert!(text_pos(&shapes, "zsh | ~/app").is_none());
+
+        // CLI override still previews the saved selection with an explanatory caption.
+        let mut settings = SettingsPanel::new(AppStartup {
+            config_path_override: None,
+            cli_theme: Some("vscode".to_string()),
+            config_corrupt: false,
+        });
+        settings.open = true;
+        settings.section = SettingsSection::Theme;
+        let mut config = Config::default();
+        config.theme.name = "tomorrow-night".to_string();
+        let ctx = egui::Context::default();
+        let (shapes, _) = settled_frame(&ctx, &mut settings, &mut config);
+        assert!(
+            text_pos(
+                &shapes,
+                "Preview: tomorrow-night (saved selection; live session uses --theme)"
+            )
+            .is_some()
+        );
+        assert!(has_rect_fill(
+            &shapes,
+            crate::theme::Theme::tomorrow_night()
+                .background
+                .as_egui_color()
+        ));
     }
 
     fn section_lays_out_headless(section: SettingsSection) {

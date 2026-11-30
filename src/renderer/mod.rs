@@ -9,6 +9,7 @@ mod search_ui;
 mod settings_ui;
 mod tabbar_ui;
 pub(crate) mod text;
+mod theme_preview;
 pub(crate) mod update_ui;
 
 use background::{BG_SHADER, BgVertex};
