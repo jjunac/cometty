@@ -298,6 +298,27 @@ impl Tab {
         self.foreground.cwd.as_deref().or(self.spawn_cwd.as_deref())
     }
 
+    /// Current working directory for user actions (such as "Copy Path"):
+    /// follows the same live-OSC-7 vs shell-cwd precedence as `$cwd` labels,
+    /// returning the full unshortened path and falling back to `spawn_cwd`
+    /// before the first kernel query.
+    pub(crate) fn current_cwd(&self) -> Option<&str> {
+        let shell_foreground = self
+            .pty
+            .shell_pid()
+            .is_some_and(|pid| self.foreground.pgid == Some(pid));
+        let osc7_live = osc7_is_live(
+            self.terminal.cwd_version(),
+            self.foreground.cwd_baseline,
+            shell_foreground,
+        );
+        preferred_cwd(
+            self.terminal.cwd().filter(|_| osc7_live),
+            self.shell_cwd(),
+            shell_foreground,
+        )
+    }
+
     /// Local base directory for resolving relative paths clicked in this tab.
     /// Returns `None` while a live remote `OSC 7` report (e.g., an integrated
     /// `ssh` session) owns the foreground, so remote paths never resolve
@@ -738,11 +759,65 @@ impl App {
         self.tabs.insert(to, tab);
         self.active = crate::tabbar::index_after_move(self.active, from, to);
         self.pty_schedule.moved(from, to);
+        self.tab_menu = None;
         self.session_changed();
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
         }
         true
+    }
+
+    /// Move foreground tab `id` by `delta` slots (`-1` left, `+1` right).
+    /// No-op at the strip boundary or for parked/missing tabs.
+    pub(crate) fn move_tab_by(&mut self, id: u64, delta: isize) -> bool {
+        let foreground = self.foreground_count();
+        let Some(from) = self.tab_index(id).filter(|&i| i < foreground) else {
+            return false;
+        };
+        let Some(to) = from.checked_add_signed(delta).filter(|&i| i < foreground) else {
+            return false;
+        };
+        self.reorder_tab(crate::tabbar::TabMove { id, to })
+    }
+
+    /// Resolved per-frame view for the open tab context menu, or `None` when
+    /// closed, behind settings, on a hidden bar, or targeting a non-foreground
+    /// tab.
+    pub(crate) fn tab_context_menu_view(&self) -> Option<crate::tabbar::TabContextMenuView> {
+        if self.settings.open || bar_height_points(self.tabs.len(), &self.config.tabbar) <= 0.0 {
+            return None;
+        }
+        let menu = self.tab_menu?;
+        let foreground = self.foreground_count();
+        let index = self.tab_index(menu.tab_id).filter(|&i| i < foreground)?;
+        let tab = &self.tabs[index];
+        let is_active = index == self.active;
+        Some(crate::tabbar::TabContextMenuView {
+            tab_id: menu.tab_id,
+            pos: menu.pos,
+            can_move_left: index > 0,
+            can_move_right: index + 1 < foreground,
+            has_path: tab.current_cwd().is_some(),
+            can_close_others: foreground > 1,
+            can_close_right: index + 1 < foreground,
+            park_shortcut: is_active
+                .then(|| crate::tabbar::park_shortcut_label(&self.config.input))
+                .flatten(),
+        })
+    }
+
+    /// Drop the tab context menu if its target vanished/parked or the tab bar
+    /// is no longer visible.
+    pub(crate) fn reconcile_tab_menu(&mut self) {
+        let Some(menu) = self.tab_menu else {
+            return;
+        };
+        let foreground = self.foreground_count();
+        let valid = bar_height_points(self.tabs.len(), &self.config.tabbar) > 0.0
+            && self.tab_index(menu.tab_id).is_some_and(|i| i < foreground);
+        if !valid {
+            self.tab_menu = None;
+        }
     }
 
     /// Only foreground tab bodies can start a reorder, and only when the
@@ -878,6 +953,16 @@ impl App {
     /// tab's directory) overrides `[shell] cwd`. Returns false when the PTY
     /// failed to spawn (error already logged).
     pub(crate) fn spawn_tab(&mut self, cols: usize, rows: usize, cwd: Option<&str>) -> bool {
+        self.spawn_tab_at(cols, rows, cwd, None)
+    }
+
+    fn spawn_tab_at(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        cwd: Option<&str>,
+        insert_at: Option<usize>,
+    ) -> bool {
         let terminal = Terminal::new_with_config(cols, rows, self.theme, &self.config);
         let pty = match PtySession::spawn_with_size(cols, rows, self.waker(), &self.config, cwd) {
             Ok(p) => p,
@@ -899,11 +984,16 @@ impl App {
         tab.spawn_cwd = cwd.map(str::to_string);
         self.cancel_tab_drag();
         self.bg_popover_open = false;
-        // New foreground tabs go at the end of the foreground prefix so
-        // parked tabs stay contiguous behind it.
-        let insert = self.foreground_count();
+        self.tab_menu = None;
+        // New foreground tabs stay inside the foreground prefix so parked tabs
+        // remain contiguous behind it.
+        let foreground = self.foreground_count();
+        let insert = insert_at.map_or(foreground, |pos| pos.min(foreground));
         self.tabs.insert(insert, tab);
+        self.pty_schedule.inserted(insert);
         self.active = insert;
+        self.mouse_reported = None;
+        self.last_mouse_report = None;
         self.last_foreground_tab = Some(id);
         self.spawned_any = true;
         self.session_changed();
@@ -930,6 +1020,14 @@ impl App {
     /// [`Self::spawn_tab_for_window`] with a cwd for the new shell (parking
     /// the only foreground tab leaves its replacement in the same place).
     fn spawn_tab_for_window_at(&mut self, cwd: Option<&str>) -> bool {
+        self.spawn_tab_for_window_at_index(cwd, None)
+    }
+
+    fn spawn_tab_for_window_at_index(
+        &mut self,
+        cwd: Option<&str>,
+        insert_at: Option<usize>,
+    ) -> bool {
         let Some(renderer) = self.renderer.as_ref() else {
             return false;
         };
@@ -954,7 +1052,143 @@ impl App {
             renderer.line_height,
             &self.config.terminal,
         );
-        self.spawn_tab(cols, rows, cwd)
+        self.spawn_tab_at(cols, rows, cwd, insert_at)
+    }
+
+    /// Resolve a local working directory for duplicating foreground tab `id`.
+    /// Prefers a live local OSC 7 directory, falls back to the shell's kernel
+    /// cwd, and drops directories that no longer exist on disk so spawning
+    /// falls back cleanly to `[shell] cwd`.
+    pub(crate) fn duplicate_cwd_for(&self, id: u64) -> Option<String> {
+        let foreground = self.foreground_count();
+        let index = self.tab_index(id).filter(|&i| i < foreground)?;
+        let tab = &self.tabs[index];
+        tab.local_cwd(self.local_host.as_deref())
+            .or_else(|| tab.shell_cwd())
+            .filter(|dir| std::path::Path::new(dir).is_dir())
+            .map(str::to_string)
+    }
+
+    /// Open a new foreground tab immediately to the right of `id` in its
+    /// working directory.
+    pub(crate) fn duplicate_tab(&mut self, id: u64) -> bool {
+        let foreground = self.foreground_count();
+        let Some(index) = self.tab_index(id).filter(|&i| i < foreground) else {
+            return false;
+        };
+        let cwd = self.duplicate_cwd_for(id);
+        self.spawn_tab_for_window_at_index(cwd.as_deref(), Some(index + 1))
+    }
+
+    /// Copy tab `id`'s current working directory to the system clipboard.
+    pub(crate) fn copy_tab_path(&mut self, id: u64) -> bool {
+        let Some(path) = self
+            .tab_index(id)
+            .and_then(|i| self.tabs[i].current_cwd().map(str::to_string))
+        else {
+            return false;
+        };
+        self.set_clipboard_text(&path)
+    }
+
+    /// Close all foreground tabs other than `id`. Parked background tabs are
+    /// preserved.
+    pub(crate) fn close_other_tabs(&mut self, id: u64) -> bool {
+        let foreground = self.foreground_count();
+        let Some(target) = self.tab_index(id).filter(|&i| i < foreground) else {
+            return false;
+        };
+        let removed: Vec<usize> = (0..foreground).filter(|&i| i != target).collect();
+        self.close_foreground_tabs(id, removed)
+    }
+
+    /// Close foreground tabs to the right of `id`. Parked background tabs are
+    /// preserved.
+    pub(crate) fn close_tabs_to_right(&mut self, id: u64) -> bool {
+        let foreground = self.foreground_count();
+        let Some(target) = self.tab_index(id).filter(|&i| i < foreground) else {
+            return false;
+        };
+        let removed: Vec<usize> = ((target + 1)..foreground).collect();
+        self.close_foreground_tabs(id, removed)
+    }
+
+    fn close_foreground_tabs(&mut self, keep_id: u64, removed: Vec<usize>) -> bool {
+        if removed.is_empty() {
+            return false;
+        }
+        log::debug!(
+            "closing {} foreground tab(s) ({} left)",
+            removed.len(),
+            self.tabs.len() - removed.len()
+        );
+        let active_before = self.tabs.get(self.active).map(|tab| tab.id);
+        let was_peeking = self.is_peeking();
+        for &index in removed.iter().rev() {
+            self.tabs.remove(index);
+        }
+        self.pty_schedule.removed(&removed, self.tabs.len());
+        self.reconcile_tab_drag();
+        self.session_changed();
+        // Keep the surviving active tab (including a background peek); when the
+        // active tab was among the closed ones, focus the tab acted on.
+        let fallback_slot = self.tab_index(keep_id).unwrap_or(0);
+        self.reconcile_removed_tabs(active_before, was_peeking, fallback_slot);
+        let active_after = self.tabs.get(self.active).map(|tab| tab.id);
+        if active_after != active_before {
+            self.mouse_reported = None;
+            self.last_mouse_report = None;
+            if let Some(tab) = self.active_tab_mut() {
+                tab.search.invalidate();
+            }
+            self.sync_window_title();
+        }
+        if let Some(r) = self.renderer.as_mut() {
+            r.invalidate();
+        }
+        if let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        self.sync_tab_sizes();
+        true
+    }
+
+    /// Apply an action chosen from the tab right-click context menu.
+    pub(crate) fn handle_tab_context_action(&mut self, action: crate::tabbar::TabContextAction) {
+        self.tab_menu = None;
+        match action {
+            crate::tabbar::TabContextAction::Duplicate(id) => {
+                self.duplicate_tab(id);
+            }
+            crate::tabbar::TabContextAction::Park(id) => {
+                self.park_tab_for_window(id);
+            }
+            crate::tabbar::TabContextAction::MoveLeft(id) => {
+                self.move_tab_by(id, -1);
+            }
+            crate::tabbar::TabContextAction::MoveRight(id) => {
+                self.move_tab_by(id, 1);
+            }
+            crate::tabbar::TabContextAction::CopyPath(id) => {
+                self.copy_tab_path(id);
+            }
+            crate::tabbar::TabContextAction::Close(id) => {
+                if let Some(i) = self.tab_index(id) {
+                    self.close_tab(i);
+                }
+            }
+            crate::tabbar::TabContextAction::CloseOthers(id) => {
+                self.close_other_tabs(id);
+            }
+            crate::tabbar::TabContextAction::CloseToRight(id) => {
+                self.close_tabs_to_right(id);
+            }
+        }
+        if !self.tabs.is_empty()
+            && let Some(w) = self.window.as_ref()
+        {
+            w.request_redraw();
+        }
     }
 
     /// Switch to tab `index`. No-op when out of range.
@@ -967,8 +1201,9 @@ impl App {
             return;
         }
         if index == self.active {
-            if self.bg_popover_open {
+            if self.bg_popover_open || self.tab_menu.is_some() {
                 self.bg_popover_open = false;
+                self.tab_menu = None;
                 if let Some(w) = self.window.as_ref() {
                     w.request_redraw();
                 }
@@ -1000,6 +1235,7 @@ impl App {
             self.last_foreground_tab = Some(id);
         }
         self.bg_popover_open = false;
+        self.tab_menu = None;
         self.session_changed();
         log::debug!("switched to tab {index}");
         // Two tabs can share a grid version while holding different
@@ -1152,6 +1388,7 @@ impl App {
             self.last_foreground_tab = Some(tab.id);
         }
         self.reconcile_tab_drag();
+        self.tab_menu = None;
         self.session_changed();
         log::debug!("parked tab {id} ({} background)", self.background_count());
         if let Some(r) = self.renderer.as_mut() {
@@ -1180,6 +1417,7 @@ impl App {
         self.tab_seen(insert);
         self.last_foreground_tab = Some(id);
         self.bg_popover_open = false;
+        self.tab_menu = None;
         self.pty_schedule.moved(from, insert);
         if self.background_count() == 0 {
             self.last_background_tab = None;
@@ -1200,6 +1438,7 @@ impl App {
     /// the caller should exit the event loop.
     pub(crate) fn close_active_tab(&mut self) -> bool {
         self.bg_popover_open = false;
+        self.tab_menu = None;
         self.close_tab(self.active)
     }
 
@@ -1215,6 +1454,7 @@ impl App {
         self.tabs.remove(index);
         self.pty_schedule.removed(&[index], self.tabs.len());
         self.reconcile_tab_drag();
+        self.reconcile_tab_menu();
         self.session_changed();
         if self.tabs.is_empty() {
             return true;
@@ -1312,6 +1552,7 @@ impl App {
         if self.background_count() == 0 {
             self.bg_popover_open = false;
         }
+        self.reconcile_tab_menu();
     }
 }
 
@@ -2208,5 +2449,200 @@ mod tests {
         app.apply_settings_changes(&old);
         assert_eq!(app.theme, vscode);
         assert!(app.tabs.iter().all(|tab| tab.terminal.theme() == vscode));
+    }
+
+    #[test]
+    fn move_tab_by_reorders_within_foreground_bounds_only() {
+        let (mut app, _) = app_with_tabs(4);
+        app.park_tab(3); // foreground: [0, 1, 2], parked: [3]
+        app.active = 1;
+        // Boundary and non-foreground moves are no-ops.
+        assert!(!app.move_tab_by(0, -1));
+        assert!(!app.move_tab_by(2, 1));
+        assert!(!app.move_tab_by(3, -1));
+        assert!(!app.move_tab_by(99, 1));
+        assert_eq!(
+            app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        // Move middle tab right, then left.
+        assert!(app.move_tab_by(1, 1));
+        assert_eq!(
+            app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [0, 2, 1, 3]
+        );
+        assert_eq!(app.tabs[app.active].id, 1);
+        assert!(app.move_tab_by(1, -1));
+        assert_eq!(
+            app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        assert_eq!(app.tabs[app.active].id, 1);
+    }
+
+    #[test]
+    fn close_other_tabs_preserves_parked_tabs_and_focuses_target_when_active_closes() {
+        let (mut app, _) = app_with_tabs(5);
+        app.park_tab(4); // fg: [0, 1, 2, 3], bg: [4]
+        app.active = 0;
+        assert!(app.close_other_tabs(2));
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [2, 4]);
+        assert_eq!(app.foreground_count(), 1);
+        assert_eq!(app.background_count(), 1);
+        assert_eq!(app.tabs[app.active].id, 2);
+        // No-op when only one foreground tab remains or target is parked.
+        assert!(!app.close_other_tabs(2));
+        assert!(!app.close_other_tabs(4));
+        assert!(!app.close_other_tabs(99));
+
+        // Closing other foreground tabs while peeking a parked tab keeps the peek.
+        let (mut app, _) = app_with_tabs(4);
+        app.park_tab(3); // fg: [0, 1, 2], bg: [3]
+        app.peek_background_tab(3);
+        assert!(app.close_other_tabs(1));
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 3]);
+        assert!(app.is_peeking());
+        assert_eq!(app.tabs[app.active].id, 3);
+    }
+
+    #[test]
+    fn close_tabs_to_right_preserves_left_and_parked_tabs() {
+        let (mut app, _) = app_with_tabs(5);
+        app.park_tab(4); // fg: [0, 1, 2, 3], bg: [4]
+        app.active = 3;
+        // Rightmost foreground tab and parked tabs are no-ops.
+        assert!(!app.close_tabs_to_right(3));
+        assert!(!app.close_tabs_to_right(4));
+        assert!(!app.close_tabs_to_right(99));
+        // Active tab (3) was closed: focus lands on the acted-on tab (1).
+        assert!(app.close_tabs_to_right(1));
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [0, 1, 4]);
+        assert_eq!(app.foreground_count(), 2);
+        assert_eq!(app.background_count(), 1);
+        assert_eq!(app.tabs[app.active].id, 1);
+
+        // Surviving active tab to the left stays active.
+        let (mut app, _) = app_with_tabs(4);
+        app.active = 0;
+        assert!(app.close_tabs_to_right(1));
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(app.tabs[app.active].id, 0);
+    }
+
+    #[test]
+    fn current_cwd_and_duplicate_cwd_handle_osc7_local_remote_and_vanished_dirs() {
+        let (mut app, _) = app_with_tabs(2);
+        app.local_host = Some("myhost".into());
+        let existing = std::env::temp_dir();
+        let existing_str = existing.to_str().unwrap().to_string();
+        assert_eq!(app.tabs[0].current_cwd(), None);
+        assert_eq!(app.duplicate_cwd_for(0), None);
+
+        // Fallback to spawn_cwd before first kernel query.
+        app.tabs[0].spawn_cwd = Some(existing_str.clone());
+        assert_eq!(app.tabs[0].current_cwd(), Some(existing_str.as_str()));
+        assert_eq!(
+            app.duplicate_cwd_for(0).as_deref(),
+            Some(existing_str.as_str())
+        );
+
+        // Remote OSC 7 is still copyable via current_cwd, while duplicate_cwd_for
+        // falls back to the local shell directory.
+        app.tabs[0]
+            .terminal
+            .feed(b"\x1b]7;file://remote.example/srv/app\x07");
+        assert_eq!(app.tabs[0].current_cwd(), Some("/srv/app"));
+        assert_eq!(
+            app.duplicate_cwd_for(0).as_deref(),
+            Some(existing_str.as_str())
+        );
+
+        // A vanished local directory is dropped for duplication.
+        app.tabs[1].spawn_cwd = Some("/definitely-nonexistent-cometty-dir-xyz".into());
+        assert_eq!(
+            app.tabs[1].current_cwd(),
+            Some("/definitely-nonexistent-cometty-dir-xyz")
+        );
+        assert_eq!(app.duplicate_cwd_for(1), None);
+    }
+
+    #[test]
+    fn context_menu_view_reflects_position_path_and_dismissal_invariants() {
+        let (mut app, _) = app_with_tabs(3);
+        app.active = 1;
+        app.tabs[1].spawn_cwd = Some("/tmp".into());
+        app.tab_menu = Some(crate::tabbar::TabContextMenu {
+            tab_id: 1,
+            pos: [220.0, 24.0],
+        });
+        let view = app.tab_context_menu_view().unwrap();
+        assert_eq!(view.tab_id, 1);
+        assert!(view.can_move_left);
+        assert!(view.can_move_right);
+        assert!(view.has_path);
+        assert!(view.can_close_others);
+        assert!(view.can_close_right);
+        assert!(view.park_shortcut.is_some());
+
+        // Inactive leftmost tab: cannot move left, no park shortcut hint, no path.
+        app.tab_menu = Some(crate::tabbar::TabContextMenu {
+            tab_id: 0,
+            pos: [100.0, 20.0],
+        });
+        let view = app.tab_context_menu_view().unwrap();
+        assert!(!view.can_move_left);
+        assert!(view.can_move_right);
+        assert!(!view.has_path);
+        assert!(view.can_close_others);
+        assert!(view.can_close_right);
+        assert_eq!(view.park_shortcut, None);
+
+        // Settings hides the menu view.
+        app.settings.open = true;
+        assert_eq!(app.tab_context_menu_view(), None);
+        app.settings.open = false;
+
+        // Parking or closing the target tab clears `tab_menu`.
+        app.park_tab(0);
+        assert_eq!(app.tab_menu, None);
+
+        // Reconcile drops the menu when the bar height is zeroed.
+        app.tab_menu = Some(crate::tabbar::TabContextMenu {
+            tab_id: 1,
+            pos: [100.0, 20.0],
+        });
+        app.config.tabbar.height = 0.0;
+        app.reconcile_tab_menu();
+        assert_eq!(app.tab_menu, None);
+    }
+
+    #[test]
+    fn handle_tab_context_action_clears_menu_and_dispatches_actions() {
+        use crate::tabbar::{TabContextAction, TabContextMenu};
+        let (mut app, _) = app_with_tabs(3);
+        app.active = 0;
+        app.tab_menu = Some(TabContextMenu {
+            tab_id: 0,
+            pos: [120.0, 20.0],
+        });
+        app.handle_tab_context_action(TabContextAction::MoveRight(0));
+        assert_eq!(app.tab_menu, None);
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 0, 2]);
+
+        app.tab_menu = Some(TabContextMenu {
+            tab_id: 0,
+            pos: [220.0, 20.0],
+        });
+        app.handle_tab_context_action(TabContextAction::CloseToRight(0));
+        assert_eq!(app.tab_menu, None);
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 0]);
+
+        app.tab_menu = Some(TabContextMenu {
+            tab_id: 0,
+            pos: [220.0, 20.0],
+        });
+        app.handle_tab_context_action(TabContextAction::Close(0));
+        assert_eq!(app.tab_menu, None);
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [1]);
     }
 }

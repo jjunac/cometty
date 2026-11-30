@@ -289,6 +289,7 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 self.bg_popover_open = false;
+                self.tab_menu = None;
                 if opens_settings {
                     self.settings.open = true;
                     self.settings.notice = None;
@@ -333,7 +334,8 @@ impl ApplicationHandler<UserEvent> for App {
             if event.logical_key == Key::Named(NamedKey::Escape)
         ) && (self.tab_drag.captures_pointer()
             || self.tab_drag.source().is_some()
-            || self.bg_popover_open);
+            || self.bg_popover_open
+            || self.tab_menu.is_some());
         let response = match (self.renderer.as_mut(), self.window.as_ref()) {
             (Some(r), Some(w)) if !skip_egui_for_tab && !skip_egui_for_drag_escape => {
                 r.on_window_event(w, &event)

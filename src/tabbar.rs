@@ -175,6 +175,95 @@ pub struct TabMove {
     pub to: usize,
 }
 
+/// Open state of a tab's right-click context menu. Holds the target tab's
+/// stable identity (never a positional index) and click position in logical
+/// points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabContextMenu {
+    pub tab_id: u64,
+    pub pos: [f32; 2],
+}
+
+/// Action chosen from a tab's right-click context menu, carrying the target
+/// tab's stable identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabContextAction {
+    Duplicate(u64),
+    Park(u64),
+    MoveLeft(u64),
+    MoveRight(u64),
+    CopyPath(u64),
+    Close(u64),
+    CloseOthers(u64),
+    CloseToRight(u64),
+}
+
+/// Per-frame snapshot for rendering an open tab context menu. All
+/// enabled/disabled flags are computed from the live tab list so the widget
+/// remains stateless.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabContextMenuView {
+    pub tab_id: u64,
+    pub pos: [f32; 2],
+    pub can_move_left: bool,
+    pub can_move_right: bool,
+    pub has_path: bool,
+    pub can_close_others: bool,
+    pub can_close_right: bool,
+    pub park_shortcut: Option<String>,
+}
+
+/// Nominal width (logical points) of the tab right-click context menu.
+pub const CONTEXT_MENU_WIDTH: f32 = 228.0;
+/// Margin (logical points) kept between the tab context menu and window edges.
+pub const CONTEXT_MENU_MARGIN: f32 = 6.0;
+/// Row height (logical points) for each context menu item.
+pub const CONTEXT_MENU_ROW_HEIGHT: f32 = 26.0;
+/// Separator height (logical points) between context menu groups.
+pub const CONTEXT_MENU_SEP_HEIGHT: f32 = 9.0;
+
+/// Clamp a context menu's top-left corner inside a window of `screen` points
+/// so right-clicks near the right or bottom edge stay visible on the first
+/// frame.
+pub fn context_menu_pos(click: [f32; 2], screen: [f32; 2], menu: [f32; 2]) -> [f32; 2] {
+    let clamp_axis = |pos: f32, limit: f32, size: f32| -> f32 {
+        if !pos.is_finite() || !limit.is_finite() || !size.is_finite() {
+            return CONTEXT_MENU_MARGIN;
+        }
+        let max = (limit - size - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+        pos.clamp(CONTEXT_MENU_MARGIN, max)
+    };
+    [
+        clamp_axis(click[0], screen[0], menu[0]),
+        clamp_axis(click[1], screen[1], menu[1]),
+    ]
+}
+
+/// Display label for the configured park/background shortcut, or `None` when
+/// disabled or unset.
+pub fn park_shortcut_label(input: &crate::config::InputConfig) -> Option<String> {
+    let key = input.background_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let key = key.to_ascii_uppercase();
+    if cfg!(target_os = "macos") {
+        if input.background_super {
+            Some(format!("⌘{key}"))
+        } else if input.background_ctrl_shift {
+            Some(format!("Ctrl+Shift+{key}"))
+        } else {
+            None
+        }
+    } else if input.background_ctrl_shift {
+        Some(format!("Ctrl+Shift+{key}"))
+    } else if input.background_super {
+        Some(format!("Super+{key}"))
+    } else {
+        None
+    }
+}
+
 const DRAG_THRESHOLD: f32 = 6.0;
 const SCROLL_EDGE: f32 = 24.0;
 const SCROLL_SPEED: f32 = 600.0;
@@ -622,6 +711,18 @@ pub enum StripTarget {
     NewTab,
     /// The background-tab tray pill (opens/closes its popover).
     BackgroundTray,
+}
+
+impl StripTarget {
+    /// Stable tab identity for any hit inside a tab cell (body, close `×`, or
+    /// park `↓`). Non-tab chrome (`Empty`, `NewTab`, `BackgroundTray`) returns
+    /// `None`.
+    pub fn tab_id(self) -> Option<u64> {
+        match self {
+            Self::Tab(id) | Self::Close(id) | Self::Park(id) => Some(id),
+            Self::Empty | Self::NewTab | Self::BackgroundTray => None,
+        }
+    }
 }
 
 /// Hovered element at `(x, y)` points, from the interactive rects
@@ -1214,5 +1315,61 @@ mod tests {
         assert_eq!(AttentionMode::from_config("static"), AttentionMode::Static);
         assert_eq!(AttentionMode::from_config("off"), AttentionMode::Off);
         assert_eq!(AttentionMode::from_config("pulse"), AttentionMode::Pulse);
+    }
+
+    #[test]
+    fn strip_target_tab_id_covers_whole_tab_cell_only() {
+        assert_eq!(StripTarget::Tab(7).tab_id(), Some(7));
+        assert_eq!(StripTarget::Close(7).tab_id(), Some(7));
+        assert_eq!(StripTarget::Park(7).tab_id(), Some(7));
+        assert_eq!(StripTarget::Empty.tab_id(), None);
+        assert_eq!(StripTarget::NewTab.tab_id(), None);
+        assert_eq!(StripTarget::BackgroundTray.tab_id(), None);
+    }
+
+    #[test]
+    fn context_menu_pos_clamps_to_window_edges_and_rejects_non_finite() {
+        let menu = [228.0, 240.0];
+        let screen = [800.0, 600.0];
+        // Normal click inside the window stays at the cursor.
+        assert_eq!(context_menu_pos([180.0, 24.0], screen, menu), [180.0, 24.0]);
+        // Click near the right/bottom edges pulls back inside the margin.
+        assert_eq!(
+            context_menu_pos([790.0, 580.0], screen, menu),
+            [
+                800.0 - 228.0 - CONTEXT_MENU_MARGIN,
+                600.0 - 240.0 - CONTEXT_MENU_MARGIN
+            ]
+        );
+        // Tiny window clamps to the leading margin rather than going negative.
+        assert_eq!(
+            context_menu_pos([50.0, 50.0], [100.0, 100.0], menu),
+            [CONTEXT_MENU_MARGIN, CONTEXT_MENU_MARGIN]
+        );
+        // Non-finite coordinates fall back to the margin.
+        assert_eq!(
+            context_menu_pos([f32::NAN, f32::INFINITY], screen, menu),
+            [CONTEXT_MENU_MARGIN, CONTEXT_MENU_MARGIN]
+        );
+    }
+
+    #[test]
+    fn park_shortcut_label_follows_config_and_platform() {
+        let mut input = crate::config::InputConfig::default();
+        if cfg!(target_os = "macos") {
+            assert_eq!(park_shortcut_label(&input).as_deref(), Some("⌘B"));
+            input.background_super = false;
+            assert_eq!(park_shortcut_label(&input).as_deref(), Some("Ctrl+Shift+B"));
+        } else {
+            assert_eq!(park_shortcut_label(&input).as_deref(), Some("Ctrl+Shift+B"));
+            input.background_ctrl_shift = false;
+            assert_eq!(park_shortcut_label(&input).as_deref(), Some("Super+B"));
+        }
+        input.background_super = false;
+        input.background_ctrl_shift = false;
+        assert_eq!(park_shortcut_label(&input), None);
+        input.background_super = true;
+        input.background_key = "   ".into();
+        assert_eq!(park_shortcut_label(&input), None);
     }
 }

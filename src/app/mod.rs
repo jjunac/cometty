@@ -94,6 +94,8 @@ pub struct App {
     pub(crate) tab_drag: crate::tabbar::TabDrag,
     /// Background-tab tray popover (list of parked tabs).
     pub(crate) bg_popover_open: bool,
+    /// Open right-click context menu on a foreground tab, if any.
+    pub(crate) tab_menu: Option<crate::tabbar::TabContextMenu>,
     /// Stable id of the last foreground tab the user viewed, so leaving a
     /// background peek (or parking the active tab) has a visible home.
     pub(crate) last_foreground_tab: Option<u64>,
@@ -196,6 +198,7 @@ impl App {
             chrome_hover: mouse::ChromeHover::None,
             tab_drag: crate::tabbar::TabDrag::default(),
             bg_popover_open: false,
+            tab_menu: None,
             last_foreground_tab: None,
             last_background_tab: None,
             last_click: None,
@@ -363,6 +366,7 @@ impl App {
         }
         if actions.font || actions.terminal || old.tabbar.height != self.config.tabbar.height {
             self.sync_tab_sizes();
+            self.reconcile_tab_menu();
         }
         if actions.window_size {
             let (w, h) = (self.config.window.width, self.config.window.height);

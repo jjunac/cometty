@@ -45,6 +45,8 @@ pub(crate) enum ChromeHover {
     SearchBar,
     /// The background-tab tray popover: clickable rows/buttons.
     Popover,
+    /// The tab right-click context menu: clickable action rows.
+    TabMenu,
     /// An open settings or log panel, including its popups and tooltips.
     Panel,
     /// The update notice: its body or one of its buttons (hover-tinted).
@@ -53,10 +55,11 @@ pub(crate) enum ChromeHover {
 
 /// Pointer motion (`CursorMoved`/`CursorLeft`) repaints only when chrome under
 /// it can look different: during native strip capture or while egui uses the
-/// pointer (a scrollbar or panel drag), on every move over the find bar or an
-/// open panel, and when the hovered strip element, scrollbar or update-notice
-/// target changes, including one frame on leaving chrome to clear its hover.
-/// Motion over the grid alone paints nothing.
+/// pointer (a scrollbar or panel drag), on every move over the find bar,
+/// popover, tab context menu, or an open panel, and when the hovered strip
+/// element, scrollbar or update-notice target changes, including one frame on
+/// leaving chrome to clear its hover. Motion over the grid alone paints
+/// nothing.
 pub(crate) fn pointer_repaint(
     previous: ChromeHover,
     current: ChromeHover,
@@ -65,7 +68,10 @@ pub(crate) fn pointer_repaint(
     egui_using_pointer
         || matches!(
             current,
-            ChromeHover::SearchBar | ChromeHover::Popover | ChromeHover::Panel
+            ChromeHover::SearchBar
+                | ChromeHover::Popover
+                | ChromeHover::TabMenu
+                | ChromeHover::Panel
         )
         || current != previous
 }
@@ -351,7 +357,8 @@ impl App {
         self.update_chrome_hover(Some((x, y)));
         // A tab-strip press owns the whole gesture, including motion over the
         // grid. Never turn its held primary button into a TUI drag/hover report.
-        if strip_capture {
+        // Motion over an open tab context menu stays in chrome too.
+        if strip_capture || self.cursor_over_tab_menu() {
             self.last_mouse_report = None;
             return;
         }
@@ -466,6 +473,10 @@ impl App {
         if self.settings.open || self.logs.open {
             return ChromeHover::Panel;
         }
+        // The tab context menu floats above the tab bar, find bar, and grid.
+        if self.tab_menu.is_some() && renderer.over_tab_menu(x, y) {
+            return ChromeHover::TabMenu;
+        }
         if self.search_open() && renderer.over_search_bar(x, y) {
             return ChromeHover::SearchBar;
         }
@@ -527,6 +538,7 @@ impl App {
         if !focused {
             self.tab_drag.focus_lost();
             self.bg_popover_open = false;
+            self.tab_menu = None;
             self.last_mouse_report = None;
             self.mouse_pressed = 0;
             self.mouse_reported = None;
@@ -564,6 +576,45 @@ impl App {
         self.route_mouse_input_at(button, state, egui_consumed, notice, cell, clamped_cell);
     }
 
+    /// Open the tab context menu for foreground `tab_id` at logical `pos`.
+    /// Rejects while settings is open, a tab drag holds the pointer, the bar is
+    /// hidden, or `tab_id` is not a live foreground tab.
+    pub(crate) fn open_tab_menu_at(&mut self, tab_id: u64, pos: [f32; 2]) -> bool {
+        if self.settings.open
+            || self.tab_drag.captures_pointer()
+            || super::tab::bar_height_points(self.tabs.len(), &self.config.tabbar) <= 0.0
+        {
+            return false;
+        }
+        let foreground = self.foreground_count();
+        if !self.tab_index(tab_id).is_some_and(|i| i < foreground) {
+            return false;
+        }
+        self.bg_popover_open = false;
+        self.tab_menu = Some(crate::tabbar::TabContextMenu { tab_id, pos });
+        if let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        true
+    }
+
+    fn try_open_tab_menu_at_cursor(&mut self) -> bool {
+        let Some((x, y)) = self.cursor_pos else {
+            return false;
+        };
+        let Some((tab_id, pos)) = self.renderer.as_ref().and_then(|r| {
+            if !r.over_tab_bar(y, self.tabs.len()) {
+                return None;
+            }
+            let tab_id = r.tab_strip_target(x, y).tab_id()?;
+            let scale = r.scale_factor().max(1.0);
+            Some((tab_id, [x / scale, y / scale]))
+        }) else {
+            return false;
+        };
+        self.open_tab_menu_at(tab_id, pos)
+    }
+
     /// [`Self::on_mouse_input`] with the update-notice hit-test and grid cell
     /// resolved, so routing is testable without a renderer. egui has already
     /// seen the event (its buttons click there); here a press on the notice is
@@ -577,20 +628,55 @@ impl App {
         cell: Option<(usize, usize)>,
         clamped_cell: Option<(usize, usize)>,
     ) {
+        // Tab context menu owns presses over its own rect (before tab-bar drag
+        // or titlebar drag can inspect the same coordinates). Outside presses
+        // re-open on another right-clicked tab, let left-clicks on interactive
+        // chrome act in one click, or dismiss cleanly without leaking into the
+        // terminal grid.
+        if state == ElementState::Pressed && self.tab_menu.is_some() {
+            if self.cursor_over_tab_menu() {
+                self.last_mouse_report = None;
+                return;
+            }
+            if button == MouseButton::Right && self.try_open_tab_menu_at_cursor() {
+                self.last_mouse_report = None;
+                return;
+            }
+            self.tab_menu = None;
+            if let Some(w) = self.window.as_ref() {
+                w.request_redraw();
+            }
+            let interactive_chrome = button == MouseButton::Left
+                && (notice.is_some()
+                    || self.cursor_pos.is_some_and(|(x, y)| {
+                        let Some(r) = self.renderer.as_ref() else {
+                            return false;
+                        };
+                        (r.over_tab_bar(y, self.tabs.len())
+                            && r.tab_strip_target(x, y) != crate::tabbar::StripTarget::Empty)
+                            || self.press_on_search_bar(x, y)
+                            || (self.bg_popover_open && r.over_tab_popover(x, y))
+                            || (self.scrollbar_visible() && r.over_scrollbar(x))
+                    }));
+            if !interactive_chrome {
+                self.last_mouse_report = None;
+                return;
+            }
+        }
         // A press anywhere but the popover (or its tray toggle) dismisses
         // the menu, then continues as a normal click. The tray press is
-        // excluded so its release toggles the popover exactly once.
-        if button == MouseButton::Left
-            && state == ElementState::Pressed
+        // excluded on left-click so its release toggles the popover once.
+        if state == ElementState::Pressed
             && self.bg_popover_open
             && let Some((x, y)) = self.cursor_pos
         {
             let over_chrome = self.renderer.as_ref().is_some_and(|r| {
                 r.over_tab_popover(x, y)
-                    || matches!(
-                        r.tab_strip_target(x, y),
-                        crate::tabbar::StripTarget::BackgroundTray
-                    )
+                    || (button == MouseButton::Left
+                        && matches!(
+                            r.tab_strip_target(x, y),
+                            crate::tabbar::StripTarget::BackgroundTray
+                        ))
             });
             if !over_chrome {
                 self.bg_popover_open = false;
@@ -647,6 +733,9 @@ impl App {
                         .cursor_pos
                         .is_some_and(|(x, y)| self.press_on_chrome(x, y))
                     {
+                        if button == MouseButton::Right && self.try_open_tab_menu_at_cursor() {
+                            return;
+                        }
                         if button == MouseButton::Left
                             && let Some((x, y)) = self.cursor_pos
                             && let Some(renderer) = self.renderer.as_ref()
@@ -978,6 +1067,17 @@ impl App {
     }
 
     pub(crate) fn on_wheel(&mut self, delta: MouseScrollDelta, egui_consumed: bool) {
+        // Wheel over the tab context menu stays consumed; scrolling elsewhere
+        // dismisses the menu so it never floats detached from a scrolled strip.
+        if self.tab_menu.is_some() {
+            if self.cursor_over_tab_menu() {
+                return;
+            }
+            self.tab_menu = None;
+            if let Some(w) = self.window.as_ref() {
+                w.request_redraw();
+            }
+        }
         // The horizontal strip consumes its own wheel/trackpad input. A held
         // strip gesture must not scroll/report to the terminal underneath it.
         if self.tab_drag.captures_pointer()
@@ -1269,8 +1369,9 @@ mod tests {
         assert!(pointer_repaint(tab(1), park(1), false));
         assert!(pointer_repaint(park(1), tab(1), false));
         assert!(pointer_repaint(Scrollbar, tab(0), false));
-        // The find bar and open panels have per-widget hover: every move.
-        for busy in [SearchBar, Panel] {
+        // The find bar, popovers, tab context menu, and open panels have
+        // per-widget hover: every move.
+        for busy in [SearchBar, Popover, TabMenu, Panel] {
             assert!(pointer_repaint(busy, busy, false));
             assert!(pointer_repaint(busy, None, false));
         }
@@ -1699,5 +1800,71 @@ mod tests {
             next_click_count(t1, Some(click_at(t0, (5, 2), 2)), (5, 3), 400),
             1
         );
+    }
+
+    #[test]
+    fn tab_menu_guards_and_outside_grid_dismiss_swallows_press_and_pty_mouse() {
+        use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+        let (mut app, inputs) = mouse_app();
+        app.tabs[0]
+            .terminal
+            .feed(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+
+        // Opening requires settings closed, no active drag, and a live foreground tab.
+        app.settings.open = true;
+        assert!(!app.open_tab_menu_at(37, [120.0, 20.0]));
+        app.settings.open = false;
+
+        app.tab_drag
+            .begin(Some((37, [100.0, 5.0, 200.0, 35.0])), [150.0, 20.0]);
+        assert!(!app.open_tab_menu_at(37, [120.0, 20.0]));
+        app.tab_drag = crate::tabbar::TabDrag::default();
+
+        app.park_tab(91);
+        assert!(!app.open_tab_menu_at(91, [120.0, 20.0]));
+        assert!(!app.open_tab_menu_at(999, [120.0, 20.0]));
+
+        // Opening closes the background popover.
+        app.bg_popover_open = true;
+        assert!(app.open_tab_menu_at(37, [120.0, 20.0]));
+        assert!(!app.bg_popover_open);
+        assert!(app.tab_menu.is_some());
+
+        // Clicking the terminal grid dismisses the menu and swallows the click:
+        // neither local selection nor PTY mouse reporting receives it.
+        for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            assert!(app.open_tab_menu_at(37, [120.0, 20.0]));
+            app.route_mouse_input_at(
+                button,
+                ElementState::Pressed,
+                false,
+                None,
+                Some((2, 0)),
+                Some((2, 0)),
+            );
+            assert_eq!(app.tab_menu, None, "{button:?} outside press dismisses");
+            assert_eq!(app.mouse_pressed, 0);
+            assert!(!app.tabs[0].selecting);
+            assert!(app.tabs[0].selection.is_none());
+            assert!(inputs[0].try_recv().is_err());
+            app.route_mouse_input_at(
+                button,
+                ElementState::Released,
+                false,
+                None,
+                Some((2, 0)),
+                Some((2, 0)),
+            );
+            assert!(inputs[0].try_recv().is_err());
+        }
+
+        // Focus loss and wheel outside the menu both dismiss it.
+        assert!(app.open_tab_menu_at(37, [120.0, 20.0]));
+        app.on_focused(false);
+        assert_eq!(app.tab_menu, None);
+
+        assert!(app.open_tab_menu_at(37, [120.0, 20.0]));
+        app.on_wheel(MouseScrollDelta::LineDelta(0.0, 1.0), false);
+        assert_eq!(app.tab_menu, None);
     }
 }

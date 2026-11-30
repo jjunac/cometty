@@ -227,6 +227,42 @@ gesture/widget/state tests cover these decisions, not native drag feel or latenc
 The macOS-only windowless Objective-C test checks subclass installation, ABI,
 inherited state and per-view isolation, not Window Server drag arbitration.
 
+### Tab context menu
+
+Right-clicking any foreground tab cell (`StripTarget::Tab`, `Close`, or `Park`
+via `StripTarget::tab_id`, including on a lone tab) while Settings is closed and
+no tab drag holds the pointer opens a themed egui popup (`TabContextMenu`,
+`Order::Tooltip`) at the clamped cursor position. Actions carry the target tab's
+stable `Tab::id`:
+
+- **Duplicate Tab:** spawns a new foreground tab immediately to the right
+  (`index + 1`) in `local_cwd().or_else(|| shell_cwd())` when that directory
+  exists, updating `DrainSchedule::inserted`.
+- **Send to Background:** shares `App::park_tab_for_window(id)` and displays the
+  configured shortcut hint when the clicked tab is active.
+- **Move Left / Move Right:** shares `App::reorder_tab` within the foreground
+  prefix (`disabled` at strip edges).
+- **Copy Path:** copies `Tab::current_cwd()` (full unshortened path following
+  `$cwd` precedence, falling back to `spawn_cwd`; disabled when unknown).
+- **Close Tab / Close Other Tabs / Close Tabs to the Right:** bulk closes target
+  the foreground prefix only (parked background tabs are preserved). Surviving
+  active tabs (including a background peek) stay displayed; when the active tab
+  is closed by a bulk action, focus lands on the clicked tab.
+
+Every row and separator uses non-focusable `Sense::CLICK`, so the terminal keeps
+keyboard/IME ownership and clicks on disabled rows or overlapping strip controls
+never leak underneath. `over_tab_menu` precedes `over_tab_bar`, `tab_drag`,
+titlebar drag, `over_search_bar`, `over_scrollbar`, and link-cursor checks;
+motion over the menu maps to `ChromeHover::TabMenu` and does not emit PTY hover
+reports. Escape (withheld from egui before search/PTY), focus loss, wheel
+outside the menu, panel/popover/tab mutations, a vanishing/parked target, or a
+hidden bar (`bar_height_points <= 0`) dismisses the menu. Outside clicks on the
+terminal grid or empty titlebar chrome dismiss and swallow the press; left-clicks
+on interactive chrome act in one click, and right-clicking another foreground
+tab moves the menu there. Headless tests cover clamping, enabled/disabled
+actions, secondary-button non-activation, overlap click absorption, grid-press
+swallowing, and zero focus/idle repaints.
+
 ## Background tabs and in-place peek
 
 Parked tabs stay in the same `App::tabs` vector (PTY scheduling, resize,

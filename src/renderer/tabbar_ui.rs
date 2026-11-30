@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use crate::config::TabbarConfig;
 use crate::progstatus::StatusSummary;
 use crate::tabbar::{
-    self, AttentionMode, BackgroundTabLabel, BadgeKind, DragLayout, StripTarget, TabDrag, TabLabel,
-    TabMove,
+    self, AttentionMode, BackgroundTabLabel, BadgeKind, DragLayout, StripTarget, TabContextAction,
+    TabContextMenuView, TabDrag, TabLabel, TabMove,
 };
 use crate::theme::Theme;
 
@@ -26,11 +26,15 @@ pub(crate) struct TabbarOutput {
     pub peek_tab: Option<u64>,
     /// Popover `↑` clicked: move this parked tab back to the strip.
     pub unpark_tab: Option<u64>,
+    /// Tab right-click context menu action chosen this frame.
+    pub context_action: Option<TabContextAction>,
 }
 
 pub(crate) struct TabbarView<'a> {
     pub width: f32,
     pub height: f32,
+    /// Full window height in logical points, for clamping popup menus.
+    pub screen_height: f32,
     /// Foreground tabs only.
     pub tabs: &'a [TabLabel],
     /// Active foreground index; `None` while peeking a parked tab.
@@ -40,6 +44,8 @@ pub(crate) struct TabbarView<'a> {
     /// The parked tab currently shown in place.
     pub peeking: Option<u64>,
     pub popover_open: bool,
+    /// Open tab right-click context menu, if any.
+    pub context_menu: Option<TabContextMenuView>,
     /// Frame time for the attention glow.
     pub now: Instant,
 }
@@ -54,6 +60,8 @@ pub(crate) struct TabbarUi {
     title_font: Option<egui::FontId>,
     /// Painted popover rect (logical points) for pointer hit-testing.
     popover_rect: Option<[f32; 4]>,
+    /// Painted tab context menu rect (logical points) for pointer hit-testing.
+    menu_rect: Option<[f32; 4]>,
 }
 
 struct TabCell<'a> {
@@ -63,6 +71,15 @@ struct TabCell<'a> {
     active: bool,
     single: bool,
     dragging: bool,
+    menu_target: bool,
+}
+
+struct MenuItem<'a> {
+    key: &'static str,
+    label: &'a str,
+    shortcut: Option<&'a str>,
+    enabled: bool,
+    action: TabContextAction,
 }
 
 struct BackgroundRow<'a> {
@@ -78,6 +95,7 @@ struct TabStyle<'a> {
     font: egui::FontId,
     clip: egui::Rect,
     suppress_clicks: bool,
+    menu_open: bool,
     count: usize,
     active: Option<usize>,
     now: Instant,
@@ -256,6 +274,7 @@ impl TabbarUi {
         self.targets.clear();
         self.rects.clear();
         self.popover_rect = None;
+        self.menu_rect = None;
     }
 
     pub(crate) fn target_at(&self, x: f32, y: f32) -> StripTarget {
@@ -272,6 +291,12 @@ impl TabbarUi {
     /// True when logical `(x, y)` falls on the painted tray popover.
     pub(crate) fn popover_contains(&self, x: f32, y: f32) -> bool {
         self.popover_rect
+            .is_some_and(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
+    }
+
+    /// True when logical `(x, y)` falls on the painted tab context menu.
+    pub(crate) fn menu_contains(&self, x: f32, y: f32) -> bool {
+        self.menu_rect
             .is_some_and(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
     }
 
@@ -401,11 +426,14 @@ impl TabbarUi {
                                         font: font.clone(),
                                         clip,
                                         suppress_clicks,
+                                        menu_open: view.context_menu.is_some(),
                                         count: view.tabs.len(),
                                         active: view.active,
                                         now: view.now,
                                         attention,
                                     };
+                                    let menu_tab_id =
+                                        view.context_menu.as_ref().map(|menu| menu.tab_id);
                                     for (i, tab) in view.tabs.iter().enumerate() {
                                         if preview.is_some() && source == Some(i) {
                                             continue;
@@ -431,6 +459,7 @@ impl TabbarUi {
                                                 active: view.active == Some(i),
                                                 single: view.tabs.len() == 1,
                                                 dragging: false,
+                                                menu_target: menu_tab_id == Some(tab.id),
                                             },
                                             &style,
                                             &mut out,
@@ -451,6 +480,7 @@ impl TabbarUi {
                                                 active: true,
                                                 single: false,
                                                 dragging: true,
+                                                menu_target: false,
                                             },
                                             &style,
                                             &mut out,
@@ -520,6 +550,11 @@ impl TabbarUi {
             });
         if view.popover_open && !view.background.is_empty() && view.height > 0.0 {
             self.show_popover(ctx, &view, config, theme, &mut out);
+        }
+        if let Some(menu) = view.context_menu.as_ref()
+            && view.height > 0.0
+        {
+            self.show_context_menu(ctx, &view, menu, theme, &mut out);
         }
         if drag.dragging() && drag.captures_pointer() {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -802,6 +837,229 @@ impl TabbarUi {
         }
     }
 
+    /// Right-click context menu for one foreground tab. Every control uses
+    /// non-focusable `Sense::CLICK` so the terminal keeps keyboard/IME
+    /// ownership and clicks on disabled rows or separators never leak to the
+    /// strip underneath.
+    fn show_context_menu(
+        &mut self,
+        ctx: &egui::Context,
+        view: &TabbarView<'_>,
+        menu: &TabContextMenuView,
+        theme: Theme,
+        out: &mut TabbarOutput,
+    ) {
+        let menu_w = tabbar::CONTEXT_MENU_WIDTH
+            .min((view.width - 2.0 * tabbar::CONTEXT_MENU_MARGIN).max(120.0));
+        // 8 rows + 3 separators + vertical popup padding.
+        let est_h =
+            8.0 * tabbar::CONTEXT_MENU_ROW_HEIGHT + 3.0 * tabbar::CONTEXT_MENU_SEP_HEIGHT + 16.0;
+        let anchor = tabbar::context_menu_pos(
+            menu.pos,
+            [view.width, view.screen_height],
+            [menu_w + 16.0, est_h],
+        );
+        let bounds = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(view.width.max(1.0), view.screen_height.max(1.0)),
+        );
+        let id = menu.tab_id;
+        let area = egui::Area::new(egui::Id::new("tab-context-menu"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(egui::pos2(anchor[0], anchor[1]))
+            .movable(false)
+            .constrain_to(bounds)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .inner_margin(egui::Margin::symmetric(4, 4))
+                    .show(ui, |ui| {
+                        ui.set_width(menu_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "duplicate",
+                                label: "Duplicate Tab",
+                                shortcut: None,
+                                enabled: true,
+                                action: TabContextAction::Duplicate(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "park",
+                                label: "Send to Background",
+                                shortcut: menu.park_shortcut.as_deref(),
+                                enabled: true,
+                                action: TabContextAction::Park(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_separator(ui, theme);
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "move-left",
+                                label: "Move Left",
+                                shortcut: None,
+                                enabled: menu.can_move_left,
+                                action: TabContextAction::MoveLeft(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "move-right",
+                                label: "Move Right",
+                                shortcut: None,
+                                enabled: menu.can_move_right,
+                                action: TabContextAction::MoveRight(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_separator(ui, theme);
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "copy-path",
+                                label: "Copy Path",
+                                shortcut: None,
+                                enabled: menu.has_path,
+                                action: TabContextAction::CopyPath(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_separator(ui, theme);
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "close",
+                                label: "Close Tab",
+                                shortcut: None,
+                                enabled: true,
+                                action: TabContextAction::Close(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "close-others",
+                                label: "Close Other Tabs",
+                                shortcut: None,
+                                enabled: menu.can_close_others,
+                                action: TabContextAction::CloseOthers(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "close-right",
+                                label: "Close Tabs to the Right",
+                                shortcut: None,
+                                enabled: menu.can_close_right,
+                                action: TabContextAction::CloseToRight(id),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                    });
+            });
+        self.menu_rect = Some(coords(area.response.rect));
+    }
+
+    fn paint_menu_item(
+        ui: &mut egui::Ui,
+        item: MenuItem<'_>,
+        theme: Theme,
+        font: &egui::FontId,
+        out: &mut TabbarOutput,
+    ) {
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, tabbar::CONTEXT_MENU_ROW_HEIGHT),
+            egui::Sense::hover(),
+        );
+        let response = ui.interact(
+            rect,
+            egui::Id::new(("tab-context-item", item.key)),
+            egui::Sense::CLICK,
+        );
+        let fg = theme.foreground.as_egui_color();
+        let painter = ui.painter();
+        if item.enabled && response.hovered() {
+            painter.rect_filled(
+                rect,
+                egui::CornerRadius::same(4),
+                theme.tab_active_bg.as_egui_color().gamma_multiply(0.6),
+            );
+        }
+        let text_color = if item.enabled {
+            fg
+        } else {
+            fg.gamma_multiply(0.35)
+        };
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            item.label,
+            font.clone(),
+            text_color,
+        );
+        if let Some(shortcut) = item.shortcut {
+            painter.text(
+                egui::pos2(rect.right() - 10.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                shortcut,
+                font.clone(),
+                if item.enabled {
+                    fg.gamma_multiply(0.5)
+                } else {
+                    fg.gamma_multiply(0.25)
+                },
+            );
+        }
+        if item.enabled && response.clicked() {
+            out.context_action = Some(item.action);
+        }
+    }
+
+    fn paint_menu_separator(ui: &mut egui::Ui, theme: Theme) {
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, tabbar::CONTEXT_MENU_SEP_HEIGHT),
+            egui::Sense::CLICK,
+        );
+        let y = rect.center().y;
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + 8.0, y),
+                egui::pos2(rect.right() - 8.0, y),
+            ],
+            egui::Stroke::new(1.0, theme.tab_border.as_egui_color().gamma_multiply(0.45)),
+        );
+    }
+
     fn paint_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -816,6 +1074,7 @@ impl TabbarUi {
             active,
             single,
             dragging,
+            menu_target,
         } = cell;
         let config = style.config;
         let ch = tabbar::close_hit(rect.left(), rect.height(), config);
@@ -886,7 +1145,7 @@ impl TabbarUi {
                 egui::Stroke::new(1.0, border),
                 egui::StrokeKind::Inside,
             );
-        } else if !single && hovered {
+        } else if !single && (hovered || menu_target) {
             painter.rect_filled(pill, radius, bg.gamma_multiply(0.45));
         } else if !single
             && !style.suppress_clicks
@@ -958,7 +1217,11 @@ impl TabbarUi {
             measure(&title),
             badge_w,
         );
-        let text_color = if active || hovered { fg } else { dim };
+        let text_color = if active || hovered || menu_target {
+            fg
+        } else {
+            dim
+        };
         painter.text(
             egui::pos2(title_x, rect.center().y),
             egui::Align2::LEFT_CENTER,
@@ -1018,7 +1281,9 @@ impl TabbarUi {
             } else if response.clicked() {
                 out.selected_tab = Some(tab.id);
             }
-            park_response.on_hover_text("Send to background");
+            if !style.menu_open {
+                park_response.on_hover_text("Send to background");
+            }
         }
     }
 }
@@ -1040,7 +1305,9 @@ mod tests {
         active: Option<usize>,
         peeking: Option<u64>,
         popover_open: bool,
+        context_menu: Option<TabContextMenuView>,
         width: f32,
+        height: f32,
         time: f64,
         now: Instant,
         delay: Duration,
@@ -1065,7 +1332,9 @@ mod tests {
                 active: Some(0),
                 peeking: None,
                 popover_open: false,
+                context_menu: None,
                 width,
+                height: 600.0,
                 time: 0.0,
                 now: Instant::now(),
                 delay: Duration::MAX,
@@ -1095,11 +1364,13 @@ mod tests {
                         ..
                     } => {
                         if pressed {
-                            let source = self
-                                .strip
-                                .source_at(pos.x, pos.y)
-                                .filter(|_| self.tabs.len() > 1);
-                            self.drag.begin(source, [pos.x, pos.y]);
+                            if !self.strip.menu_contains(pos.x, pos.y) {
+                                let source = self
+                                    .strip
+                                    .source_at(pos.x, pos.y)
+                                    .filter(|_| self.tabs.len() > 1);
+                                self.drag.begin(source, [pos.x, pos.y]);
+                            }
                         } else {
                             self.drag.release();
                         }
@@ -1112,7 +1383,7 @@ mod tests {
             self.ctx.begin_pass(egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     Pos2::ZERO,
-                    egui::vec2(self.width, 600.0),
+                    egui::vec2(self.width, self.height),
                 )),
                 events,
                 time: Some(self.time),
@@ -1123,11 +1394,13 @@ mod tests {
                 TabbarView {
                     width: self.width,
                     height: self.config.height,
+                    screen_height: self.height,
                     tabs: &self.tabs,
                     active: self.active,
                     background: &self.background,
                     peeking: self.peeking,
                     popover_open: self.popover_open,
+                    context_menu: self.context_menu.clone(),
                     now: self.now,
                 },
                 &mut self.drag,
@@ -1954,5 +2227,181 @@ mod tests {
         let out = h.frame(Harness::button(close, false));
         assert_eq!(out.close_tab, Some(900));
         assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    }
+
+    #[test]
+    fn context_menu_emits_stable_actions_ignores_disabled_and_secondary_clicks_and_settles() {
+        let mut h = Harness::new(3, 800.0);
+        let target_id = 110;
+        let full_menu = TabContextMenuView {
+            tab_id: target_id,
+            pos: [240.0, 22.0],
+            can_move_left: true,
+            can_move_right: true,
+            has_path: true,
+            can_close_others: true,
+            can_close_right: true,
+            park_shortcut: Some("⌘B".into()),
+        };
+        h.context_menu = Some(full_menu.clone());
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let rect = h.strip.menu_rect.expect("context menu painted while open");
+        assert!(h.strip.menu_contains(rect[0] + 12.0, rect[1] + 12.0));
+        assert!(!h.strip.menu_contains(rect[0] - 4.0, rect[1] + 12.0));
+        assert!(painted_texts(&h).iter().any(|t| t == "⌘B"));
+
+        // Secondary press/release over the top item must not activate it.
+        let top_item = text_rect(&h, "Duplicate Tab").center();
+        h.frame(vec![
+            Event::PointerMoved(top_item),
+            Event::PointerButton {
+                pos: top_item,
+                button: PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let out = h.frame(vec![
+            Event::PointerMoved(top_item),
+            Event::PointerButton {
+                pos: top_item,
+                button: PointerButton::Secondary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(out.context_action, None);
+
+        // Every enabled item emits its exact action with the stable tab ID.
+        for (label, expected) in [
+            ("Duplicate Tab", TabContextAction::Duplicate(target_id)),
+            ("Send to Background", TabContextAction::Park(target_id)),
+            ("Move Left", TabContextAction::MoveLeft(target_id)),
+            ("Move Right", TabContextAction::MoveRight(target_id)),
+            ("Copy Path", TabContextAction::CopyPath(target_id)),
+            ("Close Tab", TabContextAction::Close(target_id)),
+            ("Close Other Tabs", TabContextAction::CloseOthers(target_id)),
+            (
+                "Close Tabs to the Right",
+                TabContextAction::CloseToRight(target_id),
+            ),
+        ] {
+            let pos = text_rect(&h, label).center();
+            h.frame(Harness::button(pos, true));
+            let out = h.frame(Harness::button(pos, false));
+            assert_eq!(out.context_action, Some(expected), "{label}");
+            assert_eq!(out.selected_tab, None);
+            assert_eq!(out.close_tab, None);
+            assert_eq!(out.park_tab, None);
+        }
+
+        // Settles with no focus and no ongoing repaint timer.
+        h.time += 1.0;
+        h.idle();
+
+        // Disabled items emit nothing when clicked.
+        h.context_menu = Some(TabContextMenuView {
+            tab_id: target_id,
+            pos: [240.0, 22.0],
+            can_move_left: false,
+            can_move_right: false,
+            has_path: false,
+            can_close_others: false,
+            can_close_right: false,
+            park_shortcut: None,
+        });
+        h.frame(Vec::new());
+        for label in [
+            "Move Left",
+            "Move Right",
+            "Copy Path",
+            "Close Other Tabs",
+            "Close Tabs to the Right",
+        ] {
+            let pos = text_rect(&h, label).center();
+            h.frame(Harness::button(pos, true));
+            let out = h.frame(Harness::button(pos, false));
+            assert_eq!(out.context_action, None, "disabled {label}");
+        }
+
+        // Closing clears the recorded menu rect.
+        h.context_menu = None;
+        h.frame(Vec::new());
+        assert_eq!(h.strip.menu_rect, None);
+        assert!(!h.strip.menu_contains(rect[0] + 12.0, rect[1] + 12.0));
+        h.idle();
+    }
+
+    #[test]
+    fn context_menu_overlapping_tab_strip_absorbs_clicks_and_clamps_in_small_windows() {
+        let mut h = Harness::new(3, 800.0);
+        // Anchor directly over tab 110's close box / body inside the tab bar.
+        let tab_rect = h.rect(110);
+        let overlap = pos2(tab_rect[0] + 8.0, (tab_rect[1] + tab_rect[3]) * 0.5);
+        h.context_menu = Some(TabContextMenuView {
+            tab_id: 110,
+            pos: [overlap.x - 10.0, overlap.y - 10.0],
+            can_move_left: false,
+            can_move_right: true,
+            has_path: false,
+            can_close_others: true,
+            can_close_right: true,
+            park_shortcut: None,
+        });
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        assert!(
+            h.strip.menu_contains(overlap.x, overlap.y),
+            "menu covers the underlying tab control"
+        );
+        // Clicking the overlapping menu top area does not click the tab or ×
+        // underneath and never starts a drag.
+        h.frame(Harness::button(overlap, true));
+        assert!(!h.drag.captures_pointer());
+        let out = h.frame(Harness::button(overlap, false));
+        assert_eq!(out.close_tab, None);
+        assert_eq!(out.selected_tab, None);
+        assert_eq!(out.park_tab, None);
+
+        // Even when a disabled menu row sits directly over a tab's × button,
+        // clicking it emits neither a menu action nor an underlying close/select.
+        h.config.height = 140.0;
+        h.frame(Vec::new());
+        let disabled_pos = text_rect(&h, "Move Left").center();
+        assert!(h.strip.menu_contains(disabled_pos.x, disabled_pos.y));
+        h.frame(Harness::button(disabled_pos, true));
+        assert!(!h.drag.captures_pointer());
+        let out = h.frame(Harness::button(disabled_pos, false));
+        assert_eq!(out.context_action, None);
+        assert_eq!(out.close_tab, None);
+        assert_eq!(out.selected_tab, None);
+        assert_eq!(out.park_tab, None);
+        h.config.height = TabbarConfig::default().height;
+
+        // Right-clicking near the right/bottom edge of a compact window keeps
+        // the painted menu inside the viewport.
+        h.width = 360.0;
+        h.height = 300.0;
+        h.context_menu = Some(TabContextMenuView {
+            tab_id: 110,
+            pos: [350.0, 290.0],
+            can_move_left: true,
+            can_move_right: true,
+            has_path: true,
+            can_close_others: true,
+            can_close_right: true,
+            park_shortcut: None,
+        });
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let r = h.strip.menu_rect.expect("clamped menu rect");
+        assert!(r[0] >= 0.0 && r[2] <= h.width + 1.0, "{r:?}");
+        assert!(r[1] >= 0.0 && r[3] <= h.height + 1.0, "{r:?}");
+        h.time += 1.0;
+        h.idle();
     }
 }

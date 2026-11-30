@@ -72,6 +72,11 @@ selects the file to read and save.
   `opencode`), that live title replaces the template while it runs.
 - Click a tab to switch to it, its **×** (or `Cmd+W` on macOS / `Ctrl+Shift+W`
   on Linux) to close it, or **+** (or `Cmd+T` / `Ctrl+T`) to open a new tab.
+- Right-click any tab in the tab bar for tab actions: **Duplicate Tab** (opens a
+  new tab beside it in the same directory), **Send to Background**, **Move
+  Left** / **Move Right**, **Copy Path**, **Close Tab**, **Close Other Tabs**,
+  and **Close Tabs to the Right** (bulk closes affect foreground tabs only and
+  leave parked background tabs untouched).
 - Drag a tab left or right to reorder it; hold near either edge of a crowded tab
   strip to scroll. Release to drop, or press **Esc** to cancel. Dropping outside
   the strip cancels rather than opening a new window. Tab order is saved with

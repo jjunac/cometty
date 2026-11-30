@@ -164,6 +164,7 @@ impl App {
         let peeking = active_is_background.then(|| self.tabs[active].id);
         // App-wide, not per-tab: the same notice shows over every tab.
         let update_notice = self.update.notice();
+        let tab_menu = self.tab_context_menu_view();
         self.settings.history_usage = self.tabs.get(active).map(|tab| {
             let grid = tab.terminal.grid();
             (
@@ -227,6 +228,7 @@ impl App {
                     peeking,
                     total_tabs,
                     bg_popover_open: self.bg_popover_open && !self.settings.open && !self.logs.open,
+                    tab_menu,
                     tab_drag: &mut self.tab_drag,
                     settings: &mut self.settings,
                     config: &mut self.config,
@@ -343,6 +345,7 @@ impl App {
             self.spawn_tab_for_window();
         }
         if output.toggle_bg_popover {
+            self.tab_menu = None;
             self.bg_popover_open = !self.bg_popover_open && self.background_count() > 0;
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
@@ -359,6 +362,9 @@ impl App {
         }
         if let Some(i) = output.close_tab.and_then(|id| self.tab_index(id)) {
             self.close_tab(i);
+        }
+        if let Some(action) = output.tab_context_action {
+            self.handle_tab_context_action(action);
         }
         // Update actions: manual check from Settings, or notice buttons
         // (install, dismiss, open the release page).

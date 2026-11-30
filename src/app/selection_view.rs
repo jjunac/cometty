@@ -44,10 +44,28 @@ impl App {
             .is_some()
     }
 
+    /// True when the cursor is currently over the open tab context menu.
+    pub(crate) fn cursor_over_tab_menu(&self) -> bool {
+        self.tab_menu.is_some()
+            && self.cursor_pos.is_some_and(|(x, y)| {
+                self.renderer
+                    .as_ref()
+                    .is_some_and(|r| r.over_tab_menu(x, y))
+            })
+    }
+
     /// True when physical `x` is on scrollbar chrome (and it is visible).
     /// egui's `consumed` flag claims presses across the whole window, so
     /// selection must use this explicit hit-test instead.
     pub(crate) fn press_on_chrome(&self, x_phys: f32, y_phys: f32) -> bool {
+        if self.tab_menu.is_some()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.over_tab_menu(x_phys, y_phys))
+        {
+            return true;
+        }
         let tab_count = self.tabs.len();
         if self
             .renderer

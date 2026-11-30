@@ -80,6 +80,7 @@ impl App {
         {
             self.cancel_tab_drag();
             self.bg_popover_open = false;
+            self.tab_menu = None;
             self.settings.toggle();
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
@@ -93,6 +94,7 @@ impl App {
         {
             self.cancel_tab_drag();
             self.bg_popover_open = false;
+            self.tab_menu = None;
             self.logs.toggle();
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
@@ -125,12 +127,13 @@ impl App {
             self.focus_search();
             return true;
         }
-        // The background-tray popover is app chrome with no text field:
-        // Escape closes it before search/PTY handling.
-        if self.bg_popover_open
+        // The tab context menu and background-tray popover are app chrome with
+        // no text field: Escape closes them before search/PTY handling.
+        if (self.tab_menu.is_some() || self.bg_popover_open)
             && event.state == ElementState::Pressed
             && event.logical_key == Key::Named(NamedKey::Escape)
         {
+            self.tab_menu = None;
             self.bg_popover_open = false;
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();

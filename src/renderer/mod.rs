@@ -173,6 +173,8 @@ pub struct ScrollCtx<'a> {
     /// Total tabs (foreground + background) decide the bar's visibility.
     pub total_tabs: usize,
     pub bg_popover_open: bool,
+    /// Open tab right-click context menu view, if any.
+    pub tab_menu: Option<crate::tabbar::TabContextMenuView>,
     pub tab_drag: &'a mut crate::tabbar::TabDrag,
     pub settings: &'a mut crate::app::settings::SettingsPanel,
     pub config: &'a mut Config,
@@ -226,6 +228,8 @@ pub struct RenderOutput {
     pub peek_tab: Option<u64>,
     /// Move this parked tab back to the main strip (popover `↑`).
     pub unpark_tab: Option<u64>,
+    /// Tab right-click context menu action chosen this frame.
+    pub tab_context_action: Option<crate::tabbar::TabContextAction>,
     /// Find-bar buttons clicked this frame (next/prev/close).
     pub search: search_ui::SearchUiOutput,
     /// Updater action clicked this frame (Settings check or notice button).
@@ -829,6 +833,12 @@ impl Renderer {
             .popover_contains(x_phys / scale, y_phys / scale)
     }
 
+    /// True when physical `(x, y)` falls on the open tab context menu.
+    pub fn over_tab_menu(&self, x_phys: f32, y_phys: f32) -> bool {
+        let scale = self.scale_factor.max(1.0);
+        self.tabbar_ui.menu_contains(x_phys / scale, y_phys / scale)
+    }
+
     /// egui owns the pointer, for example while dragging the scrollbar.
     pub fn egui_is_using_pointer(&self) -> bool {
         self.egui_ctx.egui_is_using_pointer()
@@ -914,6 +924,7 @@ impl Renderer {
             toggle_bg_popover,
             peek_tab,
             unpark_tab,
+            tab_context_action,
             search,
             update_action,
             paint_jobs,
@@ -936,6 +947,7 @@ impl Renderer {
             toggle_bg_popover,
             peek_tab,
             unpark_tab,
+            tab_context_action,
             search,
             update_action,
             egui_repaint_delay,

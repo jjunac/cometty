@@ -99,8 +99,9 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   events (never `RedrawRequested`) and root repaint delays; idle must remain
   reactive. Pointer motion (`CursorMoved`/`Entered`/`Left`) repaints only per
   `app::mouse::pointer_repaint`: while egui uses the pointer, on any move over the
-  find bar or an open panel, when the hovered tab/×/↓/+/visible scrollbar changes,
-  when the hovered update-notice target changes, and once on leaving chrome.
+  find bar, popover, tab context menu, or an open panel, when the hovered
+  tab/×/↓/+/visible scrollbar changes, when the hovered update-notice target
+  changes, and once on leaving chrome.
   Coalesce unpainted motion in egui's pending input; selection drags, link cursors
   and mouse reports keep their own paths.
 - **Search/links:** search opens/re-focuses after the settings guard; navigation

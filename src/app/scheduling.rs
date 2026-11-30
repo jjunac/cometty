@@ -117,6 +117,12 @@ impl DrainSchedule {
     pub(crate) fn moved(&mut self, from: usize, to: usize) {
         self.next = crate::tabbar::index_after_move(self.next, from, to);
     }
+
+    pub(crate) fn inserted(&mut self, at: usize) {
+        if self.next >= at {
+            self.next = self.next.saturating_add(1);
+        }
+    }
 }
 
 /// Synchronized output suppresses presentation, never parsing. A missing
@@ -352,6 +358,29 @@ mod tests {
                     }
                     assert!(seen.into_iter().all(|seen| seen));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn insert_keeps_the_next_service_identity_and_covers_all_tabs() {
+        for at in 0..=4 {
+            for next in 0..4 {
+                let mut tabs: Vec<_> = (0..4).collect();
+                let mut schedule = DrainSchedule {
+                    next,
+                    active_next: false,
+                    bytes: 0,
+                    spent: Duration::ZERO,
+                };
+                tabs.insert(at, 99);
+                schedule.inserted(at);
+                assert_eq!(tabs[schedule.next], next);
+                let mut seen = [false; 5];
+                for _ in 0..10 {
+                    seen[schedule.next_tab(5, at).unwrap()] = true;
+                }
+                assert!(seen.into_iter().all(|s| s));
             }
         }
     }
