@@ -1,7 +1,7 @@
 //! History widths are projected, never eagerly rewritten. Rows admitted
 //! between resizes share a compact projection (a cohort). A projection
-//! retains the surviving original prefix and runs of structural padding.
-//! It records destructive shrink and the color of each growth/edge repair,
+//! retains the surviving original prefix and runs of structural padding
+//! (`Color::Default`), recording destructive shrink and edge repair
 //! without a resize journal or cloning every cell on each width increment.
 
 use super::{Cell, CellRef, Grid, Row};
@@ -793,5 +793,49 @@ mod tests {
                 assert_eq!(row.to_vec(), *cells, "step {step}, line {line}");
             }
         }
+    }
+
+    #[test]
+    fn theme_switch_rethemes_sealed_and_projected_history_without_rewriting() {
+        use crate::theme::Rgb;
+
+        let mut grid = Grid::new(10, 2, Theme::tokyo_night());
+        for _ in 0..40 {
+            grid.set_cursor(0, 0);
+            grid.sgr(&[0]);
+            grid.put_char('d');
+            grid.sgr(&[31]);
+            grid.put_char('r');
+            grid.sgr(&[38, 2, 10, 20, 30]);
+            grid.put_char('t');
+            grid.sgr(&[0]);
+            grid.put_char('中');
+            grid.scroll_up(1);
+        }
+        grid.scrollback.seal();
+        // Shrink across the wide char at cols 3..5, then regrow to create both
+        // edge repair and structural padding.
+        grid.resize(4, 2);
+        grid.resize(10, 2);
+        let before_ptrs = grid.scrollback.storage_addresses();
+
+        let next = Theme::vscode();
+        grid.set_theme(next);
+        assert_eq!(
+            grid.scrollback.storage_addresses(),
+            before_ptrs,
+            "sealed history is never rewritten on theme switch"
+        );
+
+        let row = grid.global_line(0).unwrap().to_vec();
+        assert_eq!(row[0].effective_fg(&next), next.foreground);
+        assert_eq!(row[0].effective_bg(&next), next.background);
+        assert_eq!(row[1].effective_fg(&next), next.ansi(1));
+        assert_eq!(row[2].effective_fg(&next), Rgb::new(10, 20, 30));
+        // Repaired edge and growth padding both follow the new theme.
+        assert_eq!(row[3].effective_fg(&next), next.foreground);
+        assert_eq!(row[3].effective_bg(&next), next.background);
+        assert_eq!(row[8].effective_fg(&next), next.foreground);
+        assert_eq!(row[8].effective_bg(&next), next.background);
     }
 }

@@ -248,7 +248,7 @@ pub(crate) fn cell_quads(
             // Base background. The current search match wins over the
             // selection so `Enter` navigation always shows where it landed;
             // other matches sit underneath a selection.
-            let eff_bg = cell.effective_bg();
+            let eff_bg = cell.effective_bg(theme);
             if matches!(search_hit, crate::search::Hit::Active) {
                 quads.push(px, py, w_px, row_h, search_active_col);
             } else if is_selected {
@@ -260,7 +260,7 @@ pub(crate) fn cell_quads(
             }
             // Foreground-colored geometry is rare: convert the effective
             // foreground only for a cell that draws some.
-            let fg_col = || cell.effective_fg().as_linear_f32_array();
+            let fg_col = || cell.effective_fg(theme).as_linear_f32_array();
             // Block elements are rects, not font glyphs: fonts fill only
             // their line box, which is shorter than the cell, so stacked
             // blocks (`btop`, `chafa`, …) would leave gaps between rows.
@@ -281,7 +281,7 @@ pub(crate) fn cell_quads(
             // render as single for now (stored distinctly in the cell for
             // future shaping).
             let deco_col = || match cell.underline_color {
-                Some(color) => color.as_linear_f32_array(),
+                Some(color) => color.resolve_fg(theme).as_linear_f32_array(),
                 None => fg_col(),
             };
             match cell.underline {
@@ -559,7 +559,7 @@ mod tests {
     use crate::config::{CursorConfig, FontConfig};
     use crate::grid::{Cell, CursorShape, UnderlineStyle};
     use crate::renderer::{CursorCtx, HighlightCtx};
-    use crate::theme::{Rgb, Theme};
+    use crate::theme::{Color, Rgb, Theme};
     use bytemuck::Zeroable;
 
     fn layout() -> BgLayout {
@@ -592,13 +592,13 @@ mod tests {
     /// every decoration kind.
     fn rows() -> Vec<Vec<Cell>> {
         let mut styled = cell('s', 1);
-        styled.bg = Rgb::new(10, 20, 30);
+        styled.bg = Color::Rgb(Rgb::new(10, 20, 30));
         styled.underline = UnderlineStyle::Double;
         let mut struck = cell('t', 1);
         struck.strikethrough = true;
         struck.overline = true;
         struck.underline = UnderlineStyle::Single;
-        struck.underline_color = Some(Rgb::new(200, 0, 0));
+        struck.underline_color = Some(Color::Rgb(Rgb::new(200, 0, 0)));
         vec![
             vec![cell('a', 1), cell('中', 2), cell(' ', 0), cell('b', 1)],
             vec![styled, struck, cell('█', 1), cell('c', 1)],
@@ -807,7 +807,7 @@ mod tests {
         };
         frame(&mut gpu, &mut bg, &layout, version, &rows, &hinted, &block);
         assert_eq!(bg.rebuilds, 4);
-        rows[2][0].bg = Rgb::new(1, 2, 3);
+        rows[2][0].bg = Color::Rgb(Rgb::new(1, 2, 3));
         version += 1;
         frame(&mut gpu, &mut bg, &layout, version, &rows, &hinted, &block);
         assert_eq!(bg.rebuilds, 5);
@@ -823,7 +823,7 @@ mod tests {
         assert_eq!(all, bg.vertices().len());
         assert_eq!(bg.rebuilds, 7);
         // A tab switch can show different rows under the same version.
-        rows[0][0].bg = Rgb::new(9, 9, 9);
+        rows[0][0].bg = Color::Rgb(Rgb::new(9, 9, 9));
         bg.invalidate();
         frame(&mut gpu, &mut bg, &layout, version, &rows, &hinted, &block);
         assert_eq!(bg.rebuilds, 8);
@@ -886,5 +886,51 @@ mod tests {
         assert_eq!(next_bg_capacity(8192, 0), Some(1024));
         // Small buffers never shrink below the floor.
         assert_eq!(next_bg_capacity(1024, 0), None);
+    }
+
+    #[test]
+    fn theme_switch_keeps_default_blanks_transparent_and_recolors_ansi_only() {
+        let blank = Cell::default();
+        let ansi = Cell {
+            ch: 'a',
+            bg: Color::Indexed(1),
+            ..Cell::default()
+        };
+        let truecolor = Cell {
+            ch: 't',
+            bg: Color::Rgb(Rgb::new(10, 20, 30)),
+            ..Cell::default()
+        };
+        let rows = vec![vec![blank, ansi, truecolor]];
+        let none = HighlightCtx {
+            selection: None,
+            search: None,
+            links: None,
+        };
+
+        let mut layout = layout();
+        layout.theme = Theme::tokyo_night();
+        let mut verts_a = Vec::new();
+        cell_quads(&layout, &rows, &none, &mut verts_a);
+        assert_eq!(verts_a.len(), 12, "default blank emits no quad");
+        assert_eq!(
+            verts_a[0].color,
+            Theme::tokyo_night().ansi(1).as_linear_f32_array()
+        );
+        assert_eq!(verts_a[6].color, Rgb::new(10, 20, 30).as_linear_f32_array());
+
+        layout.theme = Theme::vscode();
+        let mut verts_b = Vec::new();
+        cell_quads(&layout, &rows, &none, &mut verts_b);
+        assert_eq!(
+            verts_b.len(),
+            12,
+            "default blank stays transparent after switch"
+        );
+        assert_eq!(
+            verts_b[0].color,
+            Theme::vscode().ansi(1).as_linear_f32_array()
+        );
+        assert_eq!(verts_b[6].color, Rgb::new(10, 20, 30).as_linear_f32_array());
     }
 }

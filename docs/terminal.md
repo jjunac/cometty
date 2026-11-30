@@ -115,9 +115,10 @@ guard with substring filtering or feed normal output byte-by-byte.
 ## Cells, Unicode, and erase semantics
 
 [`grid/cell.rs`](../src/grid/cell.rs) stores a lead scalar, optional owned cluster
-tail, width, resolved colors, attributes, and optional hyperlink ID. Width 1 is
-narrow, width 2 is a wide lead, and width 0 is its continuation placeholder.
-Continuation cells carry no independent searchable/rendered text.
+tail, width, semantic colors (`Color::Default`, `Color::Indexed(u8)`, or truecolor
+`Color::Rgb`), attributes, and optional hyperlink ID. Width 1 is narrow, width 2
+is a wide lead, and width 0 is its continuation placeholder. Continuation cells
+carry no independent searchable/rendered text.
 
 [`grid/unicode.rs`](../src/grid/unicode.rs) and
 [`grid/edit.rs`](../src/grid/edit.rs) handle combining marks, ZWJ, regional
@@ -149,8 +150,10 @@ Two kinds of blank must remain distinct:
 
 - **BCE erase cells:** current pen background, default foreground/attributes, no
   hyperlink. Used for ED/EL, inserted/deleted lines, scroll fills, and recycling.
-- **Structural blanks:** theme defaults for resize growth and fresh alternate
-  storage. Existing cells keep resolved colors when the theme changes.
+- **Structural blanks:** `Color::Default` foreground/background for resize growth
+  and fresh alternate storage. Default and ANSI 0–15 colors across live screens,
+  pens, and scrollback resolve against the active theme at render time, while
+  256-color cube/grayscale (`16..=255`) and truecolor RGB cells stay fixed.
 
 The active OSC 8 hyperlink lives **outside `Pen`**. `SGR 0` does not end it; an
 empty OSC 8 URI or full terminal reset does. The intern table is capped by count,
@@ -231,12 +234,13 @@ fully charged until its last row leaves.
 [`grid/history.rs`](../src/grid/history.rs) keeps one compact `Projection` for
 rows admitted in a width cohort. Resize seals the current batch and updates
 cohort metadata, never rewrites sealed row payloads. The projection records the
-surviving prefix, growth-time structural-padding colors, and wide-edge repair.
+surviving prefix, structural padding, and wide-edge repair.
 
 Shrink is **destructive**: clipped text must never reappear after regrowth.
-Later theme changes must not recolor existing cells or earlier padding. Preserve
-this behavior across packed and dense history rather than treating lazy storage
-as permission to change terminal semantics.
+Because cells and structural blanks store semantic `Color` values, switching the
+theme immediately recolors default and ANSI 0–15 cells (including projected
+padding and edge repairs) without rewriting sealed history, while preserving
+256-color (`16..=255`) and truecolor RGB cells across packed and dense storage.
 
 ### One read abstraction and complete accounting
 

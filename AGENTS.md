@@ -59,11 +59,12 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   record changes; its `?` reply never echoes report data; RIS/replay clear records.
 - **Attention:** only unseen tabs (`index != active || !focused`) glow; every
   view path goes through `App::tab_seen`. A settled glow schedules no frames.
-- **History:** never eagerly rewrite sealed payloads on resize or decode all history
-  for a scan. `RowView` is the shared projection; shrink is destructive, padding
-  keeps growth-time colors. Compaction preserves IDs; recycling changes them.
-  Charge capacities/dead prefixes/pools, evict by row, release all on clear/zero
-  caps, and rebase selection/search through `history_dropped`.
+- **History:** never eagerly rewrite sealed payloads on resize/theme switch or decode
+  all history for a scan. `RowView` is the shared projection; shrink is destructive,
+  and structural padding uses semantic `Color::Default` (following the active theme).
+  Compaction preserves IDs; recycling changes them. Charge capacities/dead
+  prefixes/pools, evict by row, release all on clear/zero caps, and rebase
+  selection/search through `history_dropped`.
 - **Scheduling/input:** keep fair order and one shared drain budget per turn;
   parsing/replies/exits progress independently of presentation. Input admission is
   nonblocking and capacity-accounted through in-flight writes. Preserve reply

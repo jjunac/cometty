@@ -338,16 +338,18 @@ impl App {
                 self.theme = theme;
             }
             for tab in &mut self.tabs {
-                let dropped = tab.terminal.grid().history_dropped();
-                tab.terminal.apply_config(theme, &self.config);
-                tab.rebase_selection(
-                    tab.terminal
-                        .grid()
-                        .history_dropped()
-                        .saturating_sub(dropped) as usize,
-                );
                 if actions.terminal {
+                    let dropped = tab.terminal.grid().history_dropped();
+                    tab.terminal.apply_config(theme, &self.config);
+                    tab.rebase_selection(
+                        tab.terminal
+                            .grid()
+                            .history_dropped()
+                            .saturating_sub(dropped) as usize,
+                    );
                     tab.pty.apply_terminal_config(&self.config.terminal);
+                } else {
+                    tab.terminal.set_theme(theme);
                 }
             }
         }

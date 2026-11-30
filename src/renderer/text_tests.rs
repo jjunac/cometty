@@ -15,7 +15,7 @@ fn context<'a>(fonts: &'a mut FontSystem, cache: &'a mut AdvanceCache) -> NormCt
 
 // Independent reference for the original per-cell-string construction. Its
 // measurements use a fresh Buffer per cluster, like the pre-tranche path.
-fn reference_line(row: &[Cell], ctx: &mut NormCtx<'_>) -> BufferLine {
+fn reference_line(row: &[Cell], theme: &Theme, ctx: &mut NormCtx<'_>) -> BufferLine {
     let mut clusters: Vec<_> = row
         .iter()
         .enumerate()
@@ -54,7 +54,7 @@ fn reference_line(row: &[Cell], ctx: &mut NormCtx<'_>) -> BufferLine {
         }
         let attrs = attrs
             .clone()
-            .color(cell.effective_fg().as_glyphon_color())
+            .color(cell.effective_fg(theme).as_glyphon_color())
             .weight(if cell.bold {
                 Weight::BOLD
             } else {
@@ -99,7 +99,7 @@ fn compact_line_construction_matches_original_text_attributes_and_layout() {
             cell.dim = i % 5 == 0;
         }
         let mut ctx = context(&mut fonts, &mut cache);
-        let mut expected = reference_line(&row, &mut ctx);
+        let mut expected = reference_line(&row, &theme, &mut ctx);
         ctx.cache.clear();
         let mut cold = build_buffer_line(&row, &theme, &mut ctx);
         let mut warm = build_buffer_line(&row, &theme, &mut ctx);
@@ -359,5 +359,61 @@ fn shaped_run_capacity_budget_bounds_actual_requested_live_storage_and_drop_bala
     assert_eq!(
         crate::perf_bench::allocation_stats(|| drop(cache)).live_delta,
         -stats.live_delta
+    );
+}
+
+#[test]
+fn theme_switch_recolors_default_and_ansi_spans_preserving_truecolor() {
+    use crate::theme::{Color, Rgb};
+
+    let row = vec![
+        Cell {
+            ch: 'D',
+            fg: Color::Default,
+            ..Cell::default()
+        },
+        Cell {
+            ch: 'R',
+            fg: Color::Indexed(1),
+            ..Cell::default()
+        },
+        Cell {
+            ch: 'T',
+            fg: Color::Rgb(Rgb::new(10, 20, 30)),
+            ..Cell::default()
+        },
+    ];
+    let mut fonts = FontSystem::new();
+    let mut cache = AdvanceCache::new();
+    let mut ctx = context(&mut fonts, &mut cache);
+
+    let tokyo = Theme::tokyo_night();
+    let vscode = Theme::vscode();
+    let line_a = build_buffer_line(&row, &tokyo, &mut ctx);
+    let line_b = build_buffer_line(&row, &vscode, &mut ctx);
+
+    assert_eq!(
+        line_a.attrs_list().get_span(0).color_opt,
+        Some(tokyo.foreground.as_glyphon_color())
+    );
+    assert_eq!(
+        line_b.attrs_list().get_span(0).color_opt,
+        Some(vscode.foreground.as_glyphon_color())
+    );
+    assert_eq!(
+        line_a.attrs_list().get_span(1).color_opt,
+        Some(tokyo.ansi(1).as_glyphon_color())
+    );
+    assert_eq!(
+        line_b.attrs_list().get_span(1).color_opt,
+        Some(vscode.ansi(1).as_glyphon_color())
+    );
+    assert_eq!(
+        line_a.attrs_list().get_span(2).color_opt,
+        Some(Rgb::new(10, 20, 30).as_glyphon_color())
+    );
+    assert_eq!(
+        line_b.attrs_list().get_span(2).color_opt,
+        Some(Rgb::new(10, 20, 30).as_glyphon_color())
     );
 }

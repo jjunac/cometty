@@ -201,9 +201,10 @@ owner-only `scrollback/` directory.
   replayed), all before the shell's first output is drained.
 - **Scrollback dumps:** `Grid::dump_primary` writes history plus the primary
   screen (the saved main screen while the alternate screen is active) as plain
-  VT text: clusters, `SGR 0`-based style changes, OSC 8, CRLF per row. Theme
-  default colors are emitted as `SGR 0`, other colors as truecolor, so default
-  text follows the restoring theme. Trailing blank screen rows and default-blank
+  VT text: clusters, `SGR 0`-based style changes, OSC 8, CRLF per row. Default
+  colors are emitted as `SGR 0`, ANSI/indexed colors as ANSI or `38;5`/`48;5`/`58:5`,
+  and truecolor as `38;2`/`48;2`/`58:2`, so both default and ANSI 0–15 text follow
+  the restoring theme. Trailing blank screen rows and default-blank
   cells are trimmed. The format is independent of compact history storage, and
   replay through `Terminal::feed` re-applies every history cap. Rows carry no
   soft-wrap flag, so a narrower restoring window wraps long rows.

@@ -5,12 +5,74 @@
 //! lookup via [`Theme::from_name`]). The rest of the codebase (`grid`, `term`,
 //! `renderer`) only reads colors through `Theme`.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
     pub b: u8,
 }
+
+/// Semantic terminal cell/pen color, resolved against the active [`Theme`] at
+/// render time so switching themes immediately updates already-open tabs
+/// (live screen, alternate screen, scrollback, and active/saved pens).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Color {
+    /// Active theme's default foreground or background (SGR 0 / 39 / 49,
+    /// structural blanks, default-bg erases).
+    #[default]
+    Default,
+    /// xterm 256-color palette index: `0..16` follow the active theme's ANSI
+    /// palette; `16..=255` are the fixed 6×6×6 color cube and 24-step
+    /// grayscale ramp.
+    Indexed(u8),
+    /// Explicit 24-bit truecolor (SGR 38;2 / 48;2 / 58;2); theme-independent.
+    Rgb(Rgb),
+}
+
+impl Color {
+    /// Resolve as a foreground (or explicit underline) color under `theme`.
+    pub fn resolve_fg(self, theme: &Theme) -> Rgb {
+        match self {
+            Self::Default => theme.foreground,
+            Self::Indexed(idx) => theme.palette_color(idx),
+            Self::Rgb(rgb) => rgb,
+        }
+    }
+
+    /// Resolve as a background color under `theme`.
+    pub fn resolve_bg(self, theme: &Theme) -> Rgb {
+        match self {
+            Self::Default => theme.background,
+            Self::Indexed(idx) => theme.palette_color(idx),
+            Self::Rgb(rgb) => rgb,
+        }
+    }
+}
+
+const fn cube_channel(v: usize) -> u8 {
+    if v == 0 { 0 } else { (55 + v * 40) as u8 }
+}
+
+/// Fixed xterm 256-color entries `16..=255`: the 6×6×6 color cube (`16..232`)
+/// followed by the 24-step grayscale ramp (`232..=255`).
+const EXTENDED_PALETTE: [Rgb; 240] = {
+    let mut table = [Rgb::new(0, 0, 0); 240];
+    let mut idx = 16usize;
+    while idx < 232 {
+        let i = idx - 16;
+        let r = (i / 36) % 6;
+        let g = (i / 6) % 6;
+        let b = i % 6;
+        table[idx - 16] = Rgb::new(cube_channel(r), cube_channel(g), cube_channel(b));
+        idx += 1;
+    }
+    while idx < 256 {
+        let v = (8 + (idx - 232) * 10) as u8;
+        table[idx - 16] = Rgb::new(v, v, v);
+        idx += 1;
+    }
+    table
+};
 
 impl Rgb {
     pub const fn new(r: u8, g: u8, b: u8) -> Self {
@@ -235,6 +297,17 @@ impl Theme {
         }
     }
 
+    /// Resolve an xterm 256-color index: `0..16` come from this theme's ANSI
+    /// palette, `16..232` from the 6×6×6 color cube, and `232..=255` from
+    /// the 24-step grayscale ramp.
+    pub fn palette_color(&self, idx: u8) -> Rgb {
+        if idx < 16 {
+            self.ansi(idx)
+        } else {
+            EXTENDED_PALETTE[(idx - 16) as usize]
+        }
+    }
+
     /// One-way bridge for egui chrome (tab bar, scrollbar, dialogs).
     /// Terminal cells keep using glyphon/cosmic-text; only egui widgets
     /// read through this.
@@ -340,5 +413,43 @@ mod tests {
             Some(Theme::tomorrow_night())
         );
         assert_eq!(Theme::from_name("nope"), None);
+    }
+
+    #[test]
+    fn color_size_and_resolution_follow_theme_for_default_and_ansi_only() {
+        assert_eq!(std::mem::size_of::<Color>(), 4);
+        assert_eq!(std::mem::size_of::<Option<Color>>(), 4);
+
+        let a = Theme::tokyo_night();
+        let b = Theme::vscode();
+
+        assert_eq!(Color::Default.resolve_fg(&a), a.foreground);
+        assert_eq!(Color::Default.resolve_bg(&a), a.background);
+        assert_eq!(Color::Default.resolve_fg(&b), b.foreground);
+        assert_eq!(Color::Default.resolve_bg(&b), b.background);
+
+        for idx in 0..16_u8 {
+            assert_eq!(Color::Indexed(idx).resolve_fg(&a), a.ansi(idx));
+            assert_eq!(Color::Indexed(idx).resolve_bg(&b), b.ansi(idx));
+        }
+
+        // Fixed 6×6×6 cube and grayscale ramp are theme-independent.
+        assert_eq!(Color::Indexed(16).resolve_fg(&a), Rgb::new(0, 0, 0));
+        assert_eq!(Color::Indexed(196).resolve_fg(&a), Rgb::new(255, 0, 0));
+        assert_eq!(Color::Indexed(231).resolve_fg(&a), Rgb::new(255, 255, 255));
+        assert_eq!(Color::Indexed(232).resolve_fg(&a), Rgb::new(8, 8, 8));
+        assert_eq!(Color::Indexed(255).resolve_fg(&a), Rgb::new(238, 238, 238));
+        for idx in 16..=255_u8 {
+            assert_eq!(
+                Color::Indexed(idx).resolve_fg(&a),
+                Color::Indexed(idx).resolve_fg(&b),
+                "index {idx}"
+            );
+        }
+
+        // Truecolor stays exact across theme switches.
+        let rgb = Rgb::new(10, 20, 30);
+        assert_eq!(Color::Rgb(rgb).resolve_fg(&a), rgb);
+        assert_eq!(Color::Rgb(rgb).resolve_bg(&b), rgb);
     }
 }

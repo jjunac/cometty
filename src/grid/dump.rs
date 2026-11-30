@@ -6,6 +6,8 @@
 
 use std::io::Write as _;
 
+use crate::theme::Color;
+
 use super::cell::CellStyle;
 use super::{CellRef, Grid, RowView, UnderlineStyle};
 
@@ -129,16 +131,44 @@ impl Dump<'_> {
             UnderlineStyle::Dotted => out.extend_from_slice(b";4:4"),
             UnderlineStyle::Dashed => out.extend_from_slice(b";4:5"),
         }
-        if style.fg != self.default.fg {
-            let c = style.fg;
-            let _ = write!(out, ";38;2;{};{};{}", c.r, c.g, c.b);
+        match style.fg {
+            Color::Default => {}
+            Color::Indexed(n) if n < 8 => {
+                let _ = write!(out, ";{}", 30 + n);
+            }
+            Color::Indexed(n) if n < 16 => {
+                let _ = write!(out, ";{}", 90 + (n - 8));
+            }
+            Color::Indexed(n) => {
+                let _ = write!(out, ";38;5;{n}");
+            }
+            Color::Rgb(c) => {
+                let _ = write!(out, ";38;2;{};{};{}", c.r, c.g, c.b);
+            }
         }
-        if style.bg != self.default.bg {
-            let c = style.bg;
-            let _ = write!(out, ";48;2;{};{};{}", c.r, c.g, c.b);
+        match style.bg {
+            Color::Default => {}
+            Color::Indexed(n) if n < 8 => {
+                let _ = write!(out, ";{}", 40 + n);
+            }
+            Color::Indexed(n) if n < 16 => {
+                let _ = write!(out, ";{}", 100 + (n - 8));
+            }
+            Color::Indexed(n) => {
+                let _ = write!(out, ";48;5;{n}");
+            }
+            Color::Rgb(c) => {
+                let _ = write!(out, ";48;2;{};{};{}", c.r, c.g, c.b);
+            }
         }
-        if let Some(c) = style.underline_color {
-            let _ = write!(out, ";58:2:{}:{}:{}", c.r, c.g, c.b);
+        match style.underline_color {
+            None | Some(Color::Default) => {}
+            Some(Color::Indexed(n)) => {
+                let _ = write!(out, ";58:5:{n}");
+            }
+            Some(Color::Rgb(c)) => {
+                let _ = write!(out, ";58:2:{}:{}:{}", c.r, c.g, c.b);
+            }
         }
         out.push(b'm');
     }
@@ -279,5 +309,40 @@ mod tests {
         t.replay(Trickle(hostile, 0)).unwrap();
         assert!(t.take_response().is_empty());
         assert!(t.take_clipboard().is_empty());
+    }
+
+    #[test]
+    fn dump_after_theme_switch_trims_blanks_and_follows_restoring_theme() {
+        use crate::theme::{Color, Rgb};
+
+        let mut t = Terminal::new(20, 5, Theme::tokyo_night());
+        t.feed(b"plain \x1b[31mR\x1b[104mB\x1b[0;38;2;1;2;3mT\x1b[0;4;58:5:6mU\x1b[0m   ");
+        // Switching theme before quit must not turn old default blanks into
+        // explicit truecolor runs.
+        t.set_theme(Theme::vscode());
+        let dump = t.dump_scrollback();
+        let text = String::from_utf8_lossy(&dump);
+        assert!(
+            text.starts_with("plain "),
+            "plain text stays plain: {text:?}"
+        );
+        assert!(
+            text.ends_with("\x1b[0m\r\n"),
+            "trailing default blanks stay trimmed: {text:?}"
+        );
+
+        let restoring = Theme::tomorrow_night();
+        let mut replayed = Terminal::new(20, 5, restoring);
+        replayed.replay(dump.as_slice()).unwrap();
+        assert_eq!(lines(&replayed, 1), lines(&t, 1));
+        let row = replayed.grid().global_line_cells(0).unwrap();
+        assert_eq!(row[0].fg, Color::Default);
+        assert_eq!(row[0].effective_fg(&restoring), restoring.foreground);
+        assert_eq!(row[6].fg, Color::Indexed(1));
+        assert_eq!(row[6].effective_fg(&restoring), restoring.ansi(1));
+        assert_eq!(row[7].bg, Color::Indexed(12));
+        assert_eq!(row[7].effective_bg(&restoring), restoring.ansi(12));
+        assert_eq!(row[8].fg, Color::Rgb(Rgb::new(1, 2, 3)));
+        assert_eq!(row[9].underline_color, Some(Color::Indexed(6)));
     }
 }

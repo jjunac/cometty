@@ -119,22 +119,7 @@ impl Grid {
             max_dim,
             config.terminal.max_cells,
         );
-        let blank = Cell {
-            ch: ' ',
-            extra: None,
-            width: 1,
-            fg: theme.foreground,
-            bg: theme.background,
-            bold: false,
-            dim: false,
-            italic: false,
-            inverse: false,
-            strikethrough: false,
-            overline: false,
-            underline: UnderlineStyle::None,
-            underline_color: None,
-            hyperlink: None,
-        };
+        let blank = Cell::default();
         Self {
             cols,
             rows,
@@ -154,18 +139,7 @@ impl Grid {
             max_dim,
             max_cells: config.terminal.max_cells,
             cursor: Cursor { x: 0, y: 0 },
-            pen: Pen {
-                fg: theme.foreground,
-                bg: theme.background,
-                bold: false,
-                dim: false,
-                italic: false,
-                inverse: false,
-                strikethrough: false,
-                overline: false,
-                underline: UnderlineStyle::None,
-                underline_color: None,
-            },
+            pen: Pen::default(),
             saved_cursor: None,
             saved_pen: None,
             current_hyperlink: None,
@@ -217,13 +191,14 @@ impl Grid {
         self.rows
     }
 
-    /// Live-apply a theme change: fresh cells use the new colors while
-    /// existing cells keep their resolved colors (standard terminal
-    /// behavior on theme switch).
+    /// Live-apply a theme change. Cells and pens store semantic colors
+    /// (`Default` / `Indexed` / `Rgb`), so default and ANSI 0..16 colors
+    /// across live screens, pens, and scrollback resolve against the new
+    /// theme without rewriting cells or invalidating text search results.
     pub fn set_theme(&mut self, theme: Theme) {
         if self.theme != theme {
             self.theme = theme;
-            self.bump();
+            self.bump_view();
         }
     }
 
@@ -366,7 +341,7 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::Theme;
+    use crate::theme::{Color, Theme};
 
     fn test_theme() -> Theme {
         Theme::default()
@@ -411,10 +386,13 @@ mod tests {
         let theme = test_theme();
         let mut g = Grid::new(5, 2, theme);
         g.sgr(&[31]);
-        assert_eq!(g.pen().fg, theme.ansi(1));
+        assert_eq!(g.pen().fg, Color::Indexed(1));
+        assert_eq!(g.pen().fg.resolve_fg(&theme), theme.ansi(1));
         g.sgr(&[0]);
-        assert_eq!(g.pen().fg, theme.foreground);
-        assert_eq!(g.pen().bg, theme.background);
+        assert_eq!(g.pen().fg, Color::Default);
+        assert_eq!(g.pen().bg, Color::Default);
+        assert_eq!(g.pen().fg.resolve_fg(&theme), theme.foreground);
+        assert_eq!(g.pen().bg.resolve_bg(&theme), theme.background);
     }
 
     #[test]
@@ -429,10 +407,16 @@ mod tests {
     fn set_theme_bumps_version_only_on_change() {
         let mut g = Grid::new(3, 2, test_theme());
         let v = g.version;
+        let cv = g.content_version;
         g.set_theme(test_theme());
         assert_eq!(g.version, v);
+        assert_eq!(g.content_version, cv);
         g.set_theme(Theme::vscode());
         assert_ne!(g.version, v);
+        assert_eq!(
+            g.content_version, cv,
+            "theme switch is presentation-only and preserves text search caches"
+        );
         assert_eq!(g.theme(), Theme::vscode());
     }
 
@@ -605,20 +589,20 @@ mod tests {
     #[test]
     fn erase_uses_pen_bg_consistently() {
         let theme = test_theme();
-        let red = theme.ansi(1);
+        let red = Color::Indexed(1);
         let mut g = Grid::new(4, 3, theme);
         g.sgr(&[41, 1]);
         // ED 2 clears everything with pen bg, dropping bold.
         g.erase_in_display(2);
         let c = g.cell(0, 0).unwrap();
         assert_eq!(c.bg, red);
-        assert_eq!(c.fg, theme.foreground);
+        assert_eq!(c.fg, Color::Default);
         assert!(!c.bold);
 
         // EL 2 clears the cursor row with pen bg.
         g.sgr(&[0]);
         g.sgr(&[44, 1]);
-        let blue = theme.ansi(4);
+        let blue = Color::Indexed(4);
         g.set_cursor(1, 1);
         g.erase_in_line(2);
         let c = g.cell(0, 1).unwrap();
@@ -648,8 +632,8 @@ mod tests {
 
         // Structural resize growth stays theme-default, not pen bg.
         g.resize(5, 4);
-        assert_eq!(g.cell(4, 0).unwrap().bg, theme.background);
-        assert_eq!(g.cell(0, 3).unwrap().bg, theme.background);
+        assert_eq!(g.cell(4, 0).unwrap().bg, Color::Default);
+        assert_eq!(g.cell(0, 3).unwrap().bg, Color::Default);
     }
 
     #[test]

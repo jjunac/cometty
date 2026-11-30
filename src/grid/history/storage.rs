@@ -462,7 +462,7 @@ mod tests {
                         ch: '🦀',
                         extra: Some("漢".repeat(32)),
                         width: 2,
-                        fg: crate::theme::Rgb::new(col, i as u8, 1),
+                        fg: crate::theme::Color::Rgb(crate::theme::Rgb::new(col, i as u8, 1)),
                         ..Cell::default()
                     })
                     .collect(),

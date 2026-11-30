@@ -459,10 +459,10 @@ fn headless_release() {
     let mut hashes: Vec<_> = grid
         .visible_rows()
         .iter()
-        .map(|r| text::row_text_hash(r))
+        .map(|r| text::row_text_hash(r, &theme))
         .collect();
     measure("hash_unchanged", 100, || {
-        black_box(text::diff_rows(&mut hashes, grid.visible_rows()));
+        black_box(text::diff_rows(&mut hashes, grid.visible_rows(), &theme));
     });
     let row: Vec<_> = "an_example_word and another"
         .chars()

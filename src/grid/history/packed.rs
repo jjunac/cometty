@@ -505,7 +505,7 @@ impl<'a> PackedRowRef<'a> {
 mod tests {
     use super::*;
     use crate::grid::{Cell, UnderlineStyle};
-    use crate::theme::Rgb;
+    use crate::theme::{Color, Rgb};
 
     fn assert_round_trip(packed: &PackedChunk, rows: &VecDeque<Row>) {
         for (index, original) in rows.iter().enumerate() {
@@ -695,7 +695,11 @@ mod tests {
                         (0..128)
                             .map(|col| Cell {
                                 ch: if col < 8 { 'x' } else { ' ' },
-                                bg: Rgb::new(((row * 128 + col).min(runs - 1) % 2) as u8, 7, 9),
+                                bg: Color::Rgb(Rgb::new(
+                                    ((row * 128 + col).min(runs - 1) % 2) as u8,
+                                    7,
+                                    9,
+                                )),
                                 ..Cell::default()
                             })
                             .collect(),
@@ -769,12 +773,27 @@ mod tests {
                 .map(|_| {
                     seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
                     let n = (seed >> 32) as usize;
+                    let fg = match (n >> 24) % 3 {
+                        0 => Color::Default,
+                        1 => Color::Indexed((n >> 8) as u8),
+                        _ => Color::Rgb(Rgb::new(17, (n >> 8) as u8, 199)),
+                    };
+                    let bg = match (n >> 26) % 3 {
+                        0 => Color::Default,
+                        1 => Color::Indexed((n >> 16) as u8),
+                        _ => Color::Rgb(Rgb::new((n >> 16) as u8, 83, 5)),
+                    };
+                    let underline_color = match (n >> 6) & 3 {
+                        0 => None,
+                        1 => Some(Color::Indexed((n >> 8) as u8)),
+                        _ => Some(Color::Rgb(Rgb::new(1, 2, 3))),
+                    };
                     Cell {
                         ch: chars[n % chars.len()],
                         extra: extras[(n / 7) % extras.len()].map(Into::into),
                         width: ((n / 35) % 3) as u8,
-                        fg: Rgb::new(17, (n >> 8) as u8, 199),
-                        bg: Rgb::new((n >> 16) as u8, 83, 5),
+                        fg,
+                        bg,
                         bold: n & 1 != 0,
                         dim: n & 2 != 0,
                         italic: n & 4 != 0,
@@ -782,7 +801,7 @@ mod tests {
                         strikethrough: n & 16 != 0,
                         overline: n & 32 != 0,
                         underline: underlines[(n / 105) % underlines.len()],
-                        underline_color: (n & 64 != 0).then_some(Rgb::new(1, 2, 3)),
+                        underline_color,
                         hyperlink: (n & 128 != 0).then_some(n as u16),
                     }
                 })

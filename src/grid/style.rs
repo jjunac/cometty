@@ -1,6 +1,6 @@
 //! SGR pen + extended palette.
 
-use crate::theme::Rgb;
+use crate::theme::{Color, Rgb};
 
 use super::Grid;
 use super::cell::UnderlineStyle;
@@ -62,7 +62,7 @@ impl Grid {
             }
             // `38/48/58` with subparams: colon color form.
             if (p == 38 || p == 48 || p == 58) && g.len() > 1 {
-                if let Some(col) = Self::colon_color(&g[1..], &self.theme) {
+                if let Some(col) = Self::colon_color(&g[1..]) {
                     Self::apply_extended(&mut self.pen, p, col);
                     idx += 1;
                     continue;
@@ -74,7 +74,7 @@ impl Grid {
                     && g.len() == 2
                     && let Some(&n) = group(idx + 1).and_then(|g| g.first())
                 {
-                    let col = self.extended_palette(n.min(255) as u8);
+                    let col = Color::Indexed(n.min(255) as u8);
                     Self::apply_extended(&mut self.pen, p, col);
                     idx += 2;
                     continue;
@@ -93,11 +93,11 @@ impl Grid {
                         look += 1;
                     }
                     if count == 3 {
-                        let col = Rgb::new(
+                        let col = Color::Rgb(Rgb::new(
                             vals[0].min(255) as u8,
                             vals[1].min(255) as u8,
                             vals[2].min(255) as u8,
-                        );
+                        ));
                         Self::apply_extended(&mut self.pen, p, col);
                         idx = look;
                         continue;
@@ -127,13 +127,13 @@ impl Grid {
                 29 => self.pen.strikethrough = false,
                 53 => self.pen.overline = true,
                 55 => self.pen.overline = false,
-                30..=37 => self.pen.fg = self.theme.ansi((p - 30) as u8),
-                39 => self.pen.fg = self.theme.foreground,
-                40..=47 => self.pen.bg = self.theme.ansi((p - 40) as u8),
-                49 => self.pen.bg = self.theme.background,
+                30..=37 => self.pen.fg = Color::Indexed((p - 30) as u8),
+                39 => self.pen.fg = Color::Default,
+                40..=47 => self.pen.bg = Color::Indexed((p - 40) as u8),
+                49 => self.pen.bg = Color::Default,
                 59 => self.pen.underline_color = None,
-                90..=97 => self.pen.fg = self.theme.ansi((p - 90 + 8) as u8),
-                100..=107 => self.pen.bg = self.theme.ansi((p - 100 + 8) as u8),
+                90..=97 => self.pen.fg = Color::Indexed((p - 90 + 8) as u8),
+                100..=107 => self.pen.bg = Color::Indexed((p - 100 + 8) as u8),
                 // 38 / 48 / 58 semicolon form: consume mode on truncated
                 // failure (matching legacy flat behavior) so `38;2;10`
                 // swallows `2` instead of turning on dim; leftover values
@@ -156,30 +156,30 @@ impl Grid {
 
     /// Colon color tail after `38/48/58` (e.g. `[5, n]` or `[2, r, g, b]`
     /// or `[2, cs, r, g, b]` with colorspace skipped).
-    fn colon_color(tail: &[u16], theme: &crate::theme::Theme) -> Option<Rgb> {
+    fn colon_color(tail: &[u16]) -> Option<Color> {
         if tail.is_empty() {
             return None;
         }
         match tail[0] {
             5 => {
-                let n = *tail.get(1)? as u8;
-                Some(Self::palette_for(theme, n))
+                let n = (*tail.get(1)?).min(255) as u8;
+                Some(Color::Indexed(n))
             }
             2 => {
                 if tail.len() == 4 {
                     // [2, r, g, b]
-                    Some(Rgb::new(
+                    Some(Color::Rgb(Rgb::new(
                         tail[1].min(255) as u8,
                         tail[2].min(255) as u8,
                         tail[3].min(255) as u8,
-                    ))
+                    )))
                 } else if tail.len() >= 5 {
                     // [2, cs, r, g, b]: skip colorspace.
-                    Some(Rgb::new(
+                    Some(Color::Rgb(Rgb::new(
                         tail[2].min(255) as u8,
                         tail[3].min(255) as u8,
                         tail[4].min(255) as u8,
-                    ))
+                    )))
                 } else {
                     None
                 }
@@ -188,23 +188,7 @@ impl Grid {
         }
     }
 
-    fn palette_for(theme: &crate::theme::Theme, idx: u8) -> Rgb {
-        if idx < 16 {
-            return theme.ansi(idx);
-        }
-        if (16..232).contains(&idx) {
-            let i = idx - 16;
-            let r = (i / 36) % 6;
-            let g = (i / 6) % 6;
-            let b = i % 6;
-            let conv = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
-            return Rgb::new(conv(r), conv(g), conv(b));
-        }
-        let v = 8 + (idx - 232) * 10;
-        Rgb::new(v, v, v)
-    }
-
-    fn apply_extended(pen: &mut super::cell::Pen, target: u16, col: Rgb) {
+    fn apply_extended(pen: &mut super::cell::Pen, target: u16, col: Color) {
         match target {
             38 => pen.fg = col,
             48 => pen.bg = col,
@@ -233,7 +217,7 @@ impl Grid {
             // Allow `[2, r, g, b]` colon tail after `;` (e.g. `38;2:10:20:30`).
             let ng = mode_group;
             if ng.len() >= 4 && ng[0] == 2 {
-                let col = if ng.len() >= 5 {
+                let col = Color::Rgb(if ng.len() >= 5 {
                     Rgb::new(
                         ng[2].min(255) as u8,
                         ng[3].min(255) as u8,
@@ -245,13 +229,13 @@ impl Grid {
                         ng[2].min(255) as u8,
                         ng[3].min(255) as u8,
                     )
-                };
+                });
                 Self::apply_extended(&mut self.pen, target, col);
                 *idx += 2;
                 return true;
             }
             if ng.len() >= 2 && ng[0] == 5 {
-                let col = self.extended_palette(ng[1].min(255) as u8);
+                let col = Color::Indexed(ng[1].min(255) as u8);
                 Self::apply_extended(&mut self.pen, target, col);
                 *idx += 2;
                 return true;
@@ -263,7 +247,7 @@ impl Grid {
                 Some([n]) => *n,
                 _ => return false,
             };
-            let col = self.extended_palette(n.min(255) as u8);
+            let col = Color::Indexed(n.min(255) as u8);
             Self::apply_extended(&mut self.pen, target, col);
             *idx += 3;
             true
@@ -274,7 +258,11 @@ impl Grid {
                 }
                 _ => return false,
             };
-            let col = Rgb::new(r.min(255) as u8, g.min(255) as u8, b.min(255) as u8);
+            let col = Color::Rgb(Rgb::new(
+                r.min(255) as u8,
+                g.min(255) as u8,
+                b.min(255) as u8,
+            ));
             Self::apply_extended(&mut self.pen, target, col);
             *idx += 5;
             true
@@ -283,7 +271,8 @@ impl Grid {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn extended_palette(&self, idx: u8) -> Rgb {
-        Self::palette_for(&self.theme, idx)
+        self.theme.palette_color(idx)
     }
 }

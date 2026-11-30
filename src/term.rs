@@ -682,6 +682,12 @@ impl Terminal {
         (row, cursor.x.saturating_add(1))
     }
 
+    /// Live-apply a theme change without touching history caps or search
+    /// content versions.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.grid.set_theme(theme);
+    }
+
     /// Live-apply settings changes to an existing session: theme plus
     /// terminal tuning. Shell/cwd/term intentionally stay with the
     /// spawned process (new tabs pick those up).
@@ -1812,9 +1818,11 @@ mod tests {
         let n = t.grid().cell(1, 0).unwrap();
         let theme = t.theme();
         assert_eq!(r.ch, 'R');
-        assert_eq!(r.fg, theme.ansi(1));
+        assert_eq!(r.fg, crate::theme::Color::Indexed(1));
+        assert_eq!(r.effective_fg(&theme), theme.ansi(1));
         assert_eq!(n.ch, 'N');
-        assert_eq!(n.fg, theme.foreground);
+        assert_eq!(n.fg, crate::theme::Color::Default);
+        assert_eq!(n.effective_fg(&theme), theme.foreground);
     }
 
     #[test]
@@ -1841,7 +1849,10 @@ mod tests {
         let mut t = test_terminal(10, 2);
         feed_str(&mut t, "\x1b[38;2;10;20;30mX");
         let c = t.grid().cell(0, 0).unwrap();
-        assert_eq!((c.fg.r, c.fg.g, c.fg.b), (10, 20, 30));
+        assert_eq!(
+            c.fg,
+            crate::theme::Color::Rgb(crate::theme::Rgb::new(10, 20, 30))
+        );
     }
 
     #[test]
@@ -2051,47 +2062,53 @@ mod tests {
 
     #[test]
     fn extended_colon_colors_and_colorspace() {
+        use crate::theme::{Color, Rgb};
         let mut t = test_terminal(5, 2);
         feed_str(&mut t, "\x1b[38:5:200m");
-        assert_eq!(t.grid().pen().fg, t.grid().extended_palette(200));
+        assert_eq!(t.grid().pen().fg, Color::Indexed(200));
+        assert_eq!(
+            t.grid().pen().fg.resolve_fg(&t.theme()),
+            t.grid().extended_palette(200)
+        );
         feed_str(&mut t, "\x1b[0m\x1b[38:2:10:20:30m");
-        assert_eq!(t.grid().pen().fg, crate::theme::Rgb::new(10, 20, 30));
+        assert_eq!(t.grid().pen().fg, Color::Rgb(Rgb::new(10, 20, 30)));
         feed_str(&mut t, "\x1b[0m\x1b[48:2:40:50:60m");
-        assert_eq!(t.grid().pen().bg, crate::theme::Rgb::new(40, 50, 60));
+        assert_eq!(t.grid().pen().bg, Color::Rgb(Rgb::new(40, 50, 60)));
         // Colorspace id skipped: `38:2:<cs>:r:g:b`.
         feed_str(&mut t, "\x1b[0m\x1b[38:2:0:11:22:33m");
-        assert_eq!(t.grid().pen().fg, crate::theme::Rgb::new(11, 22, 33));
+        assert_eq!(t.grid().pen().fg, Color::Rgb(Rgb::new(11, 22, 33)));
         // Underline color both forms + reset.
         feed_str(&mut t, "\x1b[58:2:1:2:3m");
         assert_eq!(
             t.grid().pen().underline_color,
-            Some(crate::theme::Rgb::new(1, 2, 3))
+            Some(Color::Rgb(Rgb::new(1, 2, 3)))
         );
         feed_str(&mut t, "\x1b[59m");
         assert!(t.grid().pen().underline_color.is_none());
         feed_str(&mut t, "\x1b[58;5;124m");
-        assert!(t.grid().pen().underline_color.is_some());
+        assert_eq!(t.grid().pen().underline_color, Some(Color::Indexed(124)));
     }
 
     #[test]
     fn inverse_and_dim_affect_effective_colors() {
         let mut t = test_terminal(5, 2);
+        let theme = t.theme();
         feed_str(&mut t, "\x1b[31m\x1b[44m");
-        let fg = t.grid().pen().fg;
-        let bg = t.grid().pen().bg;
+        let fg = t.grid().pen().fg.resolve_fg(&theme);
+        let bg = t.grid().pen().bg.resolve_bg(&theme);
         feed_str(&mut t, "A");
         let plain = t.grid().cell(0, 0).unwrap();
-        assert_eq!(plain.effective_fg(), fg);
-        assert_eq!(plain.effective_bg(), bg);
+        assert_eq!(plain.effective_fg(&theme), fg);
+        assert_eq!(plain.effective_bg(&theme), bg);
         feed_str(&mut t, "\x1b[7mB");
         let inv = t.grid().cell(1, 0).unwrap();
         assert!(inv.inverse);
-        assert_eq!(inv.effective_fg(), bg);
-        assert_eq!(inv.effective_bg(), fg);
+        assert_eq!(inv.effective_fg(&theme), bg);
+        assert_eq!(inv.effective_bg(&theme), fg);
         feed_str(&mut t, "\x1b[27m\x1b[2mC");
         let dim = t.grid().cell(2, 0).unwrap();
         assert!(dim.dim);
-        assert_eq!(dim.effective_fg(), dim.fg.dimmed());
+        assert_eq!(dim.effective_fg(&theme), fg.dimmed());
     }
 
     #[test]
@@ -2439,15 +2456,14 @@ mod tests {
     #[test]
     fn erase_uses_pen_bg_and_reset_clears_to_default() {
         let mut t = test_terminal(4, 2);
-        let theme = t.theme();
         feed_str(&mut t, "\x1b[41m\x1b[2J");
         let c = t.grid().cell(0, 0).unwrap();
-        assert_eq!(c.bg, theme.ansi(1));
-        assert_eq!(c.fg, theme.foreground);
+        assert_eq!(c.bg, crate::theme::Color::Indexed(1));
+        assert_eq!(c.fg, crate::theme::Color::Default);
         // Full reset clears pen first, so BCE fill lands on default bg.
         feed_str(&mut t, "\x1bc");
         let c = t.grid().cell(0, 0).unwrap();
-        assert_eq!(c.bg, theme.background);
+        assert_eq!(c.bg, crate::theme::Color::Default);
     }
 
     #[test]
@@ -2646,9 +2662,8 @@ mod tests {
     #[test]
     fn char_ops_use_pen_bg() {
         let mut t = test_terminal(4, 1);
-        let theme = t.theme();
         feed_str(&mut t, "\x1b[41m");
-        let red = theme.ansi(1);
+        let red = crate::theme::Color::Indexed(1);
         feed_str(&mut t, "abcd");
         feed_str(&mut t, "\x1b[1;1H\x1b[1@");
         assert_eq!(t.grid().cell(0, 0).unwrap().bg, red);
@@ -2786,5 +2801,93 @@ mod tests {
             t.feed(std::slice::from_ref(b));
         }
         assert_eq!(snapshot_after(&mut t), reference);
+    }
+
+    #[test]
+    fn theme_switch_updates_existing_cells_pens_alt_and_scrollback_preserving_truecolor() {
+        use crate::theme::Rgb;
+
+        let initial = Theme::tokyo_night();
+        let next = Theme::vscode();
+        let mut t = Terminal::new(16, 4, initial);
+
+        // Archive rows into scrollback (including default, ANSI, 256-color,
+        // and truecolor) and push enough lines to seal a compact chunk.
+        for _ in 0..40 {
+            feed_str(
+                &mut t,
+                "D\x1b[31mR\x1b[44mB\x1b[38;5;196mX\x1b[38;2;10;20;30mT\x1b[0m\r\n",
+            );
+        }
+        // Main-screen row with default, ANSI fg/bg/underline, inverse, dim,
+        // 256-color, and truecolor; leave trailing default blanks.
+        feed_str(
+            &mut t,
+            "P\x1b[31;44mA\x1b[0;4;58:5:2mU\x1b[0;7mI\x1b[0;2;31mM\x1b[0;38;2;1;2;3;48;2;4;5;6;58:2:7:8:9mC\x1b[0m",
+        );
+        // Save pen carrying ANSI green fg and default bg, then enter alt screen.
+        feed_str(&mut t, "\x1b[32m\x1b7\x1b[?1049h\x1b[0mH\x1b[34mB\x1b[0m");
+        assert!(t.is_alt());
+
+        // Switch theme on the already-open terminal.
+        t.set_theme(next);
+        assert_eq!(t.theme(), next);
+
+        // Alt screen: existing default text, ANSI text, and blank cells follow `next`.
+        let alt_h = t.grid().cell(0, 0).unwrap();
+        let alt_b = t.grid().cell(1, 0).unwrap();
+        let alt_blank = t.grid().cell(10, 2).unwrap();
+        assert_eq!(alt_h.effective_fg(&next), next.foreground);
+        assert_eq!(alt_h.effective_bg(&next), next.background);
+        assert_eq!(alt_b.effective_fg(&next), next.ansi(4));
+        assert_eq!(alt_blank.effective_bg(&next), next.background);
+
+        // New writes and BCE clear immediately use `next` without any SGR reset.
+        feed_str(&mut t, "N\x1b[2J");
+        let cleared = t.grid().cell(0, 0).unwrap();
+        assert_eq!(cleared.effective_bg(&next), next.background);
+        assert_eq!(cleared.effective_fg(&next), next.foreground);
+
+        // Exit alt screen and restore saved pen: saved main cells and saved pen
+        // also follow `next`, while truecolor stays untouched.
+        feed_str(&mut t, "\x1b[?1049l\x1b8G");
+        let main_row = t.grid().cursor().y;
+        let plain = t.grid().cell(0, main_row).unwrap();
+        let ansi = t.grid().cell(1, main_row).unwrap();
+        let ul = t.grid().cell(2, main_row).unwrap();
+        let inv = t.grid().cell(3, main_row).unwrap();
+        let dim = t.grid().cell(4, main_row).unwrap();
+        let tc = t.grid().cell(5, main_row).unwrap();
+        let saved_pen_char = t.grid().cell(6, main_row).unwrap();
+        let main_blank = t.grid().cell(12, main_row).unwrap();
+
+        assert_eq!(plain.effective_fg(&next), next.foreground);
+        assert_eq!(plain.effective_bg(&next), next.background);
+        assert_eq!(ansi.effective_fg(&next), next.ansi(1));
+        assert_eq!(ansi.effective_bg(&next), next.ansi(4));
+        assert_eq!(ul.underline_color.unwrap().resolve_fg(&next), next.ansi(2));
+        assert_eq!(inv.effective_fg(&next), next.background);
+        assert_eq!(inv.effective_bg(&next), next.foreground);
+        assert_eq!(dim.effective_fg(&next), next.ansi(1).dimmed());
+        assert_eq!(tc.effective_fg(&next), Rgb::new(1, 2, 3));
+        assert_eq!(tc.effective_bg(&next), Rgb::new(4, 5, 6));
+        assert_eq!(
+            tc.underline_color.unwrap().resolve_fg(&next),
+            Rgb::new(7, 8, 9)
+        );
+        assert_eq!(saved_pen_char.effective_fg(&next), next.ansi(2));
+        assert_eq!(saved_pen_char.effective_bg(&next), next.background);
+        assert_eq!(main_blank.effective_bg(&next), next.background);
+
+        // Scrollback rows resolve default and ANSI 0..16 under `next`, while
+        // 256-color (196) and truecolor stay fixed.
+        let sb = t.grid().global_line_cells(0).unwrap();
+        assert_eq!(sb[0].effective_fg(&next), next.foreground);
+        assert_eq!(sb[0].effective_bg(&next), next.background);
+        assert_eq!(sb[1].effective_fg(&next), next.ansi(1));
+        assert_eq!(sb[2].effective_bg(&next), next.ansi(4));
+        assert_eq!(sb[3].effective_fg(&next), next.palette_color(196));
+        assert_eq!(sb[4].effective_fg(&next), Rgb::new(10, 20, 30));
+        assert_eq!(sb[10].effective_bg(&next), next.background);
     }
 }

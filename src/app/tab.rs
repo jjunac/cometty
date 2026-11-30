@@ -2143,4 +2143,70 @@ mod tests {
         assert!(tab.select_anchor.is_none());
         assert!(!tab.selecting);
     }
+
+    #[test]
+    fn apply_settings_theme_change_updates_all_open_tabs_including_background() {
+        use crate::theme::{Rgb, Theme};
+
+        let (mut app, _inputs) = app_with_tabs(3);
+        app.tabs[2].background = true;
+        for tab in &mut app.tabs {
+            tab.terminal.feed(b"\r\nD\x1b[31mR\x1b[38;2;1;2;3mT\x1b[0m");
+        }
+        let content_versions: Vec<_> = app
+            .tabs
+            .iter()
+            .map(|tab| tab.terminal.grid().content_version)
+            .collect();
+        let versions: Vec<_> = app
+            .tabs
+            .iter()
+            .map(|tab| tab.terminal.grid().version)
+            .collect();
+
+        let old = app.config.clone();
+        app.config.theme.name = "vscode".to_string();
+        app.apply_settings_changes(&old);
+
+        let vscode = Theme::vscode();
+        assert_eq!(app.theme, vscode);
+        for (i, tab) in app.tabs.iter().enumerate() {
+            let grid = tab.terminal.grid();
+            assert_eq!(tab.terminal.theme(), vscode, "tab {i}");
+            assert_ne!(grid.version, versions[i], "tab {i} view version bumped");
+            assert_eq!(
+                grid.content_version, content_versions[i],
+                "tab {i} content version kept"
+            );
+            let y = grid.cursor().y;
+            assert_eq!(
+                grid.cell(0, y).unwrap().effective_fg(&vscode),
+                vscode.foreground
+            );
+            assert_eq!(
+                grid.cell(0, y).unwrap().effective_bg(&vscode),
+                vscode.background
+            );
+            assert_eq!(
+                grid.cell(1, y).unwrap().effective_fg(&vscode),
+                vscode.ansi(1)
+            );
+            assert_eq!(
+                grid.cell(2, y).unwrap().effective_fg(&vscode),
+                Rgb::new(1, 2, 3)
+            );
+            assert_eq!(
+                grid.cell(10, y).unwrap().effective_bg(&vscode),
+                vscode.background
+            );
+        }
+
+        // CLI --theme override keeps owning the live session.
+        app.settings.cli_theme_override = Some("vscode".to_string());
+        let old = app.config.clone();
+        app.config.theme.name = "tomorrow-night".to_string();
+        app.apply_settings_changes(&old);
+        assert_eq!(app.theme, vscode);
+        assert!(app.tabs.iter().all(|tab| tab.terminal.theme() == vscode));
+    }
 }

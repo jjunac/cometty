@@ -1164,11 +1164,16 @@ mod tests {
         let prepared = Some(key);
         // Cursor/selection/search/link/chrome changes alter none of these
         // inputs. Even an invalidated grid can keep all row text hashes.
+        let theme = Theme::default();
         let mut rows = vec![test_cells("same shaped text")];
-        let mut hashes = vec![text::row_text_hash(&rows[0])];
+        let mut hashes = vec![text::row_text_hash(&rows[0], &theme)];
         rows[0][0].underline = crate::grid::UnderlineStyle::Double;
         rows[0][1].hyperlink = Some(3);
-        assert!(text::diff_rows(&mut hashes, &rows).unwrap().is_empty());
+        assert!(
+            text::diff_rows(&mut hashes, &rows, &theme)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(prepared, Some(key));
         for changed in [
             PreparedTextKey { revision: 2, ..key },
@@ -1188,7 +1193,7 @@ mod tests {
         // A new tab with the same numeric grid counter but different text
         // must replace lines before key construction, advancing the revision.
         rows[0][0].ch = 'X';
-        assert_eq!(text::diff_rows(&mut hashes, &rows), Some(vec![0]));
+        assert_eq!(text::diff_rows(&mut hashes, &rows, &theme), Some(vec![0]));
     }
 
     #[test]
@@ -1427,30 +1432,33 @@ mod tests {
     #[test]
     fn row_text_hash_tracks_shaping_inputs_only() {
         use super::text::row_text_hash;
+        let theme = Theme::default();
         let base = test_cells("hello");
-        let h = row_text_hash(&base);
+        let h = row_text_hash(&base, &theme);
         // Text, weight, style, and effective-fg changes invalidate.
-        assert_ne!(row_text_hash(&test_cells("hellp")), h);
+        assert_ne!(row_text_hash(&test_cells("hellp"), &theme), h);
         let mut bold = base.clone();
         bold[0].bold = true;
-        assert_ne!(row_text_hash(&bold), h);
+        assert_ne!(row_text_hash(&bold, &theme), h);
         let mut italic = base.clone();
         italic[0].italic = true;
-        assert_ne!(row_text_hash(&italic), h);
+        assert_ne!(row_text_hash(&italic, &theme), h);
         let mut fg = base.clone();
-        fg[0].fg = crate::theme::Rgb { r: 1, g: 2, b: 3 };
-        assert_ne!(row_text_hash(&fg), h);
+        fg[0].fg = crate::theme::Color::Rgb(crate::theme::Rgb { r: 1, g: 2, b: 3 });
+        assert_ne!(row_text_hash(&fg, &theme), h);
+        // Theme switch updates the effective foreground of default cells.
+        assert_ne!(row_text_hash(&base, &Theme::vscode()), h);
         // Inverse swaps the effective foreground.
         let mut inverse = base.clone();
         inverse[0].inverse = true;
-        assert_ne!(row_text_hash(&inverse), h);
+        assert_ne!(row_text_hash(&inverse, &theme), h);
         // Decoration-only changes paint via bg quads from the live grid,
         // never text spans: the layout stays valid.
         let mut deco = base.clone();
         deco[1].underline = crate::grid::UnderlineStyle::Single;
         deco[2].hyperlink = Some(7);
-        deco[3].bg = crate::theme::Rgb { r: 1, g: 2, b: 3 };
-        assert_eq!(row_text_hash(&deco), h);
+        deco[3].bg = crate::theme::Color::Rgb(crate::theme::Rgb { r: 1, g: 2, b: 3 });
+        assert_eq!(row_text_hash(&deco, &theme), h);
         // Wide continuations are skipped by shaping: mutating one must
         // not invalidate the line.
         let lead = Cell {
@@ -1469,25 +1477,29 @@ mod tests {
         let mut row2 = row.clone();
         row2[1].ch = 'X';
         row2[1].bold = true;
-        assert_eq!(row_text_hash(&row), row_text_hash(&row2));
+        assert_eq!(row_text_hash(&row, &theme), row_text_hash(&row2, &theme));
     }
 
     #[test]
     fn diff_rows_reports_changed_indices_once() {
         use super::text::{diff_rows, row_text_hash};
+        let theme = Theme::default();
         let rows_a = vec![test_cells("a"), test_cells("b")];
-        let mut hashes: Vec<u64> = rows_a.iter().map(|row| row_text_hash(row)).collect();
+        let mut hashes: Vec<u64> = rows_a
+            .iter()
+            .map(|row| row_text_hash(row, &theme))
+            .collect();
         // Identical rows: no work.
-        assert_eq!(diff_rows(&mut hashes, &rows_a), Some(vec![]));
+        assert_eq!(diff_rows(&mut hashes, &rows_a, &theme), Some(vec![]));
         // One edit: index reported, hashes updated in place.
         let mut rows_b = rows_a.clone();
         rows_b[1] = test_cells("c");
-        assert_eq!(diff_rows(&mut hashes, &rows_b), Some(vec![1]));
-        assert_eq!(diff_rows(&mut hashes, &rows_b), Some(vec![]));
+        assert_eq!(diff_rows(&mut hashes, &rows_b, &theme), Some(vec![1]));
+        assert_eq!(diff_rows(&mut hashes, &rows_b, &theme), Some(vec![]));
         // Row-count change: full rebuild required.
         let mut rows_c = rows_b.clone();
         rows_c.push(test_cells("d"));
-        assert_eq!(diff_rows(&mut hashes, &rows_c), None);
+        assert_eq!(diff_rows(&mut hashes, &rows_c, &theme), None);
     }
 
     /// Shape `rows` into a laid-out buffer (production path, headless).
@@ -1538,18 +1550,18 @@ mod tests {
             .collect();
         let mut font_system = FontSystem::new();
         let mut cache = super::text::AdvanceCache::new();
+        let theme = Theme::default();
         // Partial path, mirroring `rebuild_buffer`: full build of A, then
         // single-line rebuilds for the diff to B.
         let mut partial = shape_buffer(&mut font_system, &mut cache, &rows_a);
         let mut hashes: Vec<u64> = rows_a
             .iter()
-            .map(|row| super::text::row_text_hash(row))
+            .map(|row| super::text::row_text_hash(row, &theme))
             .collect();
-        let changed = super::text::diff_rows(&mut hashes, &rows_b).expect("same row count");
+        let changed = super::text::diff_rows(&mut hashes, &rows_b, &theme).expect("same row count");
         assert_eq!(changed, vec![2, 4]);
         let font = crate::config::FontConfig::default();
         let (font_size, line_height, cell_width) = scaled_metrics(16.0, 1.0, &font);
-        let theme = Theme::default();
         let family = super::text::font_family(&font.family);
         let features = super::text::terminal_font_features();
         for i in changed {

@@ -1,6 +1,6 @@
 //! Cell + pen types and blank-cell constructors.
 
-use crate::theme::{Rgb, Theme};
+use crate::theme::{Color, Rgb, Theme};
 use std::ops::Deref;
 
 use super::Grid;
@@ -35,8 +35,8 @@ pub struct Cell {
     pub ch: char,
     pub extra: Option<String>,
     pub width: u8,
-    pub fg: Rgb,
-    pub bg: Rgb,
+    pub fg: Color,
+    pub bg: Color,
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
@@ -44,7 +44,7 @@ pub struct Cell {
     pub strikethrough: bool,
     pub overline: bool,
     pub underline: UnderlineStyle,
-    pub underline_color: Option<Rgb>,
+    pub underline_color: Option<Color>,
     /// OSC 8 hyperlink id into the grid's interned URI table
     /// (`None` = not part of a link). Continuations inherit their lead's id.
     pub hyperlink: Option<u16>,
@@ -54,8 +54,8 @@ pub struct Cell {
 /// Compact history shares consecutive equal styles across row boundaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellStyle {
-    pub fg: Rgb,
-    pub bg: Rgb,
+    pub fg: Color,
+    pub bg: Color,
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
@@ -63,7 +63,7 @@ pub struct CellStyle {
     pub strikethrough: bool,
     pub overline: bool,
     pub underline: UnderlineStyle,
-    pub underline_color: Option<Rgb>,
+    pub underline_color: Option<Color>,
     pub hyperlink: Option<u16>,
 }
 
@@ -163,15 +163,25 @@ impl CellRef<'_> {
 }
 
 impl Cell {
-    /// Effective foreground after inverse + dim (dim applies to text only).
-    pub fn effective_fg(&self) -> Rgb {
-        let base = if self.inverse { self.bg } else { self.fg };
+    /// Effective foreground after theme resolution, inverse, and dim (dim
+    /// applies to text only).
+    pub fn effective_fg(&self, theme: &Theme) -> Rgb {
+        let base = if self.inverse {
+            self.bg.resolve_bg(theme)
+        } else {
+            self.fg.resolve_fg(theme)
+        };
         if self.dim { base.dimmed() } else { base }
     }
 
-    /// Effective background after inverse (selection overrides at paint).
-    pub fn effective_bg(&self) -> Rgb {
-        if self.inverse { self.fg } else { self.bg }
+    /// Effective background after theme resolution and inverse (selection
+    /// overrides at paint).
+    pub fn effective_bg(&self, theme: &Theme) -> Rgb {
+        if self.inverse {
+            self.fg.resolve_fg(theme)
+        } else {
+            self.bg.resolve_bg(theme)
+        }
     }
 
     /// Full cluster text for shaping / copy (`ch` + `extra`).
@@ -205,13 +215,12 @@ impl Cell {
 
 impl Default for Cell {
     fn default() -> Self {
-        let theme = Theme::default();
         Self {
             ch: ' ',
             extra: None,
             width: 1,
-            fg: theme.foreground,
-            bg: theme.background,
+            fg: Color::Default,
+            bg: Color::Default,
             bold: false,
             dim: false,
             italic: false,
@@ -257,10 +266,10 @@ impl Default for CursorStyle {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pen {
-    pub fg: Rgb,
-    pub bg: Rgb,
+    pub fg: Color,
+    pub bg: Color,
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
@@ -268,15 +277,14 @@ pub struct Pen {
     pub strikethrough: bool,
     pub overline: bool,
     pub underline: UnderlineStyle,
-    pub underline_color: Option<Rgb>,
+    pub underline_color: Option<Color>,
 }
 
 impl Default for Pen {
     fn default() -> Self {
-        let theme = Theme::default();
         Self {
-            fg: theme.foreground,
-            bg: theme.background,
+            fg: Color::Default,
+            bg: Color::Default,
             bold: false,
             dim: false,
             italic: false,
@@ -291,22 +299,7 @@ impl Default for Pen {
 
 impl Grid {
     pub(crate) fn blank_cell(&self) -> Cell {
-        Cell {
-            ch: ' ',
-            extra: None,
-            width: 1,
-            fg: self.theme.foreground,
-            bg: self.theme.background,
-            bold: false,
-            dim: false,
-            italic: false,
-            inverse: false,
-            strikethrough: false,
-            overline: false,
-            underline: UnderlineStyle::None,
-            underline_color: None,
-            hyperlink: None,
-        }
+        Cell::default()
     }
 
     /// BCE erase cell: blank char with current pen bg, default fg/attrs.
@@ -315,20 +308,8 @@ impl Grid {
     /// inherit the pen bg.
     pub(crate) fn erase_cell(&self) -> Cell {
         Cell {
-            ch: ' ',
-            extra: None,
-            width: 1,
-            fg: self.theme.foreground,
             bg: self.pen.bg,
-            bold: false,
-            dim: false,
-            italic: false,
-            inverse: false,
-            strikethrough: false,
-            overline: false,
-            underline: UnderlineStyle::None,
-            underline_color: None,
-            hyperlink: None,
+            ..Cell::default()
         }
     }
 
@@ -360,17 +341,6 @@ impl Grid {
     }
 
     pub(crate) fn default_pen(&self) -> Pen {
-        Pen {
-            fg: self.theme.foreground,
-            bg: self.theme.background,
-            bold: false,
-            dim: false,
-            italic: false,
-            inverse: false,
-            strikethrough: false,
-            overline: false,
-            underline: UnderlineStyle::None,
-            underline_color: None,
-        }
+        Pen::default()
     }
 }

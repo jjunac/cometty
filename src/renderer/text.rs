@@ -249,7 +249,6 @@ pub(crate) fn build_buffer_line(
     theme: &crate::theme::Theme,
     ctx: &mut NormCtx<'_>,
 ) -> BufferLine {
-    let _ = theme;
     // Find the last non-space lead before allocating; block elements shape
     // as spaces too. Preserve the existing all-whitespace-line fallback.
     let drawn = |cell: &Cell| {
@@ -348,7 +347,8 @@ pub(crate) fn build_buffer_line(
     while i < clusters.len() {
         let cluster = &clusters[i];
         let cell = &row_cells[cluster.col];
-        let color = cell.effective_fg().as_glyphon_color();
+        let eff_fg = cell.effective_fg(theme);
+        let color = eff_fg.as_glyphon_color();
         let weight = if cell.bold {
             Weight::BOLD
         } else {
@@ -371,7 +371,7 @@ pub(crate) fn build_buffer_line(
         let mut j = i + 1;
         while j < clusters.len() {
             let c2 = &row_cells[clusters[j].col];
-            let same = c2.effective_fg() == cell.effective_fg()
+            let same = c2.effective_fg(theme) == eff_fg
                 && c2.bold == cell.bold
                 && c2.italic == cell.italic
                 && clusters[j].spacing.to_bits() == spacing.to_bits();
@@ -395,7 +395,7 @@ pub(crate) fn build_buffer_line(
 /// colors). Underline/strike/overline/hyperlink paint via bg quads from
 /// the live grid, so they are deliberately excluded: a row whose only
 /// change is a decoration keeps its layout.
-pub(crate) fn row_text_hash(row: &[Cell]) -> u64 {
+pub(crate) fn row_text_hash(row: &[Cell], theme: &crate::theme::Theme) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for cell in row {
@@ -409,7 +409,7 @@ pub(crate) fn row_text_hash(row: &[Cell]) -> u64 {
         cell.width.hash(&mut h);
         cell.bold.hash(&mut h);
         cell.italic.hash(&mut h);
-        let fg = cell.effective_fg();
+        let fg = cell.effective_fg(theme);
         fg.r.hash(&mut h);
         fg.g.hash(&mut h);
         fg.b.hash(&mut h);
@@ -421,13 +421,17 @@ pub(crate) fn row_text_hash(row: &[Cell]) -> u64 {
 /// changed and the caller must fully rebuild; otherwise the indices of
 /// rows whose shaped text differs (hashes updated in place, so repeating
 /// the call with the same rows yields an empty vec).
-pub(crate) fn diff_rows(hashes: &mut [u64], rows: &[impl AsRef<[Cell]>]) -> Option<Vec<usize>> {
+pub(crate) fn diff_rows(
+    hashes: &mut [u64],
+    rows: &[impl AsRef<[Cell]>],
+    theme: &crate::theme::Theme,
+) -> Option<Vec<usize>> {
     if hashes.len() != rows.len() {
         return None;
     }
     let mut changed = Vec::new();
     for (i, row) in rows.iter().enumerate() {
-        let h = row_text_hash(row.as_ref());
+        let h = row_text_hash(row.as_ref(), theme);
         if h != hashes[i] {
             hashes[i] = h;
             changed.push(i);
@@ -445,7 +449,7 @@ impl Renderer {
         // so only re-shape rows whose text hash moved. Typing touches one
         // line; unchanged lines keep their layout. A count mismatch (first
         // frame, resize, scrollback growth) takes the full path below.
-        if let Some(changed) = diff_rows(&mut self.shaped_hashes, rows) {
+        if let Some(changed) = diff_rows(&mut self.shaped_hashes, rows, &self.theme) {
             let text_changed = !changed.is_empty();
             if !changed.is_empty() {
                 crate::perf::add(crate::perf::Metric::ShapedRows, changed.len());
@@ -515,7 +519,10 @@ impl Renderer {
         }
         // Keep wrap mode pinned (Buffer::new defaults could change).
         self.buffer.set_wrap(Wrap::None);
-        self.shaped_hashes = rows.iter().map(|row| row_text_hash(row)).collect();
+        self.shaped_hashes = rows
+            .iter()
+            .map(|row| row_text_hash(row, &self.theme))
+            .collect();
         true
     }
 }
