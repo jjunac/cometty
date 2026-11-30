@@ -360,7 +360,8 @@ impl App {
         if let Some(i) = output.close_tab.and_then(|id| self.tab_index(id)) {
             self.close_tab(i);
         }
-        // Update notice buttons: install, dismiss, or open the release page.
+        // Update actions: manual check from Settings, or notice buttons
+        // (install, dismiss, open the release page).
         if let Some(action) = output.update_action {
             self.on_update_action(action);
         }

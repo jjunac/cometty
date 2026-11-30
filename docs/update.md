@@ -262,14 +262,27 @@ Controller rules ([`app/update.rs`](../src/app/update.rs)):
 - **Missing results.** `Finished` with no terminal message while the state is
   Checking, Downloading, Verifying, or Installing applies
   `Failed(WorkerPanicked)`. `Installed` is the install job's terminal message.
-- **Schedule.** The end of a check or install job re-arms the daily schedule,
-  whatever the outcome. A spawn error is `Failed(Spawn)` and also re-arms it.
+- **Manual check.** **Settings → Updates → Check for updates** calls
+  `UpdateController::request_check` through `UpdateAction::CheckNow`. It runs
+  whenever the build has a plain `X.Y.Z` version, no job is in flight, and no
+  update is staged—even when `[update] enabled` is `false`. It clears a prior
+  "Later" dismissal so an explicitly requested check surfaces the release again.
+  When automatic checks are disabled, finishing a manual check leaves no
+  follow-up deadline scheduled; when enabled, it consumes any pending deadline
+  and re-arms the 24 h cadence on completion.
+- **Schedule.** The end of a check or install job re-arms the daily schedule
+  when automatic checks are enabled, whatever the outcome (when disabled, no
+  deadline is stored). A spawn error is `Failed(Spawn)` and follows the same
+  rule.
 - **Disabling.** It clears the deadline, then:
   - in `Installing`: nothing more; the install job keeps its handle, so its
     `Installed` is not discarded
   - otherwise: cancels and abandons a check job and applies `Disabled`
-- **Repaints.** `apply_event` requests a repaint only when `notice()` changes. A
-  drained batch repaints at most once.
+- **Repaints.** `apply_event` reports whether `notice()` changed. The app
+  repaints only when the notice changed, or when **Settings → Updates** is open
+  and its rendered `UpdateStatusView` changed; background checks stay
+  redraw-free when the Updates section is not visible. A drained batch repaints
+  at most once.
 - **Scheduler.**
   - Deadlines are `(Instant, SystemTime)` pairs: 5 s after construction, 1 s
     after enabling, and 24 h after each finished check or install job.
@@ -433,9 +446,13 @@ Each of these failures is retried at the next daily check.
   - `RENAME_SWAP` of two directories and a full install job swap
   - `procs` listing the test process
 - **Controller and UI.** Tests cover stale IDs, `WorkerPanicked`, disable
-  semantics, failure notices, and repaint-only-on-notice-change. A headless egui
-  pass checks that clicking Restart leaves focus empty. Pointer-repaint and
-  chrome-press routing and the overlay skip rule are tested too.
+  semantics, manual checks (including while automatic checks are off, dismissal
+  clearing, and busy/staged/inert guards), failure notices, and repaint gating
+  (notice change or visible **Settings → Updates** status change). A headless
+  egui pass checks that clicking Restart leaves focus empty, and Settings tests
+  verify the **Check for updates** button in enabled and disabled states without
+  mutating `Config`. Pointer-repaint and chrome-press routing and the overlay
+  skip rule are tested too.
 - **Non-macOS builds.** The non-macOS paths (`ditto`/`open` stubs, an empty
   process list, the rename fallback as the only swap) are exercised only by the
   Linux CI run.

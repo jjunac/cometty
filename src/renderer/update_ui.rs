@@ -22,6 +22,8 @@ const BUTTON_PAD: egui::Vec2 = egui::vec2(10.0, 4.0);
 /// What the user chose, applied by the app after the frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateAction {
+    /// "Check for updates" in Settings → Updates.
+    CheckNow,
     /// "Restart to update" on a staged update.
     Restart,
     /// "Later": hide this version until relaunch.

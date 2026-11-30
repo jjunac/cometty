@@ -190,8 +190,10 @@ hours. Only published releases on the
 
 To turn automatic checks off, clear **Settings → Updates → Check for updates
 automatically** (enabled by default), or set `[update] enabled = false` in
-`config.toml`. Each check queries `api.github.com` for the latest release and
-sends only a `User-Agent` header containing your Cometty version.
+`config.toml`. You can also click **Settings → Updates → Check for updates** at
+any time to check immediately, even when automatic checks are off. Each check
+queries `api.github.com` for the latest release and sends only a `User-Agent`
+header containing your Cometty version.
 
 ### In-place updates (`Cometty.app` on macOS)
 

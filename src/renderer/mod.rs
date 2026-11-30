@@ -228,7 +228,7 @@ pub struct RenderOutput {
     pub unpark_tab: Option<u64>,
     /// Find-bar buttons clicked this frame (next/prev/close).
     pub search: search_ui::SearchUiOutput,
-    /// Update-notice button clicked this frame (Restart/Later/View release).
+    /// Updater action clicked this frame (Settings check or notice button).
     pub update_action: Option<update_ui::UpdateAction>,
     /// Earliest delay egui wants the next frame after (`Duration::MAX` =
     /// idle); see [`OverlayOutput::egui_repaint_delay`].

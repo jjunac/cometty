@@ -19,7 +19,7 @@ use std::time::{Instant, SystemTime};
 use winit::event_loop::ActiveEventLoop;
 
 use super::{App, UserEvent};
-use crate::app::settings::UpdateStatusView;
+use crate::app::settings::{CheckButtonState, SettingsSection, UpdateStatusView};
 use crate::links::OpenError;
 use crate::renderer::update_ui::UpdateAction;
 use crate::update::fsops::{self, JOB_LOCK_PATIENCE};
@@ -184,6 +184,56 @@ impl UpdateController {
         })
     }
 
+    /// Availability of the manual "Check for updates" button, shared with
+    /// [`Self::can_check`] so the UI and controller stay in sync.
+    fn check_button_state(&self) -> CheckButtonState {
+        if self.running.is_none() {
+            CheckButtonState::Unavailable
+        } else if self.job.is_some() || in_progress(&self.state) {
+            CheckButtonState::Busy
+        } else if matches!(self.state, UpdateState::Staged { .. }) {
+            CheckButtonState::Staged
+        } else {
+            CheckButtonState::Enabled
+        }
+    }
+
+    /// Whether a manual check can start right now: plain `X.Y.Z` build, no
+    /// job in flight, and no update already staged.
+    pub(crate) fn can_check(&self) -> bool {
+        self.check_button_state() == CheckButtonState::Enabled
+    }
+
+    /// Manual "Check for updates" from Settings → Updates.
+    ///
+    /// Runs whenever [`Self::can_check`] holds, even when automatic checks
+    /// (`[update] enabled`) are turned off; `Scheduler` schedules no follow-up
+    /// check while disabled. Clears any prior "Later" dismissal so an
+    /// explicitly requested check surfaces the release again. Returns whether
+    /// the notice changed.
+    pub(crate) fn request_check(
+        &mut self,
+        now: Instant,
+        wall: SystemTime,
+        wake: Wake,
+        spawn: impl FnOnce(JobCtx, CheckParams) -> io::Result<()>,
+    ) -> bool {
+        if !self.can_check() {
+            log::debug!(
+                target: TARGET,
+                "ignored manual check in {} (running: {:?}, job: {})",
+                self.state.name(),
+                self.running,
+                self.job.is_some()
+            );
+            return false;
+        }
+        let before = self.notice();
+        self.dismissed = None;
+        let _ = self.begin_check(now, wall, wake, spawn);
+        self.notice() != before
+    }
+
     /// Starts a check job through `spawn` (the caller checked
     /// [`Self::check_due`]): applies `CheckStarted`, consumes the deadline,
     /// and hands the job the launch mode and staging directory. A check runs
@@ -313,6 +363,7 @@ impl UpdateController {
             version: RUNNING_VERSION.to_string(),
             mode: self.mode_text(),
             last_outcome: outcome_text(&self.state),
+            check_button: self.check_button_state(),
         }
     }
 
@@ -516,13 +567,24 @@ impl App {
         self.update_view_changed(changed);
     }
 
-    /// After the frame, beside the tab actions: applies the notice button
-    /// the user clicked. Nothing here blocks: Restart spawns the install
-    /// job, Later only records the version, and the release page goes
-    /// through the link opener's scheme allowlist and detached spawn.
-    /// Repaints at most once, when the notice changed.
+    /// After the frame, beside the tab actions: applies the update action
+    /// the user clicked (manual check from Settings, or a notice button).
+    /// Nothing here blocks: CheckNow/Restart spawn a detached job, Later only
+    /// records the version, and the release page goes through the link
+    /// opener's scheme allowlist and detached spawn. Repaints at most once,
+    /// when the notice changed or when the visible Updates settings section
+    /// changed status.
     pub(crate) fn on_update_action(&mut self, action: UpdateAction) {
         let notice_changed = match action {
+            UpdateAction::CheckNow => {
+                let wake = self.update_wake();
+                self.update.request_check(
+                    Instant::now(),
+                    SystemTime::now(),
+                    wake,
+                    worker::spawn_check,
+                )
+            }
             UpdateAction::Restart => {
                 let wake = self.update_wake();
                 self.update.request_install(
@@ -552,11 +614,20 @@ impl App {
     }
 
     /// Refreshes the settings status after a controller change and repaints
-    /// only when the notice content changed. An open settings panel picks up
-    /// the new status on its next frame.
+    /// when the notice content changed or when the visible Updates settings
+    /// section changed status. Background checks stay redraw-free when
+    /// Settings → Updates is not open.
     fn update_view_changed(&mut self, notice_changed: bool) {
-        self.settings.update_status = self.update.status_view();
-        if notice_changed && let Some(w) = self.window.as_ref() {
+        let next = self.update.status_view();
+        let status_changed = next != self.settings.update_status;
+        self.settings.update_status = next;
+        if should_repaint_for_update(
+            notice_changed,
+            status_changed,
+            self.settings.open,
+            self.settings.section,
+        ) && let Some(w) = self.window.as_ref()
+        {
             w.request_redraw();
         }
     }
@@ -605,6 +676,19 @@ impl App {
             ),
         }
     }
+}
+
+/// Whether a controller change should request a redraw: always when the
+/// bottom-right notice changed, and also when Settings → Updates is visible
+/// and its rendered status changed. Background checks stay redraw-free when
+/// the Updates panel is not on screen.
+fn should_repaint_for_update(
+    notice_changed: bool,
+    status_changed: bool,
+    settings_open: bool,
+    section: SettingsSection,
+) -> bool {
+    notice_changed || (status_changed && settings_open && section == SettingsSection::Updates)
 }
 
 /// The job id every [`WorkerMsg`] carries.
@@ -1495,6 +1579,244 @@ mod tests {
             !applied(c.deliver(not_writable(), now, wall0())),
             "unchanged"
         );
+    }
+
+    #[test]
+    fn manual_check_runs_when_automatic_checks_are_disabled_without_arming_schedule() {
+        let now = Instant::now();
+        let mut c = controller("0.4.0", false, now);
+        assert_eq!(c.deadline(), None);
+        assert_eq!(c.status_view().check_button, CheckButtonState::Enabled);
+        let mut spawned = false;
+        assert!(
+            !c.request_check(now, wall0(), noop_wake(), |_, _| {
+                spawned = true;
+                Ok(())
+            }),
+            "no notice either side"
+        );
+        assert!(spawned);
+        assert_eq!(c.state, UpdateState::Checking);
+        assert_eq!(c.status_view().check_button, CheckButtonState::Busy);
+        assert_eq!(c.deadline(), None);
+
+        let job = c.job.as_ref().expect("check job").id;
+        let done = now + Duration::from_secs(2);
+        let done_wall = wall0() + Duration::from_secs(2);
+        assert!(!applied(c.deliver(
+            WorkerMsg::Event {
+                job,
+                event: Event::UpToDate,
+            },
+            done,
+            done_wall,
+        )));
+        assert!(!applied(c.deliver(finished(job), done, done_wall)));
+        assert_eq!(c.state, UpdateState::UpToDate);
+        assert_eq!(c.status_view().check_button, CheckButtonState::Enabled);
+        assert_eq!(c.deadline(), None, "automatic checks stay off");
+        let late = 2 * CHECK_INTERVAL;
+        assert!(!c.check_due(done + late, done_wall + late));
+
+        // A spawn failure while disabled also leaves nothing scheduled and
+        // keeps the button clickable to retry.
+        assert!(!c.request_check(done, done_wall, noop_wake(), |_, _| {
+            Err(io::Error::other("no threads"))
+        }));
+        assert!(matches!(
+            c.state,
+            UpdateState::Failed {
+                failure: Failure::Spawn(_),
+                release: None,
+            }
+        ));
+        assert_eq!(c.status_view().check_button, CheckButtonState::Enabled);
+        assert_eq!(c.deadline(), None);
+    }
+
+    #[test]
+    fn manual_check_starts_from_checkable_states_and_consumes_pending_deadline() {
+        let now = Instant::now();
+        for (state, expect_notice_change) in [
+            (UpdateState::Idle, false),
+            (UpdateState::UpToDate, false),
+            (UpdateState::Available(release(v050())), true),
+            (
+                UpdateState::Failed {
+                    failure: Failure::Timeout,
+                    release: None,
+                },
+                false,
+            ),
+            (
+                UpdateState::Failed {
+                    failure: Failure::Network("proxy".into()),
+                    release: Some(release(v050())),
+                },
+                true,
+            ),
+        ] {
+            let mut c = controller("0.4.0", true, now);
+            c.state = state.clone();
+            assert_eq!(c.deadline(), Some(now + STARTUP_DELAY));
+            let mut spawned = false;
+            let changed = c.request_check(now, wall0(), noop_wake(), |_, _| {
+                spawned = true;
+                Ok(())
+            });
+            assert!(spawned, "spawned from {}", state.name());
+            assert_eq!(changed, expect_notice_change, "{}", state.name());
+            assert_eq!(c.state, UpdateState::Checking, "{}", state.name());
+            assert_eq!(c.deadline(), None, "pending deadline consumed");
+            let job = c.job.as_ref().expect("job").id;
+            let done = now + Duration::from_secs(1);
+            let done_wall = wall0() + Duration::from_secs(1);
+            c.deliver(
+                WorkerMsg::Event {
+                    job,
+                    event: Event::UpToDate,
+                },
+                done,
+                done_wall,
+            );
+            c.deliver(finished(job), done, done_wall);
+            assert_eq!(c.deadline(), Some(done + CHECK_INTERVAL));
+        }
+    }
+
+    #[test]
+    fn manual_check_clears_later_dismissal() {
+        let now = Instant::now();
+        let mut c = controller("0.4.0", true, now);
+        c.state = UpdateState::Available(release(v050()));
+        assert!(c.dismiss(), "Available hides");
+        assert_eq!(c.notice(), None);
+
+        // Starting a manual check clears the prior dismissal; notice stays
+        // None while Checking (so notice_changed is false).
+        assert!(!c.request_check(now, wall0(), noop_wake(), |_, _| Ok(())));
+        assert_eq!(c.dismissed, None);
+        let job = c.job.as_ref().expect("job").id;
+        assert!(
+            applied(c.deliver(
+                WorkerMsg::Event {
+                    job,
+                    event: Event::Newer(release(v050())),
+                },
+                now,
+                wall0(),
+            )),
+            "same version resurfaces after an explicit manual check"
+        );
+        assert!(matches!(
+            c.notice(),
+            Some(UpdateNotice::Available { version, .. }) if version == v050()
+        ));
+    }
+
+    #[test]
+    fn manual_check_is_ignored_while_busy_staged_or_inert() {
+        let now = Instant::now();
+        let refuse = |_: JobCtx, _: CheckParams| -> io::Result<()> {
+            panic!("manual check must not spawn here")
+        };
+
+        // Inert non-X.Y.Z build.
+        let mut c = controller("0.4.0-dev", true, now);
+        assert!(!c.can_check());
+        assert_eq!(c.status_view().check_button, CheckButtonState::Unavailable);
+        assert!(!c.request_check(now, wall0(), noop_wake(), refuse));
+        assert!(c.job.is_none());
+
+        // Staged update suspends checks.
+        let mut c = staged(now);
+        assert!(!c.can_check());
+        assert_eq!(c.status_view().check_button, CheckButtonState::Staged);
+        assert!(!c.request_check(now, wall0(), noop_wake(), refuse));
+        assert!(c.job.is_none());
+
+        // In-progress states (even without a job handle in synthetic states).
+        for state in [
+            UpdateState::Checking,
+            UpdateState::Downloading(downloadable(v050())),
+            UpdateState::Verifying(downloadable(v050())),
+            UpdateState::Installing(v050()),
+        ] {
+            let mut c = self_update(now, true);
+            c.state = state.clone();
+            assert!(!c.can_check(), "{}", state.name());
+            assert_eq!(
+                c.status_view().check_button,
+                CheckButtonState::Busy,
+                "{}",
+                state.name()
+            );
+            assert!(!c.request_check(now, wall0(), noop_wake(), refuse));
+        }
+
+        // Available while the check job is still running (lock/checksum phase):
+        // must stay Busy until Finished clears `job`.
+        let mut c = self_update(now, true);
+        let job = begin_check(&mut c);
+        c.deliver(
+            WorkerMsg::Event {
+                job,
+                event: Event::Newer(downloadable(v050())),
+            },
+            now,
+            wall0(),
+        );
+        assert!(matches!(c.state, UpdateState::Available(_)));
+        assert!(!c.can_check(), "job still in flight");
+        assert_eq!(c.status_view().check_button, CheckButtonState::Busy);
+        assert!(!c.request_check(now, wall0(), noop_wake(), refuse));
+
+        // Once Finished ends the job (e.g. busy staging lock), check re-enables.
+        c.deliver(finished(job), now, wall0());
+        assert!(c.can_check());
+        assert_eq!(c.status_view().check_button, CheckButtonState::Enabled);
+    }
+
+    #[test]
+    fn update_repaint_only_fires_for_notice_or_visible_updates_section() {
+        // Notice changes always repaint, regardless of Settings visibility.
+        assert!(should_repaint_for_update(
+            true,
+            false,
+            false,
+            SettingsSection::Theme
+        ));
+        assert!(should_repaint_for_update(
+            true,
+            true,
+            false,
+            SettingsSection::Updates
+        ));
+        // Status-only changes repaint strictly when Settings → Updates is open.
+        assert!(should_repaint_for_update(
+            false,
+            true,
+            true,
+            SettingsSection::Updates
+        ));
+        assert!(!should_repaint_for_update(
+            false,
+            false,
+            true,
+            SettingsSection::Updates
+        ));
+        assert!(!should_repaint_for_update(
+            false,
+            true,
+            false,
+            SettingsSection::Updates
+        ));
+        assert!(!should_repaint_for_update(
+            false,
+            true,
+            true,
+            SettingsSection::Theme
+        ));
     }
 
     /// Shared staging across instances, end to end: a real check job on its

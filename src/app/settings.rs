@@ -96,6 +96,20 @@ pub struct SettingsPanel {
     pub update_status: UpdateStatusView,
 }
 
+/// Availability of the manual "Check for updates" button in Settings → Updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckButtonState {
+    /// Button is clickable and starts an immediate check job.
+    Enabled,
+    /// A check, download, verification, or install job is already in flight.
+    Busy,
+    /// A validated update bundle is already staged and waiting for restart.
+    Staged,
+    /// This build's version is not plain `X.Y.Z` (inert updater).
+    #[default]
+    Unavailable,
+}
+
 /// Plain snapshot of updater state shown in the Updates section.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpdateStatusView {
@@ -105,6 +119,8 @@ pub struct UpdateStatusView {
     pub mode: String,
     /// Outcome of the most recent check, if any ran this session.
     pub last_outcome: Option<String>,
+    /// Whether the manual "Check for updates" button is clickable or why not.
+    pub check_button: CheckButtonState,
 }
 
 impl SettingsPanel {

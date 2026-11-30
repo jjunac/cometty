@@ -7,27 +7,38 @@
 //! app live-applies the diff and auto-saves afterwards.
 
 use crate::app::settings::{
-    ATTENTION_MODES, CURSOR_SHAPES, FONT_FAMILIES, KNOWN_THEMES, LINK_MODIFIERS, LINK_UNDERLINES,
-    LOG_LEVELS, OSC52_MODES, SESSION_RESTORE_MODES, SettingsPanel, SettingsSection,
-    UpdateStatusView, is_known_theme, normalize_min_max, repair_finite_f32, repair_min_u32,
-    repair_min_u64, repair_min_usize, repair_positive_f32, repair_positive_f64, reset_all,
-    reset_section, sanitize_cursor_shape, sanitize_key_label,
+    ATTENTION_MODES, CURSOR_SHAPES, CheckButtonState, FONT_FAMILIES, KNOWN_THEMES, LINK_MODIFIERS,
+    LINK_UNDERLINES, LOG_LEVELS, OSC52_MODES, SESSION_RESTORE_MODES, SettingsPanel,
+    SettingsSection, UpdateStatusView, is_known_theme, normalize_min_max, repair_finite_f32,
+    repair_min_u32, repair_min_u64, repair_min_usize, repair_positive_f32, repair_positive_f64,
+    reset_all, reset_section, sanitize_cursor_shape, sanitize_key_label,
 };
 use crate::config::{Config, MAX_LOG_BUFFER_LINES, MIN_LOG_BUFFER_LINES};
 
+/// Post-frame actions reported by [`show_settings`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SettingsUiOutput {
+    /// A widget mutated `config` during this pass (used by headless tests;
+    /// the app diffs `config` against its pre-frame snapshot).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) changed: bool,
+    /// The user clicked "Check for updates" in the Updates section.
+    pub(crate) check_updates: bool,
+}
+
 /// Paint the settings window when open (nothing when closed — the native
 /// menu bar owns the entry point).
-/// Returns true when a widget mutated `config`.
 pub(crate) fn show_settings(
     ctx: &egui::Context,
     settings: &mut SettingsPanel,
     config: &mut Config,
-) -> bool {
+) -> SettingsUiOutput {
     if !settings.open {
-        return false;
+        return SettingsUiOutput::default();
     }
 
     let mut changed = false;
+    let mut check_updates = false;
     // Fixed centered dialog: 80% of the main frame (= 10% margin on every
     // side), never movable/resizable so switching sections can't shift it.
     // `open` binding gives the title bar its `x`; `collapsible(false)`
@@ -116,7 +127,7 @@ pub(crate) fn show_settings(
                                     changed: &mut changed,
                                     notice: &mut settings.notice,
                                 };
-                                show_section(
+                                check_updates |= show_section(
                                     ui,
                                     section,
                                     cli_override,
@@ -164,7 +175,10 @@ pub(crate) fn show_settings(
     if !open {
         settings.close();
     }
-    changed
+    SettingsUiOutput {
+        changed,
+        check_updates,
+    }
 }
 
 /// Edit accumulator: threads `changed` + inline `notice` through widgets.
@@ -436,6 +450,8 @@ impl Edit<'_> {
     }
 }
 
+/// Returns `true` when the user clicked the manual "Check for updates" button
+/// in the Updates section.
 fn show_section(
     ui: &mut egui::Ui,
     section: SettingsSection,
@@ -444,7 +460,7 @@ fn show_section(
     history_usage: Option<(usize, usize, u64)>,
     update_status: &UpdateStatusView,
     ed: &mut Edit,
-) {
+) -> bool {
     let d = Config::default();
     match section {
         SettingsSection::Theme => {
@@ -1332,20 +1348,22 @@ fn show_section(
                 );
             });
         }
-        SettingsSection::Updates => show_updates_section(ui, config, update_status, ed),
+        SettingsSection::Updates => return show_updates_section(ui, config, update_status, ed),
     }
+    false
 }
 
-/// Updates section: the single `[update] enabled` toggle plus read-only
-/// status from [`UpdateStatusView`]. The toggle goes through [`Edit`], so
-/// the post-frame path live-applies it and `ConfigSaver` persists it; the
-/// panel never touches updater state directly.
+/// Updates section: the `[update] enabled` toggle, read-only status from
+/// [`UpdateStatusView`], and a manual "Check for updates" button. The toggle
+/// goes through [`Edit`], so the post-frame path live-applies it and
+/// `ConfigSaver` persists it; the button returns `true` on click without
+/// mutating `config`, and the panel never touches updater state directly.
 fn show_updates_section(
     ui: &mut egui::Ui,
     config: &mut Config,
     status: &UpdateStatusView,
     ed: &mut Edit,
-) {
+) -> bool {
     let d = Config::default();
     ui.label(
         "Checks GitHub for new Cometty releases at launch and once a day. \
@@ -1369,6 +1387,27 @@ fn show_updates_section(
     if let Some(outcome) = &status.last_outcome {
         ui.label(format!("Last check: {outcome}"));
     }
+    ui.add_space(4.0);
+    let enabled = status.check_button == CheckButtonState::Enabled;
+    let resp = ui.add_enabled(enabled, egui::Button::new("Check for updates"));
+    let clicked = resp.clicked();
+    match status.check_button {
+        CheckButtonState::Enabled => {
+            resp.on_hover_text("Check GitHub for a new release now");
+        }
+        CheckButtonState::Busy => {
+            resp.on_disabled_hover_text("An update check or install is already in progress.");
+        }
+        CheckButtonState::Staged => {
+            resp.on_disabled_hover_text(
+                "An update is already staged; restart Cometty to install it.",
+            );
+        }
+        CheckButtonState::Unavailable => {
+            resp.on_disabled_hover_text("Update checks are unavailable for non-X.Y.Z builds.");
+        }
+    }
+    clicked
 }
 
 #[cfg(test)]
@@ -1407,20 +1446,45 @@ mod tests {
         }
     }
 
-    /// One headless frame; returns painted shapes and whether `config` changed.
+    /// One headless frame; returns painted shapes and panel actions.
     /// Texture deltas are cleared (epaint asserts they were handled on drop).
     fn run_frame(
         ctx: &egui::Context,
         settings: &mut SettingsPanel,
         config: &mut Config,
         events: Vec<egui::Event>,
-    ) -> (Vec<egui::epaint::ClippedShape>, bool) {
-        let mut changed = false;
+    ) -> (Vec<egui::epaint::ClippedShape>, SettingsUiOutput) {
+        let mut out = SettingsUiOutput::default();
         let mut output = ctx.run_ui(raw_input(events), |ui| {
-            changed = show_settings(ui.ctx(), settings, config);
+            out = show_settings(ui.ctx(), settings, config);
         });
         output.textures_delta.clear();
-        (std::mem::take(&mut output.shapes), changed)
+        (std::mem::take(&mut output.shapes), out)
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        settings: &mut SettingsPanel,
+        config: &mut Config,
+        pos: egui::Pos2,
+    ) -> SettingsUiOutput {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut combined = SettingsUiOutput::default();
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            let out = run_frame(ctx, settings, config, events).1;
+            combined.changed |= out.changed;
+            combined.check_updates |= out.check_updates;
+        }
+        combined
     }
 
     /// Screen position of the first painted text run equal to `text`.
@@ -1437,7 +1501,8 @@ mod tests {
         shapes.iter().find_map(|c| find(&c.shape, text))
     }
 
-    /// Status labels render from `UpdateStatusView` only (no controller).
+    /// Status labels and the check button render from `UpdateStatusView` only
+    /// (no controller).
     #[test]
     fn updates_section_shows_status_labels() {
         let mut settings = panel(SettingsSection::Updates);
@@ -1445,16 +1510,19 @@ mod tests {
             version: "0.4.0".into(),
             mode: "Running from Cargo: notices only.".into(),
             last_outcome: Some("up to date".into()),
+            check_button: CheckButtonState::Enabled,
         };
         let mut config = Config::default();
         let ctx = egui::Context::default();
         let _ = run_frame(&ctx, &mut settings, &mut config, Vec::new());
-        let (shapes, changed) = run_frame(&ctx, &mut settings, &mut config, Vec::new());
-        assert!(!changed, "painting status alone is not an edit");
+        let (shapes, out) = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+        assert!(!out.changed, "painting status alone is not an edit");
+        assert!(!out.check_updates, "painting status does not trigger check");
         for text in [
             "Current version: 0.4.0",
             "Running from Cargo: notices only.",
             "Last check: up to date",
+            "Check for updates",
         ] {
             assert!(text_pos(&shapes, text).is_some(), "{text} painted");
         }
@@ -1472,22 +1540,50 @@ mod tests {
         let (shapes, _) = run_frame(&ctx, &mut settings, &mut config, Vec::new());
         let pos =
             text_pos(&shapes, "Check for updates automatically").expect("checkbox label painted");
-        let press = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let mut changed = false;
-        for events in [
-            vec![egui::Event::PointerMoved(pos)],
-            vec![press(true)],
-            vec![press(false)],
-        ] {
-            changed |= run_frame(&ctx, &mut settings, &mut config, events).1;
-        }
-        assert!(changed, "toggle reports a change");
+        let out = click_at(&ctx, &mut settings, &mut config, pos);
+        assert!(out.changed, "toggle reports a change");
+        assert!(!out.check_updates, "toggle does not trigger manual check");
         assert!(!config.update.enabled, "toggle cleared enabled");
+    }
+
+    /// Clicking "Check for updates" while enabled reports `check_updates`
+    /// without mutating `Config` (so `ConfigSaver` and shaping caches stay
+    /// untouched).
+    #[test]
+    fn updates_check_button_reports_action_without_mutating_config() {
+        let mut settings = panel(SettingsSection::Updates);
+        settings.update_status.check_button = CheckButtonState::Enabled;
+        let mut config = Config::default();
+        let before = config.clone();
+        let ctx = egui::Context::default();
+        let _ = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+        let (shapes, _) = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+        let pos = text_pos(&shapes, "Check for updates").expect("button painted");
+        let out = click_at(&ctx, &mut settings, &mut config, pos);
+        assert!(out.check_updates, "button click reported");
+        assert!(!out.changed, "clicking check does not edit config");
+        assert_eq!(config, before);
+    }
+
+    /// Non-enabled button states render disabled and ignore clicks.
+    #[test]
+    fn updates_check_button_ignores_clicks_when_disabled() {
+        for state in [
+            CheckButtonState::Busy,
+            CheckButtonState::Staged,
+            CheckButtonState::Unavailable,
+        ] {
+            let mut settings = panel(SettingsSection::Updates);
+            settings.update_status.check_button = state;
+            let mut config = Config::default();
+            let ctx = egui::Context::default();
+            let _ = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+            let (shapes, _) = run_frame(&ctx, &mut settings, &mut config, Vec::new());
+            let pos = text_pos(&shapes, "Check for updates").expect("button painted");
+            let out = click_at(&ctx, &mut settings, &mut config, pos);
+            assert!(!out.check_updates, "disabled in {state:?}");
+            assert!(!out.changed, "disabled in {state:?}");
+        }
     }
 
     fn section_lays_out_headless(section: SettingsSection) {

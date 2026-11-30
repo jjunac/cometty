@@ -257,7 +257,8 @@ dropped, and a `Finished` without a result in a working state becomes a failure.
   `UserEvent::UpdateWorker` through a closure holding the shared
   `Arc<EventLoopProxy>` (never a proxy clone). `on_update_worker` drains the
   channel with `try_recv`, refreshes the settings status, and requests at most
-  one redraw per batch, only when the visible notice changed.
+  one redraw per batch, only when the visible notice changed or when
+  **Settings → Updates** is open and its status changed.
 - **Schedule:** the controller exposes one deadline, folded into `about_to_wait`
   with `app::scheduling::earlier` beside the config and session savers.
   `service_update` spawns a check when it is due and never blocks. The deadline is
@@ -268,7 +269,9 @@ dropped, and a `Finished` without a result in a working state becomes a failure.
   in self-update mode only and regardless of `[update] enabled`.
 - **Settings:** an `[update]` edit calls `update_enabled_changed`. Disabling clears
   the deadline and cancels and abandons a check, but not housekeeping or a running
-  install job.
+  install job. **Check for updates** emits `UpdateAction::CheckNow`, which starts
+  an immediate check (even when automatic checks are off) without mutating
+  `Config` or scheduling future automatic checks while disabled.
 - **Install and relaunch:** the install job copies the staged bundle next to the
   installed one and swaps them, then ends with `Installed { bundle }`. The UI
   thread records the bundle and calls `event_loop.exit()`. `exiting()` saves the

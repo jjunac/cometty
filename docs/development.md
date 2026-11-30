@@ -102,6 +102,9 @@ GUI pass (`cargo run` and a bundled build, on a machine with a display):
 - [ ] "Later" hides the notice until relaunch.
 - [ ] The Updates checkbox persists across a relaunch without visible reflow or
   re-shaping.
+- [ ] **Settings → Updates → Check for updates** starts a check (even with
+  automatic checks turned off), updates the status line live while the panel is
+  open, disables itself while checking/staged, and does not save config.
 - [ ] A failed download shows the Available notice with its reason, a failed
   feed check shows no notice, and both appear in the log panel under
   `cometty::update`.

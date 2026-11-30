@@ -252,10 +252,11 @@ A file without an `[update]` table or `enabled` key keeps the default. Settings 
 **Updates** → **Check for updates automatically** toggles it and saves the
 change automatically.
 
-Turning it off makes no further network requests: it clears the check schedule,
-cancels a running check or download, and hides the notice. It does not stop an
-install already running after **Restart to update**, or launch
-housekeeping, which cleans the staging directory without network access. Turning
-it back on checks about one second later. See the
-[User Guide](usage.md#automatic-updates) for user-facing behavior or
-[updates](update.md) for the technical architecture and trust model.
+Turning it off stops automatic network requests: it clears the check schedule,
+cancels a running check or download, and hides the notice. You can still run a
+one-off check on demand with **Settings → Updates → Check for updates** without
+re-enabling automatic checks. Turning it off does not stop an install already
+running after **Restart to update**, or launch housekeeping, which cleans the
+staging directory without network access. Turning it back on checks about one
+second later. See the [User Guide](usage.md#automatic-updates) for user-facing
+behavior or [updates](update.md) for the technical architecture and trust model.

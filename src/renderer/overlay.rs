@@ -16,7 +16,8 @@ pub(crate) struct OverlayOutput {
     pub(crate) peek_tab: Option<u64>,
     pub(crate) unpark_tab: Option<u64>,
     pub(crate) search: SearchUiOutput,
-    /// Update-notice button clicked this frame, applied by the app.
+    /// Updater action clicked this frame (notice or Settings → Updates),
+    /// applied by the app.
     pub(crate) update_action: Option<UpdateAction>,
     pub(crate) paint_jobs: Vec<egui::ClippedPrimitive>,
     pub(crate) screen_descriptor: egui_wgpu::ScreenDescriptor,
@@ -277,7 +278,7 @@ impl Renderer {
         // the scrollbar track. Its buttons use the non-focusable click
         // sense, so terminal-owned Tab and IME keep their route. Rects are
         // kept for pointer routing; the action is applied after the frame.
-        let (update_action, notice_rects) = match update_notice {
+        let (mut update_action, notice_rects) = match update_notice {
             Some(notice) => {
                 update_ui::show_update_notice(&ctx, notice, theme, screen_w_pts, &scrollbar_cfg)
             }
@@ -297,7 +298,10 @@ impl Renderer {
             // lives in the native OS menu bar). Edits mutate `config` in
             // place; the app diffs + saves after the frame via
             // `apply_settings_changes`.
-            super::settings_ui::show_settings(&ctx, settings, config);
+            let settings_actions = super::settings_ui::show_settings(&ctx, settings, config);
+            if settings_actions.check_updates {
+                update_action = update_action.or(Some(UpdateAction::CheckNow));
+            }
             // Log viewer (floating window when open; toggled from the menu
             // bar or Ctrl/Cmd+Shift+L). Reads the app-wide ring buffer.
             super::log_ui::show_logs(&ctx, logs, log_buffer);

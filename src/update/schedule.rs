@@ -83,10 +83,16 @@ impl Scheduler {
     }
 
     /// The in-flight job ended with any outcome, failures included: the next
-    /// check is one `CHECK_INTERVAL` after completion.
+    /// check is one `CHECK_INTERVAL` after completion when automatic checks
+    /// are enabled, or unscheduled when disabled (for example after a manual
+    /// check).
     pub(crate) fn job_finished(&mut self, now: Instant, wall: SystemTime) {
         self.in_flight = false;
-        self.next = arm(now, wall, CHECK_INTERVAL);
+        self.next = if self.enabled {
+            arm(now, wall, CHECK_INTERVAL)
+        } else {
+            None
+        };
     }
 
     /// Suspends scheduled checks while Staged or Installing. The
@@ -214,5 +220,36 @@ mod tests {
         s.set_enabled(false, now, wall);
         assert_eq!(s.deadline(), None);
         assert!(!s.due(now + CHECK_INTERVAL, wall + CHECK_INTERVAL));
+    }
+
+    #[test]
+    fn manual_job_while_disabled_schedules_no_follow_up() {
+        let (mut s, now, wall) = launched(false);
+        s.job_started();
+        assert_eq!(s.deadline(), None);
+        let done = now + Duration::from_secs(5);
+        let done_wall = wall + Duration::from_secs(5);
+        s.job_finished(done, done_wall);
+        assert_eq!(s.deadline(), None);
+        assert!(!s.due(done + CHECK_INTERVAL * 2, done_wall + CHECK_INTERVAL * 2));
+    }
+
+    #[test]
+    fn enabling_while_a_manual_job_is_in_flight_arms_daily_after_it_finishes() {
+        let (mut s, now, wall) = launched(false);
+        s.job_started();
+        let mid = now + Duration::from_secs(2);
+        let mid_wall = wall + Duration::from_secs(2);
+        s.set_enabled(true, mid, mid_wall);
+        // In-flight job stays exclusive: no deadline and not due until it finishes.
+        assert_eq!(s.deadline(), None);
+        assert!(!s.due(mid + ENABLE_DELAY * 10, mid_wall + ENABLE_DELAY * 10));
+        let done = now + Duration::from_secs(5);
+        let done_wall = wall + Duration::from_secs(5);
+        s.job_finished(done, done_wall);
+        // Completion schedules the daily interval instead of re-checking after ENABLE_DELAY.
+        assert_eq!(s.deadline(), Some(done + CHECK_INTERVAL));
+        assert!(!s.due(done + ENABLE_DELAY, done_wall + ENABLE_DELAY));
+        assert!(s.due(done + CHECK_INTERVAL, done_wall + CHECK_INTERVAL));
     }
 }
