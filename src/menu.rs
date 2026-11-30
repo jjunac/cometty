@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{AboutMetadata, CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::app::menu::{MenuAction, MenuShortcut, MenuShortcuts, MenuState, THEME_ITEMS};
+use crate::app::menu::{MenuAction, MenuShortcut, MenuShortcuts, MenuState};
+use crate::theme::Theme;
 
 /// Owned native menu bar. Must stay alive for the app lifetime: dropping it
 /// unregisters the platform menu. Muda handles are main-thread only (`!Send`),
@@ -277,13 +278,19 @@ impl NativeMenu {
 
         // --- View ---
         let theme_submenu = Submenu::new("Theme", true);
-        let mut themes = Vec::with_capacity(THEME_ITEMS.len());
-        for (name, label) in THEME_ITEMS {
-            let entry =
-                CheckMenuItem::with_id(format!("cometty-theme-{name}"), label, true, false, None);
-            actions.insert(entry.id().clone(), MenuAction::SelectTheme(name));
+        let built_in_themes = Theme::all();
+        let mut themes = Vec::with_capacity(built_in_themes.len());
+        for theme in built_in_themes {
+            let entry = CheckMenuItem::with_id(
+                format!("cometty-theme-{}", theme.name),
+                theme.label,
+                true,
+                false,
+                None,
+            );
+            actions.insert(entry.id().clone(), MenuAction::SelectTheme(theme.name));
             theme_submenu.append(&entry)?;
-            themes.push((name, entry));
+            themes.push((theme.name, entry));
         }
         let zoom_in = menu_item(
             &mut actions,

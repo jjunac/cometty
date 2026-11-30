@@ -137,6 +137,8 @@ fn srgb_to_linear_table() -> &'static [f32; 256] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub name: &'static str,
+    /// Human-readable display name for UI/menu items.
+    pub label: &'static str,
     pub foreground: Rgb,
     pub background: Rgb,
     pub selection: Rgb,
@@ -166,6 +168,7 @@ impl Theme {
     pub const fn vscode() -> Self {
         Self {
             name: "vscode",
+            label: "VS Code",
             foreground: Rgb::new(0xCC, 0xCC, 0xCC),
             background: Rgb::new(0x1E, 0x1E, 0x1E),
             selection: Rgb::new(0x26, 0x4F, 0x78),
@@ -206,6 +209,7 @@ impl Theme {
     pub const fn tokyo_night() -> Self {
         Self {
             name: "tokyo-night",
+            label: "Tokyo Night",
             foreground: Rgb::new(0xC0, 0xCA, 0xF5),
             background: Rgb::new(0x1A, 0x1B, 0x26),
             selection: Rgb::new(0x33, 0x46, 0x7C),
@@ -246,6 +250,7 @@ impl Theme {
     pub const fn tomorrow_night() -> Self {
         Self {
             name: "tomorrow-night",
+            label: "Tomorrow Night",
             foreground: Rgb::new(0xC5, 0xC8, 0xC6),
             background: Rgb::new(0x1D, 0x1F, 0x21),
             selection: Rgb::new(0x37, 0x3B, 0x41),
@@ -285,6 +290,7 @@ impl Theme {
     pub const fn neovim() -> Self {
         Self {
             name: "neovim",
+            label: "Neovim",
             foreground: Rgb::new(0xE0, 0xE2, 0xEA), // NvimLightGrey2
             background: Rgb::new(0x14, 0x16, 0x1B), // NvimDarkGrey2
             selection: Rgb::new(0x4F, 0x52, 0x58),  // NvimDarkGrey4 (Visual)
@@ -327,6 +333,7 @@ impl Theme {
     pub const fn iterm() -> Self {
         Self {
             name: "iterm",
+            label: "iTerm",
             foreground: Rgb::new(0xBB, 0xBB, 0xBB),
             background: Rgb::new(0x00, 0x00, 0x00),
             selection: Rgb::new(0x2B, 0x4C, 0x7E),
@@ -372,15 +379,18 @@ impl Theme {
         }
     }
 
-    /// All built-in themes, for future theme listing/switching UI.
-    pub fn all() -> [Self; 5] {
-        [
-            Self::vscode(),
-            Self::tokyo_night(),
-            Self::tomorrow_night(),
-            Self::neovim(),
-            Self::iterm(),
-        ]
+    const ALL: [Self; 5] = [
+        Self::tokyo_night(),
+        Self::vscode(),
+        Self::tomorrow_night(),
+        Self::neovim(),
+        Self::iterm(),
+    ];
+
+    /// All built-in themes in canonical display order (used by Settings, the
+    /// native menu bar, and `--list-themes`).
+    pub const fn all() -> &'static [Self] {
+        &Self::ALL
     }
 
     pub fn ansi(&self, index: u8) -> Rgb {
@@ -523,6 +533,18 @@ mod tests {
         assert!(!Theme::tokyo_night().bold_is_bright);
         assert!(!Theme::vscode().bold_is_bright);
         assert!(!Theme::tomorrow_night().bold_is_bright);
+    }
+
+    #[test]
+    fn all_themes_have_unique_names_labels_and_round_trip_from_name() {
+        let mut names = std::collections::HashSet::new();
+        for theme in Theme::all() {
+            assert!(!theme.name.is_empty());
+            assert!(!theme.label.is_empty());
+            assert!(names.insert(theme.name), "duplicate theme {}", theme.name);
+            assert_eq!(Theme::from_name(theme.name), Some(*theme));
+        }
+        assert_eq!(Theme::all()[0], Theme::default());
     }
 
     #[test]

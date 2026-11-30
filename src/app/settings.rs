@@ -255,7 +255,6 @@ pub fn reset_all(config: &mut Config) {
     *config = Config::default();
 }
 
-pub const KNOWN_THEMES: [&str; 5] = ["tokyo-night", "vscode", "tomorrow-night", "neovim", "iterm"];
 pub const FONT_FAMILIES: [&str; 5] = ["monospace", "sans", "serif", "cursive", "fantasy"];
 pub const CURSOR_SHAPES: [&str; 3] = ["block", "underline", "bar"];
 /// Values offered for `[links] open_modifier` (in picker order).
@@ -273,7 +272,7 @@ pub const ATTENTION_MODES: [&str; 3] = ["pulse", "static", "off"];
 pub const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
 
 pub fn is_known_theme(name: &str) -> bool {
-    KNOWN_THEMES.contains(&name)
+    crate::theme::Theme::all().iter().any(|t| t.name == name)
 }
 
 /// `Ctrl+,` / `Cmd+,` toggles the panel. Shift is allowed (some layouts
