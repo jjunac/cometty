@@ -1,5 +1,7 @@
 use winit::event::{KeyEvent, MouseButton};
-use winit::keyboard::{Key, KeyLocation, ModifiersState, NamedKey};
+use winit::keyboard::{
+    Key, KeyCode, KeyLocation, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey,
+};
 
 #[cfg(any(
     target_os = "windows",
@@ -110,12 +112,19 @@ fn map_key(
     if tab_direct_index(logical_key, key_without_modifiers, modifiers, input_config).is_some() {
         return None;
     }
-    // Close-tab and background park/peek shortcuts are app-local too. Plain
-    // `Ctrl+W` (word-erase / vim) and `Ctrl+B` (tmux) still pass through
-    // because their Ctrl variants require Shift.
+    // Close-tab, background park/peek, and font-zoom shortcuts are app-local too.
+    // Plain `Ctrl+W` (word-erase / vim), `Ctrl+B` (tmux), and `Ctrl+_`
+    // (readline undo) still pass through.
     if is_close_tab_shortcut(logical_key, modifiers, input_config)
         || is_background_tab_shortcut(logical_key, modifiers, input_config)
         || is_peek_background_shortcut(logical_key, modifiers, input_config)
+        || zoom_shortcut(
+            logical_key,
+            PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+            modifiers,
+            input_config,
+        )
+        .is_some()
     {
         return None;
     }
@@ -734,6 +743,63 @@ pub fn tab_direct_index(
     digit_index(key_without_modifiers).or_else(|| digit_index(logical_key))
 }
 
+/// Font zoom shortcut action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomAction {
+    In,
+    Out,
+    Reset,
+}
+
+/// Font zoom shortcut (`Cmd`/`Ctrl` + `+`/`=`/`-`/`0` and numpad equivalents),
+/// gated by [`crate::config::InputConfig`].
+///
+/// Layout handling:
+/// - Zoom in matches logical `+` or `=` (with or without `Shift`, covering US
+///   QWERTY, French AZERTY, and German QWERTZ) plus `NumpadAdd`.
+/// - Zoom out matches logical `-` or `NumpadSubtract` without `Shift`, leaving
+///   `Ctrl+Shift+-` (`Ctrl+_`, readline/emacs undo) free for the PTY.
+/// - Zoom reset matches logical `0`, plus unshifted physical `Digit0`/`Numpad0`
+///   so layouts where `0` is shifted (such as French AZERTY `à`/`0`) reset on
+///   both `Cmd+à` and `Cmd+Shift+à`.
+pub fn zoom_shortcut(
+    logical_key: &Key,
+    physical_key: PhysicalKey,
+    modifiers: &ModifiersState,
+    config: &crate::config::InputConfig,
+) -> Option<ZoomAction> {
+    if modifiers.alt_key() {
+        return None;
+    }
+    let sup = config.zoom_super && modifiers.super_key() && !modifiers.control_key();
+    let ctrl = config.zoom_ctrl && modifiers.control_key() && !modifiers.super_key();
+    if ctrl == sup {
+        return None;
+    }
+    let ch = match logical_key {
+        Key::Character(s) => Some(s.as_str()),
+        _ => None,
+    };
+    if matches!(ch, Some("+" | "=")) || physical_key == PhysicalKey::Code(KeyCode::NumpadAdd) {
+        return Some(ZoomAction::In);
+    }
+    if !modifiers.shift_key()
+        && (ch == Some("-") || physical_key == PhysicalKey::Code(KeyCode::NumpadSubtract))
+    {
+        return Some(ZoomAction::Out);
+    }
+    if ch == Some("0")
+        || (!modifiers.shift_key()
+            && matches!(
+                physical_key,
+                PhysicalKey::Code(KeyCode::Digit0 | KeyCode::Numpad0)
+            ))
+    {
+        return Some(ZoomAction::Reset);
+    }
+    None
+}
+
 /// Map a winit KeyEvent to bytes to send to the PTY.
 pub fn key_to_bytes(
     event: &KeyEvent,
@@ -742,6 +808,16 @@ pub fn key_to_bytes(
     keypad_app: bool,
     input_config: &crate::config::InputConfig,
 ) -> Option<Vec<u8>> {
+    if zoom_shortcut(
+        &event.logical_key,
+        event.physical_key,
+        modifiers,
+        input_config,
+    )
+    .is_some()
+    {
+        return None;
+    }
     #[cfg(any(
         target_os = "windows",
         target_os = "macos",
@@ -1564,6 +1640,192 @@ mod tests {
                 false,
                 &opt_in,
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn zoom_shortcuts_cover_qwerty_azerty_numpad_and_preserve_ctrl_underscore() {
+        let both = InputConfig {
+            zoom_super: true,
+            zoom_ctrl: true,
+            ..InputConfig::default()
+        };
+
+        let sup = ModifiersState::SUPER;
+        let sup_shift = ModifiersState::SUPER | ModifiersState::SHIFT;
+        let ctrl = ModifiersState::CONTROL;
+        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        let unid = PhysicalKey::Unidentified(NativeKeyCode::Unidentified);
+
+        // Zoom in: `=`, `+`, Shift+=, and NumpadAdd.
+        assert_eq!(
+            zoom_shortcut(&Key::Character("=".into()), unid, &sup, &both),
+            Some(ZoomAction::In)
+        );
+        assert_eq!(
+            zoom_shortcut(&Key::Character("+".into()), unid, &sup_shift, &both),
+            Some(ZoomAction::In)
+        );
+        assert_eq!(
+            zoom_shortcut(&Key::Character("+".into()), unid, &ctrl_shift, &both),
+            Some(ZoomAction::In)
+        );
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+                PhysicalKey::Code(KeyCode::NumpadAdd),
+                &sup,
+                &both,
+            ),
+            Some(ZoomAction::In)
+        );
+
+        // Zoom out: `-` and NumpadSubtract without Shift; Shift+- (`Ctrl+_`) stays free for PTY.
+        assert_eq!(
+            zoom_shortcut(&Key::Character("-".into()), unid, &sup, &both),
+            Some(ZoomAction::Out)
+        );
+        assert_eq!(
+            zoom_shortcut(&Key::Character("-".into()), unid, &ctrl, &both),
+            Some(ZoomAction::Out)
+        );
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+                PhysicalKey::Code(KeyCode::NumpadSubtract),
+                &ctrl,
+                &both,
+            ),
+            Some(ZoomAction::Out)
+        );
+        assert_eq!(
+            zoom_shortcut(&Key::Character("_".into()), unid, &ctrl_shift, &both),
+            None
+        );
+        assert_eq!(
+            zoom_shortcut(&Key::Character("-".into()), unid, &ctrl_shift, &both),
+            None
+        );
+        // Ctrl+_ (0x1f) still reaches the PTY even when zoom_ctrl is enabled.
+        assert_eq!(
+            map_key(
+                &Key::Character("_".into()),
+                &Key::Character("-".into()),
+                Some("\x1f"),
+                Some("\x1f"),
+                KeyLocation::Standard,
+                true,
+                &ctrl_shift,
+                false,
+                false,
+                &both,
+            ),
+            Some(vec![0x1f])
+        );
+        // Active Ctrl zoom shortcuts never leak to the PTY.
+        assert_eq!(
+            map_key(
+                &Key::Character("=".into()),
+                &Key::Character("=".into()),
+                Some("="),
+                Some("="),
+                KeyLocation::Standard,
+                true,
+                &ctrl,
+                false,
+                false,
+                &both,
+            ),
+            None
+        );
+        assert_eq!(
+            map_key(
+                &Key::Character("0".into()),
+                &Key::Character("0".into()),
+                Some("0"),
+                Some("0"),
+                KeyLocation::Standard,
+                true,
+                &ctrl,
+                false,
+                false,
+                &both,
+            ),
+            None
+        );
+
+        // Zoom reset: QWERTY `0`, AZERTY unshifted `à` on Digit0, AZERTY Shift+à (`0`), Numpad0.
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Character("0".into()),
+                PhysicalKey::Code(KeyCode::Digit0),
+                &sup,
+                &both,
+            ),
+            Some(ZoomAction::Reset)
+        );
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Character("à".into()),
+                PhysicalKey::Code(KeyCode::Digit0),
+                &sup,
+                &both,
+            ),
+            Some(ZoomAction::Reset)
+        );
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Character("0".into()),
+                PhysicalKey::Code(KeyCode::Digit0),
+                &sup_shift,
+                &both,
+            ),
+            Some(ZoomAction::Reset)
+        );
+        // Shifted Digit0 producing `)` on QWERTY is NOT a zoom reset.
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Character(")".into()),
+                PhysicalKey::Code(KeyCode::Digit0),
+                &sup_shift,
+                &both,
+            ),
+            None
+        );
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+                PhysicalKey::Code(KeyCode::Numpad0),
+                &ctrl,
+                &both,
+            ),
+            Some(ZoomAction::Reset)
+        );
+
+        // Alt, both Ctrl+Super, or disabled flags never match.
+        assert_eq!(
+            zoom_shortcut(
+                &Key::Character("=".into()),
+                unid,
+                &(sup | ModifiersState::ALT),
+                &both,
+            ),
+            None
+        );
+        assert_eq!(
+            zoom_shortcut(&Key::Character("=".into()), unid, &(sup | ctrl), &both),
+            None
+        );
+        let mut off = both.clone();
+        off.zoom_super = false;
+        off.zoom_ctrl = false;
+        assert_eq!(
+            zoom_shortcut(&Key::Character("=".into()), unid, &sup, &off),
+            None
+        );
+        assert_eq!(
+            zoom_shortcut(&Key::Character("=".into()), unid, &ctrl, &off),
             None
         );
     }

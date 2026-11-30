@@ -119,6 +119,20 @@ impl App {
             }
             return true;
         }
+        // Session-only font zoom (`Cmd`/`Ctrl` + `+`/`=`/`-`/`0`). Placed after
+        // the settings guard and before egui consumption so zoom works even
+        // while the find bar or logs filter has focus, matching macOS NSMenu.
+        if event.state == ElementState::Pressed
+            && let Some(action) = crate::input::zoom_shortcut(
+                &event.logical_key,
+                event.physical_key,
+                &self.modifiers,
+                &self.config.input,
+            )
+        {
+            self.apply_zoom(action);
+            return true;
+        }
         // Find bar: the configured search shortcut (Cmd+F on macOS, Ctrl+F
         // elsewhere) opens it (or re-focuses an open bar). Placed
         // after the settings early-return so the dialog keeps the combo.

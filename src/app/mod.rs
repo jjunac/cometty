@@ -71,6 +71,10 @@ pub struct App {
     pub(crate) proxy: Option<Arc<winit::event_loop::EventLoopProxy<UserEvent>>>,
     pub(crate) theme: Theme,
     pub(crate) config: Config,
+    /// Session-only logical font size override from zoom shortcuts/menu
+    /// (`None` = use `config.font.size`). Never saved to `config.toml`; reset
+    /// by `Cmd/Ctrl+0` or by editing `[font] size` in Settings.
+    pub(crate) font_size_override: Option<f32>,
     pub(crate) modifiers: ModifiersState,
     pub(crate) cursor_visible: bool,
     pub(crate) last_blink: Instant,
@@ -186,6 +190,7 @@ impl App {
             proxy: proxy.map(Arc::new),
             theme,
             config,
+            font_size_override: None,
             modifiers: ModifiersState::empty(),
             cursor_visible: true,
             last_blink: Instant::now(),
@@ -318,12 +323,100 @@ impl App {
         }
     }
 
+    /// Current logical font size: the session-only zoom override when zoomed,
+    /// else `config.font.size`.
+    pub(crate) fn effective_font_size(&self) -> f32 {
+        self.font_size_override.unwrap_or(self.config.font.size)
+    }
+
+    /// True while a session-only zoom override differs from `config.font.size`.
+    pub(crate) fn is_zoomed(&self) -> bool {
+        self.font_size_override.is_some()
+    }
+
+    pub(crate) fn can_zoom_in(&self) -> bool {
+        self.effective_font_size() + 1e-4 < crate::config::MAX_FONT_SIZE
+    }
+
+    pub(crate) fn can_zoom_out(&self) -> bool {
+        self.effective_font_size() - 1e-4 > crate::config::MIN_FONT_SIZE
+    }
+
+    /// Increase the session-only font size by one step, clamped to `MAX_FONT_SIZE`.
+    pub(crate) fn zoom_in(&mut self) -> bool {
+        if !self.can_zoom_in() {
+            return false;
+        }
+        let next = (self.effective_font_size() + crate::config::FONT_ZOOM_STEP)
+            .min(crate::config::MAX_FONT_SIZE);
+        self.set_zoom_size(next)
+    }
+
+    /// Decrease the session-only font size by one step, clamped to `MIN_FONT_SIZE`.
+    pub(crate) fn zoom_out(&mut self) -> bool {
+        if !self.can_zoom_out() {
+            return false;
+        }
+        let next = (self.effective_font_size() - crate::config::FONT_ZOOM_STEP)
+            .max(crate::config::MIN_FONT_SIZE);
+        self.set_zoom_size(next)
+    }
+
+    /// Restore the configured `[font] size` for this session.
+    pub(crate) fn zoom_reset(&mut self) -> bool {
+        if self.font_size_override.take().is_none() {
+            return false;
+        }
+        self.apply_zoom_change();
+        true
+    }
+
+    pub(crate) fn apply_zoom(&mut self, action: crate::input::ZoomAction) -> bool {
+        match action {
+            crate::input::ZoomAction::In => self.zoom_in(),
+            crate::input::ZoomAction::Out => self.zoom_out(),
+            crate::input::ZoomAction::Reset => self.zoom_reset(),
+        }
+    }
+
+    fn set_zoom_size(&mut self, next: f32) -> bool {
+        let cur = self.effective_font_size();
+        if (next - cur).abs() < 1e-4 {
+            return false;
+        }
+        // Stepping back onto the configured baseline clears the override cleanly
+        // so Actual Size disables and no float drift accumulates.
+        if (next - self.config.font.size).abs() < 1e-4 {
+            self.font_size_override = None;
+        } else {
+            self.font_size_override = Some(next);
+        }
+        self.apply_zoom_change();
+        true
+    }
+
+    fn apply_zoom_change(&mut self) {
+        let size = self.effective_font_size();
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_base_font_size(size);
+        }
+        self.sync_tab_sizes();
+        self.reconcile_tab_menu();
+        self.sync_menu(false);
+        if let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+    }
+
     /// Route a settings diff to the live session (theme/font/window/
     /// terminal/chrome). Shell/cwd/term intentionally only affect new tabs.
     pub(crate) fn apply_settings_changes(&mut self, old: &Config) {
         let actions = settings::diff_actions(old, &self.config);
         if !actions.any {
             return;
+        }
+        if (old.font.size - self.config.font.size).abs() >= f32::EPSILON {
+            self.font_size_override = None;
         }
         if old.session != self.config.session {
             self.session_changed();
@@ -360,13 +453,14 @@ impl App {
                 }
             }
         }
-        if (actions.theme || actions.font || actions.chrome)
-            && let Some(r) = self.renderer.as_mut()
-        {
-            if live_theme {
-                r.set_theme(self.theme);
+        if actions.theme || actions.font || actions.chrome {
+            let effective_font_size = self.effective_font_size();
+            if let Some(r) = self.renderer.as_mut() {
+                if live_theme {
+                    r.set_theme(self.theme);
+                }
+                r.apply_config(&self.config, effective_font_size);
             }
-            r.apply_config(&self.config);
         }
         if actions.font || actions.terminal || old.tabbar.height != self.config.tabbar.height {
             self.sync_tab_sizes();

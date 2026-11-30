@@ -327,8 +327,22 @@ impl ApplicationHandler<UserEvent> for App {
             || self.tab_drag.source().is_some()
             || self.bg_popover_open
             || self.tab_menu.is_some());
+        let skip_egui_for_zoom = !self.settings.open
+            && matches!(
+                &event,
+                WindowEvent::KeyboardInput { event, .. }
+                if crate::input::zoom_shortcut(
+                    &event.logical_key,
+                    event.physical_key,
+                    &self.modifiers,
+                    &self.config.input,
+                )
+                .is_some()
+            );
         let response = match (self.renderer.as_mut(), self.window.as_ref()) {
-            (Some(r), Some(w)) if !skip_egui_for_tab && !skip_egui_for_drag_escape => {
+            (Some(r), Some(w))
+                if !skip_egui_for_tab && !skip_egui_for_drag_escape && !skip_egui_for_zoom =>
+            {
                 r.on_window_event(w, &event)
             }
             _ => egui_winit::EventResponse::default(),

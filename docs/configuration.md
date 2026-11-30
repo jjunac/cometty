@@ -149,6 +149,8 @@ Super/Windows key elsewhere. The default shortcuts are listed in the
 | `input.close_tab_ctrl_shift`, `input.close_tab_super` | `true`, `true` | Enable Ctrl+Shift / Super close-tab shortcuts |
 | `input.search_ctrl` | `false` on macOS; `true` elsewhere | Enable Ctrl search shortcut; macOS preserves shell Ctrl+F by default |
 | `input.search_super` | `true` | Enable Super search shortcut |
+| `input.zoom_ctrl` | `false` on macOS; `true` elsewhere | Enable Ctrl font zoom (`+`/`=`/`-`/`0`, session-only); macOS preserves Ctrl for the shell |
+| `input.zoom_super` | `true` | Enable Super font zoom (`+`/`=`/`-`/`0`, session-only) |
 | `input.tab_switch_ctrl`, `input.tab_switch_super` | `true`, `true` | Enable Ctrl / Super tab switching |
 | `input.background_super`, `input.background_ctrl_shift` | `true`, `true` | Enable Super / Ctrl+Shift park/unpark shortcuts |
 | `input.peek_super_shift`, `input.peek_ctrl_shift_alt` | `true`, `false` | Enable Super+Shift / opt-in Ctrl+Shift+Alt peek-background shortcuts |

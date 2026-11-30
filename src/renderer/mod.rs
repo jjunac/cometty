@@ -471,6 +471,9 @@ impl Renderer {
 
         let egui_ctx = egui::Context::default();
         egui_ctx.set_visuals(theme.to_egui_visuals());
+        // App-owned `Cmd/Ctrl + +/-/0` zooms the terminal font, not egui chrome
+        // (scaling egui would desync tab-bar height and pointer coordinates).
+        egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -556,15 +559,17 @@ impl Renderer {
     }
 
     /// Live-apply settings edits: refresh the cached user config, re-derive
-    /// font metrics from the (possibly new) base size, and force a rebuild.
-    /// Theme itself flows through [`Self::set_theme`].
-    pub fn apply_config(&mut self, config: &Config) {
-        let metrics_changed = self.user_config.font != config.font;
+    /// font metrics from the effective base size (preserving session zoom when
+    /// `[font] size` itself did not change), and force a rebuild. Theme itself
+    /// flows through [`Self::set_theme`].
+    pub fn apply_config(&mut self, config: &Config, base_font_size: f32) {
+        let size_changed = (self.base_font_size - base_font_size).abs() >= f32::EPSILON;
+        let metrics_changed = self.user_config.font != config.font || size_changed;
         self.user_config = config.clone();
         if !metrics_changed {
             return;
         }
-        self.base_font_size = config.font.size;
+        self.base_font_size = base_font_size;
         self.resolved_font = text::resolved_font_name(&self.font_system, &config.font.family);
         let (font_size, line_height, cell_width) =
             scaled_metrics(self.base_font_size, self.scale_factor, &config.font);
@@ -577,6 +582,32 @@ impl Renderer {
         // Metrics feed every span's advance: hashes would falsely hit.
         self.shaped_hashes.clear();
         self.last_grid_version = u64::MAX;
+    }
+
+    /// Update the live logical font size (session zoom). Re-derives scaled cell
+    /// metrics and drops shaping caches without mutating `user_config.font`.
+    /// Returns true when the size actually changed.
+    pub fn set_base_font_size(&mut self, base_font_size: f32) -> bool {
+        if !base_font_size.is_finite() || base_font_size <= 0.0 {
+            return false;
+        }
+        if (base_font_size - self.base_font_size).abs() < f32::EPSILON {
+            return false;
+        }
+        self.base_font_size = base_font_size;
+        let (font_size, line_height, cell_width) = scaled_metrics(
+            self.base_font_size,
+            self.scale_factor,
+            &self.user_config.font,
+        );
+        self.font_size = font_size;
+        self.line_height = line_height;
+        self.cell_width = cell_width;
+        self.advance_cache.clear();
+        self.font_system.shape_run_cache.clear();
+        self.shaped_hashes.clear();
+        self.last_grid_version = u64::MAX;
+        true
     }
 
     /// Forward a winit window event to egui. Call at the top of the
