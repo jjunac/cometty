@@ -26,6 +26,27 @@ pub(crate) struct SettingsUiOutput {
     pub(crate) check_updates: bool,
 }
 
+/// Size limits for the centered Settings dialog (logical points).
+const MIN_SIZE: egui::Vec2 = egui::vec2(560.0, 400.0);
+const MAX_SIZE: egui::Vec2 = egui::vec2(760.0, 680.0);
+const EDGE_PAD: f32 = 8.0;
+
+/// Compute the centered Settings dialog rect inside `area`: targets 80% of
+/// the viewport, floors at `MIN_SIZE` so the sidebar and detail columns
+/// stay usable, caps at `MAX_SIZE` so large screens don't stretch controls
+/// across the viewport, and shrinks to fit `area` minus `EDGE_PAD` on tiny
+/// windows.
+fn settings_window_rect(area: egui::Rect) -> egui::Rect {
+    let fit = egui::vec2(
+        (area.width() - EDGE_PAD * 2.0).max(1.0),
+        (area.height() - EDGE_PAD * 2.0).max(1.0),
+    );
+    let size = egui::vec2(area.width() * 0.8, area.height() * 0.8)
+        .clamp(MIN_SIZE, MAX_SIZE)
+        .min(fit);
+    egui::Rect::from_center_size(area.center(), size)
+}
+
 /// Paint the settings window when open (nothing when closed — the native
 /// menu bar owns the entry point).
 pub(crate) fn show_settings(
@@ -39,35 +60,24 @@ pub(crate) fn show_settings(
 
     let mut changed = false;
     let mut check_updates = false;
-    // Fixed centered dialog: 80% of the main frame (= 10% margin on every
-    // side), never movable/resizable so switching sections can't shift it.
-    // `open` binding gives the title bar its `x`; `collapsible(false)`
-    // removes the collapse triangle. The bottom `Close` button stays as a
-    // redundant affordance alongside `Esc`.
+    // Fixed centered dialog: 80% of the main frame clamped to
+    // `MIN_SIZE..=MAX_SIZE` (and viewport fit), never movable/resizable so
+    // switching sections can't shift it. `open` binding gives the title bar
+    // its `x`; `collapsible(false)` removes the collapse triangle.
     let mut open = true;
-    let area = ctx.viewport_rect();
-    // Safety minimum so the sidebar + detail columns stay usable; if the
-    // main frame is smaller than that, shrink to fit with a tiny padding
-    // instead of overflowing.
-    const MIN_SIZE: egui::Vec2 = egui::vec2(560.0, 400.0);
-    const EDGE_PAD: f32 = 8.0;
-    let max_size = egui::vec2(
-        (area.width() - EDGE_PAD * 2.0).max(1.0),
-        (area.height() - EDGE_PAD * 2.0).max(1.0),
-    );
-    let size = egui::vec2(area.width() * 0.8, area.height() * 0.8)
-        .max(MIN_SIZE)
-        .min(max_size);
-    let pos = area.center() - size * 0.5;
+    let rect = settings_window_rect(ctx.viewport_rect());
     egui::Window::new("Settings")
         .id(egui::Id::new("settings-window"))
-        .fixed_pos(pos)
-        .fixed_size(size)
+        .fixed_rect(rect)
         .resizable(false)
         .movable(false)
         .collapsible(false)
         .open(&mut open)
         .show(ctx, |ui| {
+            // Fill the fixed dialog rect so the window stays at `rect.size()`
+            // and centered across sections instead of shrinking vertically to
+            // short panes.
+            ui.set_min_size(ui.available_size());
             if let Some(banner) = settings.cli_banner() {
                 ui.colored_label(egui::Color32::YELLOW, banner);
             }
@@ -78,98 +88,122 @@ pub(crate) fn show_settings(
                      Edits will overwrite it on save.",
                 );
             }
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_min_width(104.0);
-                    for s in SettingsSection::ALL {
-                        if ui
-                            .selectable_label(settings.section == s, s.title())
-                            .clicked()
-                        {
-                            settings.section = s;
-                            settings.notice = None;
-                        }
+            egui::Panel::bottom("settings-footer")
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                    top: 6,
+                    ..Default::default()
+                }))
+                .show_separator_line(true)
+                .show(ui, |ui| {
+                    if let Some(notice) = settings.notice.clone() {
+                        ui.colored_label(egui::Color32::YELLOW, notice);
                     }
-                });
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            let section = settings.section;
-                            ui.horizontal(|ui| {
-                                ui.heading(section.title());
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .small_button("Reset section")
-                                            .on_hover_text(format!(
-                                                "Reset {} to defaults",
-                                                section.title()
-                                            ))
-                                            .clicked()
-                                        {
-                                            reset_section(config, section);
-                                            settings.notice = Some(format!(
-                                                "{} reset to defaults",
-                                                section.title()
-                                            ));
-                                            changed = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.separator();
-                            let cli_override = settings.cli_theme_override.is_some();
-                            {
-                                let mut ed = Edit {
-                                    changed: &mut changed,
-                                    notice: &mut settings.notice,
-                                };
-                                check_updates |= show_section(
-                                    ui,
-                                    section,
-                                    cli_override,
-                                    config,
-                                    settings.history_usage,
-                                    &settings.update_status,
-                                    &mut ed,
-                                );
+                    if let Some(err) = settings.last_error.clone() {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(egui::Color32::LIGHT_RED, err);
+                            if ui.small_button("Dismiss").clicked() {
+                                settings.last_error = None;
                             }
                         });
-                    });
-            });
-            ui.separator();
-            if let Some(notice) = settings.notice.clone() {
-                ui.colored_label(egui::Color32::YELLOW, notice);
-            }
-            if let Some(err) = settings.last_error.clone() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
-                    if ui.small_button("Dismiss").clicked() {
-                        settings.last_error = None;
                     }
+                    ui.label(
+                        egui::RichText::new(format!("Saving to {}", settings.config_path_label()))
+                            .small()
+                            .weak(),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Reset all to defaults")
+                            .on_hover_text("Reset every section and auto-save")
+                            .clicked()
+                        {
+                            reset_all(config);
+                            settings.notice = Some("All settings reset to defaults".to_string());
+                            changed = true;
+                        }
+                    });
                 });
-            }
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("Saving to {}", settings.config_path_label()))
-                        .small()
-                        .weak(),
-                );
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Reset all to defaults")
-                    .on_hover_text("Reset every section and auto-save")
-                    .clicked()
-                {
-                    reset_all(config);
-                    settings.notice = Some("All settings reset to defaults".to_string());
-                    changed = true;
-                }
-            });
+            egui::Panel::left("settings-sidebar")
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                    right: 8,
+                    bottom: 6,
+                    ..Default::default()
+                }))
+                .resizable(false)
+                .exact_size(112.0)
+                .show_separator_line(true)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-sidebar-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for s in SettingsSection::ALL {
+                                if ui
+                                    .selectable_label(settings.section == s, s.title())
+                                    .clicked()
+                                {
+                                    settings.section = s;
+                                    settings.notice = None;
+                                }
+                            }
+                        });
+                });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                    left: 8,
+                    bottom: 6,
+                    ..Default::default()
+                }))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-detail-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                let section = settings.section;
+                                ui.horizontal(|ui| {
+                                    ui.heading(section.title());
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button("Reset section")
+                                                .on_hover_text(format!(
+                                                    "Reset {} to defaults",
+                                                    section.title()
+                                                ))
+                                                .clicked()
+                                            {
+                                                reset_section(config, section);
+                                                settings.notice = Some(format!(
+                                                    "{} reset to defaults",
+                                                    section.title()
+                                                ));
+                                                changed = true;
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.separator();
+                                let cli_override = settings.cli_theme_override.is_some();
+                                {
+                                    let mut ed = Edit {
+                                        changed: &mut changed,
+                                        notice: &mut settings.notice,
+                                    };
+                                    check_updates |= show_section(
+                                        ui,
+                                        section,
+                                        cli_override,
+                                        config,
+                                        settings.history_usage,
+                                        &settings.update_status,
+                                        &mut ed,
+                                    );
+                                }
+                            });
+                        });
+                });
         });
     // Title-bar `x` was clicked: mirror it into panel state.
     if !open {
@@ -1452,14 +1486,143 @@ mod tests {
         settings
     }
 
-    fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+    fn raw_input_sized(size: egui::Vec2, events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1024.0, 768.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
+        }
+    }
+
+    fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+        raw_input_sized(egui::vec2(1024.0, 768.0), events)
+    }
+
+    #[test]
+    fn window_rect_clamps_between_min_max_and_viewport_fit() {
+        let cases = [
+            // Large screen: capped at MAX_SIZE.
+            (egui::vec2(2560.0, 1440.0), MAX_SIZE),
+            // Mixed: width hits MAX_SIZE while height stays at 80%.
+            (egui::vec2(1024.0, 768.0), egui::vec2(MAX_SIZE.x, 614.4)),
+            // Default main window: 80% sits between MIN_SIZE and MAX_SIZE.
+            (egui::vec2(800.0, 600.0), egui::vec2(640.0, 480.0)),
+            // Small window: floored at MIN_SIZE while it still fits.
+            (egui::vec2(620.0, 440.0), MIN_SIZE),
+            // Tiny window: shrinks to viewport minus EDGE_PAD on each side.
+            (egui::vec2(400.0, 300.0), egui::vec2(384.0, 284.0)),
+            // Degenerate viewport: stays positive without panicking.
+            (egui::vec2(10.0, 10.0), egui::vec2(1.0, 1.0)),
+        ];
+        for (viewport, expected) in cases {
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
+            let rect = settings_window_rect(area);
+            assert!(
+                (rect.size() - expected).length() < 1e-3,
+                "viewport {viewport:?}: got {:?}, expected {expected:?}",
+                rect.size()
+            );
+            assert!(
+                (rect.center() - area.center()).length() < 1e-3,
+                "viewport {viewport:?}: expected centered at {:?}, got {:?}",
+                area.center(),
+                rect.center()
+            );
+        }
+    }
+
+    /// On a large viewport, no section (nor banners, notices, errors, or a
+    /// long config path in the footer) may push the painted window past
+    /// `MAX_SIZE` or shrink it off-center, and shrinking the viewport later
+    /// shrinks the dialog cleanly with it.
+    #[test]
+    fn large_viewport_caps_painted_window_size_for_every_section() {
+        let viewport = egui::vec2(2560.0, 1440.0);
+        let expected = settings_window_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport));
+        let long_path = std::path::PathBuf::from(
+            "/Users/example/very/deeply/nested/workspace/configuration/directory/structure/for/testing/cometty/config.toml",
+        );
+        for section in SettingsSection::ALL {
+            let mut settings = SettingsPanel::new(AppStartup {
+                config_path_override: Some(long_path.clone()),
+                cli_theme: Some("gruvbox".to_string()),
+                config_corrupt: true,
+            });
+            settings.open = true;
+            settings.section = section;
+            settings.notice = Some("Section reset to defaults".to_string());
+            settings.last_error = Some("Save failed: permission denied".to_string());
+            let mut config = Config::default();
+            let ctx = egui::Context::default();
+            // Two frames: first sizes the window and panels, second paints them.
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(raw_input_sized(viewport, Vec::new()), |ui| {
+                    let _ = show_settings(ui.ctx(), &mut settings, &mut config);
+                });
+                output.textures_delta.clear();
+                shapes = std::mem::take(&mut output.shapes);
+            }
+            let rect = ctx
+                .memory(|m| m.area_rect(egui::Id::new("settings-window")))
+                .expect("settings window area rect recorded");
+            assert!(
+                (rect.size() - expected.size()).length() <= 1.0,
+                "{}: size {:?} differed from expected {:?}",
+                section.title(),
+                rect.size(),
+                expected.size()
+            );
+            assert!(
+                (rect.center() - expected.center()).length() <= 1.0,
+                "{}: center {:?} drifted from {:?}",
+                section.title(),
+                rect.center(),
+                expected.center()
+            );
+            let footer_pos =
+                text_pos(&shapes, "Reset all to defaults").expect("footer button painted");
+            assert!(
+                rect.contains(footer_pos),
+                "{}: footer button {footer_pos:?} outside window {rect:?}",
+                section.title()
+            );
+        }
+
+        // Resizing down from a large viewport through medium and small sizes
+        // shrinks and re-centers the already-open window cleanly.
+        let mut settings = panel(SettingsSection::Input);
+        let mut config = Config::default();
+        let ctx = egui::Context::default();
+        for next_viewport in [
+            egui::vec2(2560.0, 1440.0),
+            egui::vec2(1024.0, 768.0),
+            egui::vec2(800.0, 600.0),
+            egui::vec2(620.0, 440.0),
+        ] {
+            let target =
+                settings_window_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, next_viewport));
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(raw_input_sized(next_viewport, Vec::new()), |ui| {
+                    let _ = show_settings(ui.ctx(), &mut settings, &mut config);
+                });
+                output.textures_delta.clear();
+            }
+            let rect = ctx
+                .memory(|m| m.area_rect(egui::Id::new("settings-window")))
+                .expect("settings window area rect recorded");
+            assert!(
+                (rect.size() - target.size()).length() <= 1.0,
+                "resize to {next_viewport:?}: size {:?} differed from {:?}",
+                rect.size(),
+                target.size()
+            );
+            assert!(
+                (rect.center() - target.center()).length() <= 1.0,
+                "resize to {next_viewport:?}: center {:?} drifted from {:?}",
+                rect.center(),
+                target.center()
+            );
         }
     }
 
