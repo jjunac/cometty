@@ -621,6 +621,7 @@ impl App {
         let next = self.update.status_view();
         let status_changed = next != self.settings.update_status;
         self.settings.update_status = next;
+        self.sync_menu(false);
         if should_repaint_for_update(
             notice_changed,
             status_changed,

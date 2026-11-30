@@ -45,7 +45,7 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | [`update.rs`](../src/update.rs), [`update/`](../src/update), [`app/update.rs`](../src/app/update.rs), [`renderer/update_ui.rs`](../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
 | [`logbuf.rs`](../src/logbuf.rs), [`logging.rs`](../src/logging.rs), [`perf.rs`](../src/perf.rs) | Bounded logs and opt-in aggregate diagnostics |
 | [`tabbar.rs`](../src/tabbar.rs), [`scrollbar.rs`](../src/scrollbar.rs) | Testable chrome geometry and animation decisions |
-| [`procinfo.rs`](../src/procinfo.rs), [`menu.rs`](../src/menu.rs), [`icon.rs`](../src/icon.rs), [`platform.rs`](../src/platform.rs), [`platform/titlebar.rs`](../src/platform/titlebar.rs) | Best-effort OS integration, launch-context detection, and app-owned macOS titlebar gestures |
+| [`procinfo.rs`](../src/procinfo.rs), [`app/menu.rs`](../src/app/menu.rs), [`menu.rs`](../src/menu.rs), [`icon.rs`](../src/icon.rs), [`platform.rs`](../src/platform.rs), [`platform/titlebar.rs`](../src/platform/titlebar.rs) | Best-effort OS integration, macOS menu bar model/adapter, launch-context detection, and app-owned macOS titlebar gestures |
 
 Panel state belongs in `app/`; egui widgets belong in `renderer/`. Platform
 clipboard access stays in the app, not in the terminal parser.

@@ -734,6 +734,18 @@ impl Terminal {
         changed
     }
 
+    /// Clear the primary screen's scrollback history and return to the live
+    /// bottom. No-op while the alternate screen is active or when history and
+    /// scroll offset are already empty. Returns true when anything changed.
+    pub fn clear_scrollback(&mut self) -> bool {
+        if self.grid.is_alt() || (self.grid.scrollback_len() == 0 && self.grid.scroll_offset() == 0)
+        {
+            return false;
+        }
+        self.grid.clear_scrollback();
+        true
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) {
         // vte::Parser::advance borrows both parser and performer; swap parser
         // out to satisfy the borrow checker while preserving state.
@@ -2889,5 +2901,29 @@ mod tests {
         assert_eq!(sb[3].effective_fg(&next), next.palette_color(196));
         assert_eq!(sb[4].effective_fg(&next), Rgb::new(10, 20, 30));
         assert_eq!(sb[10].effective_bg(&next), next.background);
+    }
+
+    #[test]
+    fn clear_scrollback_clears_primary_history_and_ignores_alt_screen() {
+        let mut t = Terminal::new(10, 2, Theme::default());
+        assert!(!t.clear_scrollback(), "empty history is a no-op");
+        feed_str(&mut t, "l1\r\nl2\r\nl3\r\nl4");
+        assert_eq!(t.grid().scrollback_len(), 2);
+        assert!(t.scroll_to_top());
+        assert_eq!(t.scroll_offset(), 2);
+
+        // Alt screen preserves main scrollback instead of wiping it.
+        feed_str(&mut t, "\x1b[?1049h");
+        assert!(t.is_alt());
+        assert!(!t.clear_scrollback());
+        feed_str(&mut t, "\x1b[?1049l");
+        assert_eq!(t.grid().scrollback_len(), 2);
+
+        let dropped_before = t.grid().history_dropped();
+        assert!(t.clear_scrollback());
+        assert_eq!(t.grid().scrollback_len(), 0);
+        assert_eq!(t.scroll_offset(), 0);
+        assert_eq!(t.grid().history_dropped(), dropped_before + 2);
+        assert!(!t.clear_scrollback(), "second clear is a no-op");
     }
 }

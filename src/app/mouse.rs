@@ -555,6 +555,7 @@ impl App {
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
         }
+        self.sync_menu(false);
     }
 
     /// Update-notice element under the last known cursor position, as

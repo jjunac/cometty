@@ -92,14 +92,18 @@ package prerequisites and build instructions.
 | --- | --- | --- |
 | New tab | `Cmd+T` | `Ctrl+T` |
 | Close tab | `Cmd+W` | `Ctrl+Shift+W` |
+| Close window | `Cmd+Shift+W` | — |
 | Copy / paste | `Cmd+C` / `Cmd+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Select all | `Cmd+A` | `Super+A` |
+| Clear scrollback | `Cmd+K` | `Super+K` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Jump to tab 1–9 | `Cmd+1–9` | `Super+1–9` |
 | Park / unpark background tab | `Cmd+B` | `Ctrl+Shift+B` |
 | Peek background tab | `Cmd+Shift+B` | Click the tray badge |
 | Find / re-focus search | `Cmd+F` | `Ctrl+F` |
+| Find next / previous | `Cmd+G` / `Cmd+Shift+G` | `Enter` / `Shift+Enter` |
 | Settings | `Cmd+,` | `Ctrl+,` |
-| Logs | `Cmd+Shift+L` | `Ctrl+Shift+L` |
+| Logs | `Cmd+Shift+L` (`Help → Logs…`) | `Ctrl+Shift+L` |
 | Page through history | `Shift+PageUp` / `Shift+PageDown` | `Shift+PageUp` / `Shift+PageDown` |
 | History top / live bottom | `Shift+Home` / `Shift+End` | `Shift+Home` / `Shift+End` |
 

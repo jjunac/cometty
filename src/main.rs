@@ -140,13 +140,14 @@ impl ApplicationHandler<UserEvent> for App {
         // opens settings.
         #[cfg(target_os = "macos")]
         if self.menu.is_none() {
-            match menu::NativeMenu::new() {
+            let shortcuts = app::menu::MenuShortcuts::from_input(&self.config.input);
+            match menu::NativeMenu::new(&shortcuts) {
                 Ok(native) => {
                     native.install();
                     self.menu = Some(native);
                 }
                 Err(e) => {
-                    log::warn!("native menu unavailable ({e}); settings shortcut still works");
+                    log::warn!("native menu unavailable ({e}); keyboard shortcuts still work");
                 }
             }
         }
@@ -241,6 +242,7 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         }
+        self.sync_menu(true);
         // After the tabs spawn, so launch cleanup never delays the shells.
         self.start_update_housekeeping();
     }
@@ -273,32 +275,21 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // Update job results; repaints only when the notice changes.
             UserEvent::UpdateWorker => self.on_update_worker(event_loop),
-            // Native menu bar: Settings and Logs open their panel
-            // (open-only, not a toggle, matching platform convention;
-            // Esc / x still close). Both accelerators are consumed by the
-            // OS menu on macOS, so they don't double-fire with the
-            // keyboard toggles.
+            // Native menu bar actions (`Cometty`, `Shell`, `Edit`, `View`,
+            // `Window`, `Help`). Configured accelerators are consumed by the OS
+            // menu on macOS, so they don't double-fire with keyboard handling.
             #[cfg(target_os = "macos")]
-            UserEvent::MenuEvent(event) => {
-                let Some(menu) = self.menu.as_ref() else {
+            UserEvent::MenuEvent { event, key_repeat } => {
+                let Some(action) = self.menu.as_ref().and_then(|m| m.action_for(&event.id)) else {
                     return;
                 };
-                let opens_settings = event.id == *menu.settings_id();
-                let opens_logs = event.id == *menu.logs_id();
-                if !opens_settings && !opens_logs {
+                if self.handle_menu_action(action, key_repeat) == app::menu::MenuOutcome::Exit {
+                    event_loop.exit();
                     return;
                 }
-                self.bg_popover_open = false;
-                self.tab_menu = None;
-                if opens_settings {
-                    self.settings.open = true;
-                    self.settings.notice = None;
-                } else {
-                    self.logs.show();
-                }
-                if let Some(w) = self.window.as_ref() {
-                    w.request_redraw();
-                }
+                // Force theme checkmarks after a theme click because muda
+                // auto-toggles `CheckMenuItem` before firing the event.
+                self.sync_menu(matches!(action, app::menu::MenuAction::SelectTheme(_)));
             }
         }
     }
@@ -654,12 +645,14 @@ fn main() -> anyhow::Result<()> {
         .or_else(|| Theme::from_name(&config.theme.name))
         .unwrap_or_default();
     // Forward native-menu activations into the event loop so the menu works
-    // while the loop sleeps waiting for PTY output.
+    // while the loop sleeps waiting for PTY output. Sample `isARepeat` here on
+    // the AppKit main thread while the triggering `NSEvent` is still current.
     #[cfg(target_os = "macos")]
     {
         let menu_proxy = event_loop.create_proxy();
         muda::MenuEvent::set_event_handler(Some(move |event| {
-            let _ = menu_proxy.send_event(UserEvent::MenuEvent(event));
+            let key_repeat = menu::current_event_is_key_repeat();
+            let _ = menu_proxy.send_event(UserEvent::MenuEvent { event, key_repeat });
         }));
     }
     let proxy = event_loop.create_proxy();

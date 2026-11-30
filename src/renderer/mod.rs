@@ -851,6 +851,12 @@ impl Renderer {
         coalesce_pointer_motion(&mut self.egui_state.egui_input_mut().events);
     }
 
+    /// Queue a synthetic egui input event (e.g. Edit menu Cut/Copy/Paste/
+    /// Select All routed to a focused egui text field).
+    pub fn push_egui_event(&mut self, event: egui::Event) {
+        self.egui_state.egui_input_mut().events.push(event);
+    }
+
     /// Thin orchestrator: rebuild text on version change, paint bg +
     /// overlay, then submit the frame. Heavy lifting lives in
     /// `text` / `background` / `overlay`.

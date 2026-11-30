@@ -81,6 +81,11 @@ impl App {
             self.cancel_tab_drag();
             self.bg_popover_open = false;
             self.tab_menu = None;
+            if !self.settings.open
+                && let Some(r) = self.renderer.as_mut()
+            {
+                r.surrender_egui_focus();
+            }
             self.settings.toggle();
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
@@ -155,6 +160,24 @@ impl App {
                 Key::Named(NamedKey::Enter) | Key::Named(NamedKey::F3) => {
                     self.step_search(!self.modifiers.shift_key());
                     return true;
+                }
+                Key::Character(s)
+                    if s.eq_ignore_ascii_case("g")
+                        && self.modifiers.super_key()
+                        && !self.modifiers.control_key()
+                        && !self.modifiers.alt_key() =>
+                {
+                    let shortcuts = super::menu::MenuShortcuts::from_input(&self.config.input);
+                    let forward = !self.modifiers.shift_key();
+                    let owns = if forward {
+                        shortcuts.find_next.is_some()
+                    } else {
+                        shortcuts.find_prev.is_some()
+                    };
+                    if owns {
+                        self.step_search(forward);
+                        return true;
+                    }
                 }
                 Key::Character(_)
                 | Key::Named(NamedKey::Backspace | NamedKey::Delete | NamedKey::Space)
@@ -262,6 +285,24 @@ impl App {
                 self.switch_relative(crate::input::tab_switch_delta(&self.modifiers));
                 return true;
             }
+            // Secondary Super-only menu fallbacks (checked after `[input]` so
+            // user-configured shortcuts always win). `Ctrl+K` / `Ctrl+A` stay
+            // free for shell readline.
+            if self.modifiers.super_key()
+                && !self.modifiers.control_key()
+                && !self.modifiers.alt_key()
+                && !self.modifiers.shift_key()
+                && let Key::Character(s) = &event.logical_key
+            {
+                if s.eq_ignore_ascii_case("k") {
+                    self.clear_active_scrollback();
+                    return true;
+                }
+                if s.eq_ignore_ascii_case("a") {
+                    self.select_all();
+                    return true;
+                }
+            }
         }
         // Shift+PgUp/PgDn/Home/End scrolls locally instead of sending to the PTY.
         // Only plain Shift (no Ctrl/Alt/Super) scrolls; e.g. Ctrl+Shift+PgUp
@@ -292,21 +333,11 @@ impl App {
                     true
                 }
                 NamedKey::Home => {
-                    if let Some(t) = self.active_tab_mut()
-                        && t.terminal.scroll_to_top()
-                        && let Some(w) = self.window.as_ref()
-                    {
-                        w.request_redraw();
-                    }
+                    self.scroll_active_to_top();
                     true
                 }
                 NamedKey::End => {
-                    if let Some(t) = self.active_tab_mut()
-                        && t.terminal.scroll_to_bottom()
-                        && let Some(w) = self.window.as_ref()
-                    {
-                        w.request_redraw();
-                    }
+                    self.scroll_active_to_bottom();
                     true
                 }
                 _ => false,

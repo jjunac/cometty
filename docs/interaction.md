@@ -43,6 +43,57 @@ focused egui text edit. Two non-obvious consequences are required:
 sequences, function keys, and platform shortcuts are testable without constructing
 winit's privately populated `KeyEvent`. Releases do not produce PTY bytes.
 
+## macOS menu bar
+
+[`app/menu.rs`](../src/app/menu.rs) owns the platform-independent menu action
+table, `[input]`-derived accelerator resolution (`MenuShortcuts`), dynamic
+enablement/label snapshot (`MenuState`), and action dispatch; [`menu.rs`](../src/menu.rs)
+is the thin macOS `muda` adapter building **Cometty**, **Shell**, **Edit**,
+**View**, **Window** (`set_as_windows_menu_for_nsapp`), and **Help**
+(`set_as_help_menu_for_nsapp`).
+
+- **AppKit shortcut interception vs. egui text fields:** Because `NSMenu`
+  accelerators run in `performKeyEquivalent:` before `winit` emits
+  `KeyboardInput`, **Edit → Cut / Copy / Paste / Select All** route through
+  `App::edit_target` (`edit_target_for`): while an egui text field has focus
+  (Find bar, Settings input, Logs filter), they queue `egui::Event::Cut`,
+  `Copy`, `Paste`, or `Key::A` (`COMMAND`) into `Renderer::push_egui_event`;
+  while the modal Settings dialog is open with no focused input or during the
+  one-frame Find focus handoff, they do nothing; otherwise they operate on the
+  active terminal (`SelectAll` covers scrollback + visible rows on the primary
+  screen, or visible rows only on the alternate screen). Opening Settings
+  surrenders any stale egui text focus underneath.
+- **Close-action repeat guard:** `MenuEvent::set_event_handler` samples
+  `NSApplication::currentEvent` on the main thread, checking
+  `NSEventType::KeyDown` before `isARepeat()` (calling `isARepeat` on non-key
+  events raises an Objective-C exception). `CloseTab` and `CloseWindow` ignore
+  key repeats, matching `keyboard.rs`. **Shell → Close Tab** is a custom item
+  (never `PredefinedMenuItem::close_window`, which invokes `performClose:` on
+  the window).
+- **Configurable shortcuts and `muda` 0.19 quirks:** `MenuShortcuts::from_input`
+  gives user-configured `[input]` shortcuts priority over secondary menu
+  defaults (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`) and never shadows fixed OS
+  shortcuts (`⌘H`, `⌘Q`, `⌘M`, `⌘,`, `⇧⌘L`). When `[input]` changes, the menu is
+  rebuilt and reinstalled because `muda` 0.19's `set_accelerator(None)` does not
+  clear an existing macOS `keyEquivalent`. **Window → Show Previous/Next Tab**
+  intentionally carry no `muda` accelerators because `muda` 0.19 maps
+  `Code::Tab` to `"⇥"` instead of `"\t"`.
+- **Dirty-checked state & theme radio checks:** `NativeMenu::apply_state` diffs
+  `MenuState` against the last applied snapshot so idle and streaming frames
+  make zero AppKit calls. After a **View → Theme** click, `sync_menu(true)`
+  forces checkmark reconciliation to counter `muda`'s automatic `CheckMenuItem`
+  toggle when clicking the already-active theme. Theme edits route through
+  `apply_settings_changes` + `ConfigSaver` and stay disabled while `--theme`
+  owns the session.
+
+Headless unit tests cover shortcut derivation/collision rules, the full
+`MenuState` enablement/label matrix, `edit_target_for`, repeat guards, modal
+blocking, `SelectAll` (primary vs. alt), `ClearScrollback` (history release,
+selection rebasing, search invalidation, alt-screen no-op), theme persistence/CLI
+precedence, and updater menu routing. Native `NSMenu` rendering, Help search,
+Window tiling, and real `performKeyEquivalent:` / `isARepeat` dispatch require a
+manual macOS GUI pass; see [manual verification](development.md#manual-verification).
+
 ## Search: separate matches, projection, and navigation
 
 [`app/search.rs`](../src/app/search.rs) owns `SearchPanel`; the renderer paints a

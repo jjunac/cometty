@@ -124,15 +124,21 @@ that you want to keep alive without taking up a slot in the tab strip:
 - Press `Cmd+F` (macOS) or `Ctrl+F` (Linux) to open or re-focus the search bar.
 - Queries are **smart-case**: all-lowercase queries ignore case, while including
   any uppercase character makes the search case-sensitive.
-- Press **Enter** / **Shift+Enter** (or **F3** / **Shift+F3**) to step forward
-  and backward through matches with wrap-around; press **Esc** to close.
+- Press **Enter** / **Shift+Enter** (or **F3** / **Shift+F3**, or **Cmd+G** /
+  **Cmd+Shift+G** on macOS) to step forward and backward through matches with
+  wrap-around; press **Esc** to close.
 
-### Selection and mouse input
+### Selection, scrollback, and mouse input
 
-- Drag to select text, double-click to select a word, or triple-click to select
-  a full line.
-- Scroll through history with the mouse wheel, trackpad, scrollbar, or
-  `Shift+PageUp` / `Shift+PageDown` / `Shift+Home` / `Shift+End`.
+- Drag to select text, double-click to select a word, triple-click to select
+  a full line, or press `Cmd+A` (macOS) / **Edit → Select All** to select the
+  whole buffer (or the visible screen while a fullscreen TUI is active).
+- Press `Cmd+K` (macOS) / **Edit → Clear Scrollback** to clear scrollback
+  history and return to the live bottom (no-op while a fullscreen TUI owns the
+  alternate screen).
+- Scroll through history with the mouse wheel, trackpad, scrollbar, **View →
+  Scroll to Top / Bottom**, or `Shift+PageUp` / `Shift+PageDown` / `Shift+Home`
+  / `Shift+End`.
 - Hold **Shift** to select or scroll locally when a terminal application (such
   as `vim` or `tmux`) is capturing mouse input.
 
@@ -153,17 +159,26 @@ file opening completely, set `[links] open_files = false`.
 
 ## Cursor, settings, logs, and session restore
 
-### Live settings and Logs viewer
+### Live settings, Logs viewer, and macOS menu bar
 
-- Open **Settings** with `Cmd+,` (macOS) or `Ctrl+,` (Linux). Changes apply
-  live and save automatically; modified rows show a reset button on hover, and
-  each section (or the whole dialog) can be reset to defaults.
+- Open **Settings** with `Cmd+,` (macOS, or **Cometty → Settings…**) or `Ctrl+,`
+  (Linux). Changes apply live and save automatically; modified rows show a reset
+  button on hover, and each section (or the whole dialog) can be reset to
+  defaults.
 - Direct edits to `~/.config/cometty/config.toml` take effect on the next
   launch. Shell and starting-directory edits apply to newly opened tabs.
-- Open the built-in **Logs** viewer with `Cmd+Shift+L` (macOS) or
-  `Ctrl+Shift+L` (Linux) for troubleshooting. Display filters in the Logs window
-  are independent of what is recorded; see
+- Open the built-in **Logs** viewer with `Cmd+Shift+L` (macOS, or **Help →
+  Logs…**) or `Ctrl+Shift+L` (Linux) for troubleshooting. Display filters in the
+  Logs window are independent of what is recorded; see
   [Configuration → Logs](configuration.md#logs).
+- On macOS, the menu bar exposes **Cometty** (About, Check for Updates…,
+  Settings…, Services, Hide, Quit), **Shell** (New/Duplicate/Close Tab,
+  Background/Peek tab actions, bulk foreground closes, Close Window `Cmd+Shift+W`),
+  **Edit** (Cut/Copy/Paste/Select All, Copy Path, Find submenu, Clear
+  Scrollback), **View** (Theme quick-switcher, Scroll to Top/Bottom, Full
+  Screen), **Window** (Minimize, Zoom, tab switching and reordering, macOS
+  window management), and **Help** (Help search, Logs…, User Guide, Releases,
+  Report an Issue…). Menu shortcuts follow your `[input]` settings live.
 
 ### Cursor blinking
 

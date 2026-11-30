@@ -9,6 +9,7 @@ pub mod geometry;
 pub mod keyboard;
 pub mod links;
 pub mod logs;
+pub mod menu;
 pub mod mouse;
 pub mod persistence;
 pub mod pty_io;
@@ -42,7 +43,10 @@ use crate::theme::Theme;
 pub enum UserEvent {
     PtyAvailable,
     #[cfg(target_os = "macos")]
-    MenuEvent(muda::MenuEvent),
+    MenuEvent {
+        event: muda::MenuEvent,
+        key_repeat: bool,
+    },
     /// A record landed in the in-app log ring (only sent while the log
     /// panel is open, see [`crate::logging::set_wake_enabled`]).
     LogAvailable,
@@ -386,7 +390,11 @@ impl App {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .set_capacity(self.config.log.buffer_lines);
         }
+        if actions.chrome {
+            self.rebuild_menu_if_shortcuts_changed();
+        }
         self.sync_window_title();
+        self.sync_menu(false);
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
         }

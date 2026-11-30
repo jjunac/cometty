@@ -1,0 +1,1241 @@
+//! Platform-independent application menu model, state derivation, and action
+//! dispatch.
+//!
+//! The macOS native menu bar (`crate::menu`) is a thin `muda` adapter over
+//! [`MenuAction`], [`MenuShortcuts`], and [`MenuState`]. Keeping policy,
+//! shortcut resolution, enablement, and dispatch here makes every rule
+//! headless-testable without a display, GPU, or AppKit main thread.
+
+use crate::app::settings::{CheckButtonState, SettingsSection};
+use crate::config::InputConfig;
+use crate::links::OpenError;
+use crate::renderer::update_ui::UpdateAction;
+use crate::selection::{CellPos, SelectMode, Selection};
+
+use super::App;
+
+pub(crate) const DOCS_URL: &str = "https://github.com/jjunac/cometty/blob/main/docs/usage.md";
+pub(crate) const RELEASES_URL: &str = "https://github.com/jjunac/cometty/releases";
+pub(crate) const ISSUES_URL: &str = "https://github.com/jjunac/cometty/issues/new";
+
+/// Built-in themes shown in `View → Theme`, in Settings picker order
+/// (`KNOWN_THEMES`), paired with macOS menu display labels.
+pub(crate) const THEME_ITEMS: [(&str, &str); 3] = [
+    ("tokyo-night", "Tokyo Night"),
+    ("vscode", "VS Code"),
+    ("tomorrow-night", "Tomorrow Night"),
+];
+
+/// Every app-handled menu bar command. Predefined OS commands (About, Services,
+/// Hide, Quit, Minimize, Zoom, Full Screen, Bring All to Front) are dispatched
+/// directly by AppKit and do not pass through this enum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum MenuAction {
+    CheckForUpdates,
+    OpenSettings,
+    NewTab,
+    DuplicateTab,
+    ToggleBackgroundTab,
+    TogglePeekBackground,
+    CloseTab,
+    CloseOtherTabs,
+    CloseTabsToRight,
+    CloseWindow,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    CopyPath,
+    Find,
+    FindNext,
+    FindPrevious,
+    ClearScrollback,
+    SelectTheme(&'static str),
+    ScrollToTop,
+    ScrollToBottom,
+    PreviousTab,
+    NextTab,
+    MoveTabLeft,
+    MoveTabRight,
+    OpenLogs,
+    OpenDocs,
+    OpenReleases,
+    ReportIssue,
+}
+
+/// Result of dispatching a menu action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum MenuOutcome {
+    Continue,
+    /// Exit the event loop through `ApplicationHandler::exiting()` (saving the
+    /// session like a normal window close / quit).
+    Exit,
+}
+
+/// A `Cmd` (Super) menu accelerator, optionally with `Shift`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct MenuShortcut {
+    pub(crate) shift: bool,
+    pub(crate) key: char,
+}
+
+/// Resolved macOS menu bar accelerators derived from [`InputConfig`].
+///
+/// Reserved macOS/app combos (`⌘H`, `⌘Q`, `⌘M`, `⌘,`, `⇧⌘L`) are never
+/// shadowed; user-configured `[input]` shortcuts come next, and fixed secondary
+/// menu shortcuts (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`) claim their slots
+/// only when unused so duplicate menu equivalents can never occur.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct MenuShortcuts {
+    pub(crate) new_tab: Option<MenuShortcut>,
+    pub(crate) close_tab: Option<MenuShortcut>,
+    pub(crate) close_window: Option<MenuShortcut>,
+    pub(crate) toggle_background: Option<MenuShortcut>,
+    pub(crate) peek_background: Option<MenuShortcut>,
+    pub(crate) cut: Option<MenuShortcut>,
+    pub(crate) copy: Option<MenuShortcut>,
+    pub(crate) paste: Option<MenuShortcut>,
+    pub(crate) select_all: Option<MenuShortcut>,
+    pub(crate) find: Option<MenuShortcut>,
+    pub(crate) find_next: Option<MenuShortcut>,
+    pub(crate) find_prev: Option<MenuShortcut>,
+    pub(crate) clear_scrollback: Option<MenuShortcut>,
+}
+
+impl MenuShortcuts {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn from_input(input: &InputConfig) -> Self {
+        let mut used = vec![
+            // Fixed OS / top-level app menu accelerators (Cmd-only / Shift+Cmd).
+            MenuShortcut {
+                shift: false,
+                key: 'h',
+            },
+            MenuShortcut {
+                shift: false,
+                key: 'q',
+            },
+            MenuShortcut {
+                shift: false,
+                key: 'm',
+            },
+            MenuShortcut {
+                shift: false,
+                key: ',',
+            },
+            MenuShortcut {
+                shift: true,
+                key: 'l',
+            },
+        ];
+        // User-configurable [input] shortcuts take priority over secondary
+        // defaults so remapping e.g. `new_tab_key = "k"` never collides.
+        let new_tab = claim(&mut used, input.new_tab_super, false, &input.new_tab_key);
+        let close_tab = claim(
+            &mut used,
+            input.close_tab_super,
+            false,
+            &input.close_tab_key,
+        );
+        let toggle_background = claim(
+            &mut used,
+            input.background_super,
+            false,
+            &input.background_key,
+        );
+        let peek_background = claim(
+            &mut used,
+            input.peek_super_shift,
+            true,
+            &input.background_key,
+        );
+        let copy = claim(&mut used, input.copy_super, false, &input.copy_key);
+        let paste = claim(&mut used, input.paste_super, false, &input.paste_key);
+        let find = claim(&mut used, input.search_super, false, &input.search_key);
+
+        let close_window = claim(&mut used, true, true, "w");
+        let cut = claim(&mut used, true, false, "x");
+        let select_all = claim(&mut used, true, false, "a");
+        let find_next = claim(&mut used, true, false, "g");
+        let find_prev = claim(&mut used, true, true, "g");
+        let clear_scrollback = claim(&mut used, true, false, "k");
+
+        Self {
+            new_tab,
+            close_tab,
+            close_window,
+            toggle_background,
+            peek_background,
+            cut,
+            copy,
+            paste,
+            select_all,
+            find,
+            find_next,
+            find_prev,
+            clear_scrollback,
+        }
+    }
+}
+
+fn single_shortcut_char(raw: &str) -> Option<char> {
+    let mut chars = raw.trim().chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() || !ch.is_ascii_alphanumeric() {
+        return None;
+    }
+    Some(ch.to_ascii_lowercase())
+}
+
+fn claim(
+    used: &mut Vec<MenuShortcut>,
+    enabled: bool,
+    shift: bool,
+    raw_key: &str,
+) -> Option<MenuShortcut> {
+    if !enabled {
+        return None;
+    }
+    let key = single_shortcut_char(raw_key)?;
+    let shortcut = MenuShortcut { shift, key };
+    if used.contains(&shortcut) {
+        return None;
+    }
+    used.push(shortcut);
+    Some(shortcut)
+}
+
+/// Snapshot of every dynamic menu item property (enablement, titles, active
+/// theme). Diffed against the last applied snapshot so idle and streaming
+/// frames never touch AppKit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct MenuState {
+    pub(crate) check_updates_enabled: bool,
+    pub(crate) new_tab_enabled: bool,
+    pub(crate) duplicate_tab_enabled: bool,
+    pub(crate) toggle_background_enabled: bool,
+    pub(crate) toggle_background_title: &'static str,
+    pub(crate) peek_background_enabled: bool,
+    pub(crate) peek_background_title: &'static str,
+    pub(crate) close_tab_enabled: bool,
+    pub(crate) close_other_tabs_enabled: bool,
+    pub(crate) close_tabs_to_right_enabled: bool,
+    pub(crate) cut_enabled: bool,
+    pub(crate) copy_enabled: bool,
+    pub(crate) paste_enabled: bool,
+    pub(crate) select_all_enabled: bool,
+    pub(crate) copy_path_enabled: bool,
+    pub(crate) find_enabled: bool,
+    pub(crate) find_step_enabled: bool,
+    pub(crate) clear_scrollback_enabled: bool,
+    pub(crate) theme_enabled: bool,
+    pub(crate) active_theme: &'static str,
+    pub(crate) scroll_to_top_enabled: bool,
+    pub(crate) scroll_to_bottom_enabled: bool,
+    pub(crate) switch_tab_enabled: bool,
+    pub(crate) move_tab_left_enabled: bool,
+    pub(crate) move_tab_right_enabled: bool,
+}
+
+/// Where an Edit menu clipboard/selection command should be routed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditTarget {
+    /// A focused egui text field (Find bar, Settings input, Logs filter).
+    Egui,
+    /// The active terminal grid / PTY.
+    Terminal,
+    /// Blocked by the modal Settings dialog (with no focused input) or the
+    /// one-frame Find focus handoff.
+    None,
+}
+
+pub(crate) fn edit_target_for(
+    settings_open: bool,
+    search_focus_pending: bool,
+    text_edit_focused: bool,
+) -> EditTarget {
+    if text_edit_focused {
+        EditTarget::Egui
+    } else if settings_open || search_focus_pending {
+        EditTarget::None
+    } else {
+        EditTarget::Terminal
+    }
+}
+
+impl App {
+    pub(crate) fn edit_target(&self) -> EditTarget {
+        let text_edit_focused = self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.text_edit_focused());
+        edit_target_for(
+            self.settings.open,
+            self.search_focus_pending(),
+            text_edit_focused,
+        )
+    }
+
+    /// Derive the dynamic menu bar state from `App`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn menu_state(&self) -> MenuState {
+        let text_edit = self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.text_edit_focused());
+        self.menu_state_with_text_edit(text_edit)
+    }
+
+    /// Testable seam over [`Self::menu_state`] that accepts `text_edit`
+    /// explicitly so headless tests can exercise focused egui text fields
+    /// without a GPU renderer.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn menu_state_with_text_edit(&self, text_edit: bool) -> MenuState {
+        let settings_open = self.settings.open;
+        let target = edit_target_for(settings_open, self.search_focus_pending(), text_edit);
+        let has_tab = self.active_tab().is_some();
+        let foreground = self.foreground_count();
+        let background = self.background_count();
+        let peeking = self.is_peeking();
+        let active_fg = (!peeking && self.active < foreground).then_some(self.active);
+        let active_has_selection = self
+            .active_tab()
+            .and_then(|t| t.selection)
+            .is_some_and(|s| !s.is_empty());
+        let active_has_cwd = self.active_tab().is_some_and(|t| t.current_cwd().is_some());
+        let search_has_matches = self
+            .active_tab()
+            .is_some_and(|t| t.search.open && t.search.counter().1 > 0);
+        let (active_is_alt, scrollback_len, scroll_offset) =
+            self.active_tab().map_or((false, 0, 0), |t| {
+                let g = t.terminal.grid();
+                (g.is_alt(), g.scrollback_len(), g.scroll_offset())
+            });
+
+        MenuState {
+            check_updates_enabled: self.settings.update_status.check_button
+                != CheckButtonState::Unavailable,
+            new_tab_enabled: !settings_open,
+            duplicate_tab_enabled: !settings_open && active_fg.is_some(),
+            toggle_background_enabled: !settings_open && has_tab,
+            toggle_background_title: if peeking {
+                "Bring Tab to Foreground"
+            } else {
+                "Send Tab to Background"
+            },
+            peek_background_enabled: !settings_open && (peeking || background > 0),
+            peek_background_title: if peeking {
+                "Return to Foreground Tab"
+            } else {
+                "Peek Background Tab"
+            },
+            close_tab_enabled: !settings_open && has_tab,
+            close_other_tabs_enabled: !settings_open && active_fg.is_some() && foreground > 1,
+            close_tabs_to_right_enabled: !settings_open
+                && active_fg.is_some_and(|i| i + 1 < foreground),
+            cut_enabled: target == EditTarget::Egui,
+            copy_enabled: target == EditTarget::Egui
+                || (target == EditTarget::Terminal && active_has_selection),
+            paste_enabled: target == EditTarget::Egui
+                || (target == EditTarget::Terminal && has_tab),
+            select_all_enabled: target == EditTarget::Egui
+                || (target == EditTarget::Terminal && has_tab),
+            copy_path_enabled: !settings_open && active_has_cwd,
+            find_enabled: !settings_open && has_tab,
+            find_step_enabled: !settings_open && search_has_matches,
+            clear_scrollback_enabled: !settings_open
+                && has_tab
+                && !active_is_alt
+                && (scrollback_len > 0 || scroll_offset > 0),
+            theme_enabled: self.settings.cli_theme_override.is_none(),
+            active_theme: self.theme.name,
+            scroll_to_top_enabled: !settings_open
+                && has_tab
+                && !active_is_alt
+                && scroll_offset < scrollback_len,
+            scroll_to_bottom_enabled: !settings_open
+                && has_tab
+                && !active_is_alt
+                && scroll_offset > 0,
+            switch_tab_enabled: !settings_open && (foreground > 1 || peeking),
+            move_tab_left_enabled: !settings_open && active_fg.is_some_and(|i| i > 0),
+            move_tab_right_enabled: !settings_open && active_fg.is_some_and(|i| i + 1 < foreground),
+        }
+    }
+
+    /// Push changed dynamic menu state to the macOS menu bar. No-op when
+    /// unchanged (idle frames never touch AppKit).
+    pub(crate) fn sync_menu(&mut self, force: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.menu.is_none() {
+                return;
+            }
+            let state = self.menu_state();
+            if let Some(menu) = self.menu.as_mut() {
+                menu.apply_state(&state, force);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = force;
+    }
+
+    /// Rebuild and reinstall the macOS menu bar when `[input]` shortcut keys or
+    /// modifier toggles changed. Works around `muda` 0.19's `set_accelerator(None)`
+    /// leaving an existing `NSMenuItem.keyEquivalent` intact on macOS.
+    pub(crate) fn rebuild_menu_if_shortcuts_changed(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            let shortcuts = MenuShortcuts::from_input(&self.config.input);
+            if self
+                .menu
+                .as_ref()
+                .is_none_or(|m| m.shortcuts() == &shortcuts)
+            {
+                return;
+            }
+            match crate::menu::NativeMenu::new(&shortcuts) {
+                Ok(mut native) => {
+                    native.install();
+                    let state = self.menu_state();
+                    native.apply_state(&state, true);
+                    self.menu = Some(native);
+                }
+                Err(e) => {
+                    log::warn!("failed to refresh native menu shortcuts ({e})");
+                }
+            }
+        }
+    }
+
+    /// Select the active tab's buffer: full scrollback + visible screen on the
+    /// primary screen, or visible rows only while the alternate screen is
+    /// active.
+    pub(crate) fn select_all(&mut self) -> bool {
+        let Some(tab) = self.active_tab_mut() else {
+            return false;
+        };
+        let grid = tab.terminal.grid();
+        let cols = grid.cols();
+        let rows = grid.rows();
+        if cols == 0 || rows == 0 {
+            return false;
+        }
+        let first_line = if grid.is_alt() {
+            grid.scrollback_len()
+        } else {
+            0
+        };
+        let last_line = grid.total_lines().saturating_sub(1);
+        tab.selecting = false;
+        tab.select_mode = SelectMode::Char;
+        tab.select_anchor = None;
+        tab.selection = Some(Selection {
+            anchor: CellPos {
+                x: 0,
+                y: first_line,
+            },
+            active: CellPos {
+                x: cols - 1,
+                y: last_line,
+            },
+        });
+        if let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        true
+    }
+
+    /// Clear the active tab's scrollback history and return to the live bottom,
+    /// rebasing any surviving selection and invalidating open search matches.
+    pub(crate) fn clear_active_scrollback(&mut self) -> bool {
+        let cleared = {
+            let Some(tab) = self.active_tab_mut() else {
+                return false;
+            };
+            let dropped_before = tab.terminal.grid().history_dropped();
+            if !tab.terminal.clear_scrollback() {
+                return false;
+            }
+            let evicted = tab
+                .terminal
+                .grid()
+                .history_dropped()
+                .saturating_sub(dropped_before) as usize;
+            tab.rebase_selection(evicted);
+            tab.search.invalidate();
+            true
+        };
+        if cleared && let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        cleared
+    }
+
+    pub(crate) fn scroll_active_to_top(&mut self) -> bool {
+        let changed = self
+            .active_tab_mut()
+            .is_some_and(|t| t.terminal.scroll_to_top());
+        if changed && let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        changed
+    }
+
+    pub(crate) fn scroll_active_to_bottom(&mut self) -> bool {
+        let changed = self
+            .active_tab_mut()
+            .is_some_and(|t| t.terminal.scroll_to_bottom());
+        if changed && let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        changed
+    }
+
+    /// Switch the live theme from `View → Theme` and persist via `ConfigSaver`.
+    /// No-op while a CLI `--theme` override owns the session.
+    pub(crate) fn select_theme_from_menu(&mut self, name: &str) -> bool {
+        if self.settings.cli_theme_override.is_some()
+            || crate::theme::Theme::from_name(name).is_none()
+        {
+            return false;
+        }
+        if self.config.theme.name == name && self.theme.name == name {
+            return false;
+        }
+        let before = self.config.clone();
+        self.config.theme.name = name.to_string();
+        self.apply_settings_changes(&before);
+        self.save_config_from_settings();
+        true
+    }
+
+    fn active_foreground_id(&self) -> Option<u64> {
+        let foreground = self.foreground_count();
+        (!self.is_peeking() && self.active < foreground).then(|| self.tabs[self.active].id)
+    }
+
+    fn open_help_url(&self, url: &str) {
+        match crate::links::open(url) {
+            Ok(pid) => log::info!("opened help link {url:?} (pid {pid})"),
+            Err(OpenError::Rejected | OpenError::NotFound) => {
+                log::debug!("refusing to open help link {url:?}");
+            }
+            Err(OpenError::Spawn(e)) => log::warn!("failed to open help link {url:?}: {e}"),
+        }
+    }
+
+    /// Dispatch a native menu bar activation.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn handle_menu_action(
+        &mut self,
+        action: MenuAction,
+        key_repeat: bool,
+    ) -> MenuOutcome {
+        match action {
+            MenuAction::CheckForUpdates => {
+                if self.settings.update_status.check_button == CheckButtonState::Unavailable {
+                    return MenuOutcome::Continue;
+                }
+                self.cancel_tab_drag();
+                self.bg_popover_open = false;
+                self.tab_menu = None;
+                if !self.settings.open
+                    && let Some(r) = self.renderer.as_mut()
+                {
+                    r.surrender_egui_focus();
+                }
+                self.settings.section = SettingsSection::Updates;
+                self.settings.open = true;
+                self.settings.notice = None;
+                self.on_update_action(UpdateAction::CheckNow);
+                if let Some(w) = self.window.as_ref() {
+                    w.request_redraw();
+                }
+            }
+            MenuAction::OpenSettings => {
+                self.cancel_tab_drag();
+                self.bg_popover_open = false;
+                self.tab_menu = None;
+                if !self.settings.open
+                    && let Some(r) = self.renderer.as_mut()
+                {
+                    r.surrender_egui_focus();
+                }
+                self.settings.open = true;
+                self.settings.notice = None;
+                if let Some(w) = self.window.as_ref() {
+                    w.request_redraw();
+                }
+            }
+            MenuAction::OpenLogs => {
+                self.cancel_tab_drag();
+                self.bg_popover_open = false;
+                self.tab_menu = None;
+                self.logs.show();
+                if let Some(w) = self.window.as_ref() {
+                    w.request_redraw();
+                }
+            }
+            MenuAction::NewTab => {
+                if !self.settings.open {
+                    self.spawn_tab_for_window();
+                }
+            }
+            MenuAction::DuplicateTab => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.duplicate_tab(id);
+                }
+            }
+            MenuAction::ToggleBackgroundTab => {
+                if !self.settings.open {
+                    self.toggle_background_tab();
+                }
+            }
+            MenuAction::TogglePeekBackground => {
+                if !self.settings.open {
+                    self.toggle_peek_background();
+                }
+            }
+            MenuAction::CloseTab => {
+                if !key_repeat && !self.settings.open && self.close_active_tab() {
+                    return MenuOutcome::Exit;
+                }
+            }
+            MenuAction::CloseOtherTabs => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.close_other_tabs(id);
+                }
+            }
+            MenuAction::CloseTabsToRight => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.close_tabs_to_right(id);
+                }
+            }
+            MenuAction::CloseWindow => {
+                if !key_repeat {
+                    return MenuOutcome::Exit;
+                }
+            }
+            MenuAction::Cut => {
+                if self.edit_target() == EditTarget::Egui
+                    && let Some(r) = self.renderer.as_mut()
+                {
+                    r.push_egui_event(egui::Event::Cut);
+                    if let Some(w) = self.window.as_ref() {
+                        w.request_redraw();
+                    }
+                }
+            }
+            MenuAction::Copy => match self.edit_target() {
+                EditTarget::Egui => {
+                    if let Some(r) = self.renderer.as_mut() {
+                        r.push_egui_event(egui::Event::Copy);
+                        if let Some(w) = self.window.as_ref() {
+                            w.request_redraw();
+                        }
+                    }
+                }
+                EditTarget::Terminal => self.copy_selection(),
+                EditTarget::None => {}
+            },
+            MenuAction::Paste => match self.edit_target() {
+                EditTarget::Egui => {
+                    if let Some(contents) = self.clipboard_text() {
+                        let contents = contents.replace("\r\n", "\n");
+                        if !contents.is_empty()
+                            && let Some(r) = self.renderer.as_mut()
+                        {
+                            r.push_egui_event(egui::Event::Paste(contents));
+                            if let Some(w) = self.window.as_ref() {
+                                w.request_redraw();
+                            }
+                        }
+                    }
+                }
+                EditTarget::Terminal => {
+                    self.note_input();
+                    self.paste_from_clipboard();
+                }
+                EditTarget::None => {}
+            },
+            MenuAction::SelectAll => match self.edit_target() {
+                EditTarget::Egui => {
+                    if let Some(r) = self.renderer.as_mut() {
+                        r.push_egui_event(egui::Event::Key {
+                            key: egui::Key::A,
+                            physical_key: Some(egui::Key::A),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::COMMAND,
+                        });
+                        if let Some(w) = self.window.as_ref() {
+                            w.request_redraw();
+                        }
+                    }
+                }
+                EditTarget::Terminal => {
+                    self.select_all();
+                }
+                EditTarget::None => {}
+            },
+            MenuAction::CopyPath => {
+                if !self.settings.open
+                    && let Some(id) = self.active_tab().map(|t| t.id)
+                {
+                    self.copy_tab_path(id);
+                }
+            }
+            MenuAction::Find => {
+                if !self.settings.open {
+                    self.focus_search();
+                }
+            }
+            MenuAction::FindNext => {
+                if !self.settings.open && self.search_open() {
+                    self.step_search(true);
+                }
+            }
+            MenuAction::FindPrevious => {
+                if !self.settings.open && self.search_open() {
+                    self.step_search(false);
+                }
+            }
+            MenuAction::ClearScrollback => {
+                if !self.settings.open {
+                    self.clear_active_scrollback();
+                }
+            }
+            MenuAction::SelectTheme(name) => {
+                self.select_theme_from_menu(name);
+            }
+            MenuAction::ScrollToTop => {
+                if !self.settings.open {
+                    self.scroll_active_to_top();
+                }
+            }
+            MenuAction::ScrollToBottom => {
+                if !self.settings.open {
+                    self.scroll_active_to_bottom();
+                }
+            }
+            MenuAction::PreviousTab => {
+                if !self.settings.open {
+                    self.switch_relative(-1);
+                }
+            }
+            MenuAction::NextTab => {
+                if !self.settings.open {
+                    self.switch_relative(1);
+                }
+            }
+            MenuAction::MoveTabLeft => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.move_tab_by(id, -1);
+                }
+            }
+            MenuAction::MoveTabRight => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.move_tab_by(id, 1);
+                }
+            }
+            MenuAction::OpenDocs => self.open_help_url(DOCS_URL),
+            MenuAction::OpenReleases => self.open_help_url(RELEASES_URL),
+            MenuAction::ReportIssue => self.open_help_url(ISSUES_URL),
+        }
+        MenuOutcome::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{AppStartup, Tab};
+    use crate::config::Config;
+    use crate::logbuf::LogBuffer;
+    use crate::term::Terminal;
+    use crate::theme::Theme;
+    use std::sync::{Arc, Mutex};
+
+    fn test_app(tabs: usize, cli_theme: Option<&str>) -> App {
+        let mut config = Config::default();
+        // Disable automatic updates in tests so no background check is ever
+        // scheduled.
+        config.update.enabled = false;
+        let theme = cli_theme.and_then(Theme::from_name).unwrap_or_default();
+        let mut app = App::new(
+            None,
+            theme,
+            config,
+            AppStartup {
+                config_path_override: None,
+                cli_theme: cli_theme.map(str::to_string),
+                config_corrupt: false,
+            },
+            Arc::new(Mutex::new(LogBuffer::new(16))),
+        );
+        for id in 0..tabs {
+            let (pty, _, _) = crate::pty::test_support::session();
+            let mut terminal = Terminal::new(10, 3, theme);
+            terminal
+                .feed(format!("sb0-{id}\r\nsb1-{id}\r\nl0-{id}\r\nl1-{id}\r\nl2-{id}").as_bytes());
+            app.tabs.push(Tab::new(id as u64, terminal, pty));
+        }
+        app.next_tab_id = tabs as u64;
+        app
+    }
+
+    #[test]
+    fn theme_items_match_known_themes() {
+        let names: Vec<&str> = THEME_ITEMS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, crate::app::settings::KNOWN_THEMES);
+        for (name, _) in THEME_ITEMS {
+            assert!(Theme::from_name(name).is_some(), "known theme {name}");
+        }
+    }
+
+    #[test]
+    fn shortcuts_follow_input_config_and_avoid_collisions() {
+        let defaults = MenuShortcuts::from_input(&InputConfig::default());
+        assert_eq!(
+            defaults.new_tab,
+            Some(MenuShortcut {
+                shift: false,
+                key: 't'
+            })
+        );
+        assert_eq!(
+            defaults.close_tab,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'w'
+            })
+        );
+        assert_eq!(
+            defaults.close_window,
+            Some(MenuShortcut {
+                shift: true,
+                key: 'w'
+            })
+        );
+        assert_eq!(
+            defaults.toggle_background,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'b'
+            })
+        );
+        assert_eq!(
+            defaults.peek_background,
+            Some(MenuShortcut {
+                shift: true,
+                key: 'b'
+            })
+        );
+        assert_eq!(
+            defaults.cut,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'x'
+            })
+        );
+        assert_eq!(
+            defaults.copy,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'c'
+            })
+        );
+        assert_eq!(
+            defaults.paste,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'v'
+            })
+        );
+        assert_eq!(
+            defaults.select_all,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'a'
+            })
+        );
+        assert_eq!(
+            defaults.find,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'f'
+            })
+        );
+        assert_eq!(
+            defaults.find_next,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'g'
+            })
+        );
+        assert_eq!(
+            defaults.find_prev,
+            Some(MenuShortcut {
+                shift: true,
+                key: 'g'
+            })
+        );
+        assert_eq!(
+            defaults.clear_scrollback,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'k'
+            })
+        );
+
+        // Disabling a super toggle drops the menu accelerator so AppKit stops
+        // intercepting that key.
+        let custom = InputConfig {
+            copy_super: false,
+            new_tab_key: "k".to_string(), // collides with default Cmd+K
+            close_tab_key: "q".to_string(), // collides with reserved Cmd+Q
+            ..InputConfig::default()
+        };
+        let resolved = MenuShortcuts::from_input(&custom);
+        assert_eq!(resolved.copy, None);
+        assert_eq!(
+            resolved.new_tab,
+            Some(MenuShortcut {
+                shift: false,
+                key: 'k'
+            })
+        );
+        assert_eq!(
+            resolved.clear_scrollback, None,
+            "user-configured [input] shortcut wins over secondary Cmd+K"
+        );
+        assert_eq!(
+            resolved.close_tab, None,
+            "reserved OS shortcut Cmd+Q cannot be shadowed"
+        );
+    }
+
+    #[test]
+    fn edit_target_respects_text_focus_settings_and_pending_search() {
+        assert_eq!(edit_target_for(false, false, false), EditTarget::Terminal);
+        assert_eq!(edit_target_for(false, false, true), EditTarget::Egui);
+        assert_eq!(edit_target_for(true, false, true), EditTarget::Egui);
+        assert_eq!(edit_target_for(true, false, false), EditTarget::None);
+        assert_eq!(edit_target_for(false, true, false), EditTarget::None);
+        assert_eq!(edit_target_for(false, true, true), EditTarget::Egui);
+    }
+
+    #[test]
+    fn menu_state_tracks_tabs_selection_scroll_search_settings_and_theme() {
+        let mut app = test_app(3, None);
+        app.active = 1;
+        app.tabs[1].spawn_cwd = Some("/tmp".into());
+
+        // Normal terminal focus on middle foreground tab with scrollback.
+        let s = app.menu_state_with_text_edit(false);
+        assert!(s.new_tab_enabled);
+        assert!(s.duplicate_tab_enabled);
+        assert!(s.toggle_background_enabled);
+        assert_eq!(s.toggle_background_title, "Send Tab to Background");
+        assert!(!s.peek_background_enabled);
+        assert_eq!(s.peek_background_title, "Peek Background Tab");
+        assert!(s.close_tab_enabled);
+        assert!(s.close_other_tabs_enabled);
+        assert!(s.close_tabs_to_right_enabled);
+        assert!(!s.cut_enabled);
+        assert!(!s.copy_enabled, "no selection yet");
+        assert!(s.paste_enabled);
+        assert!(s.select_all_enabled);
+        assert!(s.copy_path_enabled);
+        assert!(s.find_enabled);
+        assert!(!s.find_step_enabled);
+        assert!(s.clear_scrollback_enabled);
+        assert!(s.theme_enabled);
+        assert_eq!(s.active_theme, "tokyo-night");
+        assert!(s.scroll_to_top_enabled);
+        assert!(!s.scroll_to_bottom_enabled);
+        assert!(s.switch_tab_enabled);
+        assert!(s.move_tab_left_enabled);
+        assert!(s.move_tab_right_enabled);
+
+        // Selecting text enables Copy; scrolling up enables Scroll to Bottom.
+        assert!(app.select_all());
+        assert!(app.scroll_active_to_top());
+        let s = app.menu_state_with_text_edit(false);
+        assert!(s.copy_enabled);
+        assert!(!s.scroll_to_top_enabled);
+        assert!(s.scroll_to_bottom_enabled);
+
+        // Open search with matches enables Find Next / Previous.
+        app.focus_search();
+        app.tabs[1].search.focus_requested = false;
+        app.tabs[1].search.query = "sb0".into();
+        app.tabs[1].search.query_changed();
+        app.refresh_search();
+        assert!(app.menu_state_with_text_edit(false).find_step_enabled);
+        // Focused egui text edit enables Cut/Copy/Paste/Select All even without
+        // a terminal selection.
+        app.tabs[1].selection = None;
+        let s = app.menu_state_with_text_edit(true);
+        assert!(s.cut_enabled && s.copy_enabled && s.paste_enabled && s.select_all_enabled);
+
+        // Parking tab 2 enables Peek; peeking flips dynamic background titles
+        // and disables foreground-only actions.
+        app.park_tab(2);
+        assert!(app.menu_state_with_text_edit(false).peek_background_enabled);
+        app.toggle_peek_background();
+        let s = app.menu_state_with_text_edit(false);
+        assert_eq!(s.toggle_background_title, "Bring Tab to Foreground");
+        assert_eq!(s.peek_background_title, "Return to Foreground Tab");
+        assert!(!s.duplicate_tab_enabled);
+        assert!(!s.close_other_tabs_enabled);
+        assert!(!s.close_tabs_to_right_enabled);
+        assert!(!s.move_tab_left_enabled);
+        assert!(!s.move_tab_right_enabled);
+
+        // Settings modal disables tab/scroll/find/clear actions, while still
+        // allowing Cut/Copy/Paste/Select All when a settings text field has
+        // focus.
+        app.settings.open = true;
+        let s_modal = app.menu_state_with_text_edit(false);
+        assert!(!s_modal.new_tab_enabled);
+        assert!(!s_modal.close_tab_enabled);
+        assert!(!s_modal.find_enabled);
+        assert!(!s_modal.clear_scrollback_enabled);
+        assert!(!s_modal.cut_enabled && !s_modal.copy_enabled && !s_modal.paste_enabled);
+        let s_modal_edit = app.menu_state_with_text_edit(true);
+        assert!(
+            s_modal_edit.cut_enabled
+                && s_modal_edit.copy_enabled
+                && s_modal_edit.paste_enabled
+                && s_modal_edit.select_all_enabled
+        );
+    }
+
+    #[test]
+    fn select_all_covers_full_primary_buffer_and_visible_alt_screen_only() {
+        let mut app = test_app(1, None);
+        assert!(app.select_all());
+        assert_eq!(
+            app.tabs[0].selection,
+            Some(Selection {
+                anchor: CellPos { x: 0, y: 0 },
+                active: CellPos { x: 9, y: 4 },
+            })
+        );
+
+        app.tabs[0].terminal.feed(b"\x1b[?1049hALT");
+        assert!(app.tabs[0].terminal.is_alt());
+        assert!(app.select_all());
+        assert_eq!(
+            app.tabs[0].selection,
+            Some(Selection {
+                anchor: CellPos { x: 0, y: 2 },
+                active: CellPos { x: 9, y: 4 },
+            }),
+            "alt screen selects visible rows only, never hidden primary scrollback"
+        );
+    }
+
+    #[test]
+    fn clear_scrollback_rebases_selection_and_invalidates_search() {
+        let mut app = test_app(1, None);
+        // Selection entirely on the live screen (rows 2..=3 with 2 scrollback lines).
+        app.tabs[0].selection = Some(Selection {
+            anchor: CellPos { x: 1, y: 2 },
+            active: CellPos { x: 4, y: 3 },
+        });
+        app.focus_search();
+        app.tabs[0].search.focus_requested = false;
+        app.tabs[0].search.query = "sb0".into();
+        app.tabs[0].search.query_changed();
+        app.refresh_search();
+        assert_eq!(app.tabs[0].search.counter().1, 1);
+
+        assert!(app.clear_active_scrollback());
+        assert_eq!(app.tabs[0].terminal.grid().scrollback_len(), 0);
+        assert_eq!(
+            app.tabs[0].selection,
+            Some(Selection {
+                anchor: CellPos { x: 1, y: 0 },
+                active: CellPos { x: 4, y: 1 },
+            })
+        );
+        // Search immediately rescans on refresh without waiting for debounce.
+        app.refresh_search();
+        assert_eq!(app.tabs[0].search.counter().1, 0);
+
+        // Selection touching cleared scrollback is dropped cleanly.
+        app.tabs[0].terminal.feed(b"\r\na\r\nb\r\nc");
+        app.tabs[0].selection = Some(Selection {
+            anchor: CellPos { x: 0, y: 0 },
+            active: CellPos { x: 2, y: 2 },
+        });
+        assert!(app.clear_active_scrollback());
+        assert_eq!(app.tabs[0].selection, None);
+    }
+
+    #[test]
+    fn close_actions_ignore_key_repeat_and_return_exit_when_done() {
+        let mut app = test_app(2, None);
+        assert_eq!(
+            app.handle_menu_action(MenuAction::CloseTab, true),
+            MenuOutcome::Continue
+        );
+        assert_eq!(app.tabs.len(), 2, "key repeat must not close a tab");
+        assert_eq!(
+            app.handle_menu_action(MenuAction::CloseWindow, true),
+            MenuOutcome::Continue
+        );
+
+        assert_eq!(
+            app.handle_menu_action(MenuAction::CloseTab, false),
+            MenuOutcome::Continue
+        );
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(
+            app.handle_menu_action(MenuAction::CloseTab, false),
+            MenuOutcome::Exit
+        );
+        assert!(app.tabs.is_empty());
+
+        let mut app = test_app(2, None);
+        assert_eq!(
+            app.handle_menu_action(MenuAction::CloseWindow, false),
+            MenuOutcome::Exit
+        );
+    }
+
+    #[test]
+    fn settings_modal_blocks_terminal_menu_actions_but_allows_panels() {
+        let mut app = test_app(2, None);
+        app.settings.open = true;
+        assert_eq!(
+            app.handle_menu_action(MenuAction::CloseTab, false),
+            MenuOutcome::Continue
+        );
+        assert_eq!(app.tabs.len(), 2);
+        app.handle_menu_action(MenuAction::ClearScrollback, false);
+        assert_eq!(app.tabs[0].terminal.grid().scrollback_len(), 2);
+        app.handle_menu_action(MenuAction::Find, false);
+        assert!(!app.search_open());
+
+        app.handle_menu_action(MenuAction::OpenLogs, false);
+        assert!(app.logs.open);
+    }
+
+    #[test]
+    fn theme_selection_applies_live_and_respects_cli_override() {
+        let mut app = test_app(1, None);
+        assert_eq!(app.theme.name, "tokyo-night");
+        app.handle_menu_action(MenuAction::SelectTheme("vscode"), false);
+        assert_eq!(app.theme.name, "vscode");
+        assert_eq!(app.config.theme.name, "vscode");
+        assert!(
+            app.config_saver.deadline().is_some(),
+            "theme change queues ConfigSaver"
+        );
+
+        let mut cli_app = test_app(1, Some("tomorrow-night"));
+        assert!(!cli_app.menu_state_with_text_edit(false).theme_enabled);
+        assert_eq!(cli_app.theme.name, "tomorrow-night");
+        cli_app.handle_menu_action(MenuAction::SelectTheme("vscode"), false);
+        assert_eq!(cli_app.theme.name, "tomorrow-night");
+        assert_eq!(cli_app.config.theme.name, "tokyo-night");
+    }
+
+    #[test]
+    fn check_for_updates_opens_updates_section_and_ignores_unavailable() {
+        let mut app = test_app(1, None);
+        app.settings.update_status.check_button = CheckButtonState::Unavailable;
+        assert!(!app.menu_state_with_text_edit(false).check_updates_enabled);
+        app.handle_menu_action(MenuAction::CheckForUpdates, false);
+        assert!(!app.settings.open);
+
+        // Busy (in-progress check): opens Settings → Updates without spawning
+        // any network job.
+        app.update
+            .apply_event(crate::update::state::Event::CheckStarted);
+        app.settings.update_status = app.update.status_view();
+        assert_eq!(
+            app.settings.update_status.check_button,
+            CheckButtonState::Busy
+        );
+        assert!(!app.update.can_check());
+        assert!(app.menu_state_with_text_edit(false).check_updates_enabled);
+        app.handle_menu_action(MenuAction::CheckForUpdates, false);
+        assert!(app.settings.open);
+        assert_eq!(app.settings.section, SettingsSection::Updates);
+    }
+
+    #[test]
+    fn shell_view_and_window_menu_actions_route_to_tab_and_scroll_operations() {
+        let mut app = test_app(4, None);
+        app.active = 1;
+
+        // Tab navigation and reordering.
+        app.handle_menu_action(MenuAction::NextTab, false);
+        assert_eq!(app.tabs[app.active].id, 2);
+        app.handle_menu_action(MenuAction::PreviousTab, false);
+        assert_eq!(app.tabs[app.active].id, 1);
+        app.handle_menu_action(MenuAction::MoveTabLeft, false);
+        assert_eq!(app.active, 0);
+        assert_eq!(app.tabs[0].id, 1);
+        app.handle_menu_action(MenuAction::MoveTabRight, false);
+        assert_eq!(app.active, 1);
+        assert_eq!(app.tabs[1].id, 1);
+
+        // Background park / peek / unpark.
+        app.handle_menu_action(MenuAction::ToggleBackgroundTab, false);
+        assert_eq!(app.background_count(), 1);
+        assert!(!app.is_peeking());
+        app.handle_menu_action(MenuAction::TogglePeekBackground, false);
+        assert!(app.is_peeking());
+        assert_eq!(app.tabs[app.active].id, 1);
+        app.handle_menu_action(MenuAction::ToggleBackgroundTab, false);
+        assert!(!app.is_peeking());
+        assert_eq!(app.background_count(), 0);
+
+        // Bulk foreground closes.
+        app.active = 1;
+        app.handle_menu_action(MenuAction::CloseTabsToRight, false);
+        assert_eq!(app.foreground_count(), 2);
+        app.handle_menu_action(MenuAction::CloseOtherTabs, false);
+        assert_eq!(app.foreground_count(), 1);
+
+        // Scroll and Find navigation.
+        app.handle_menu_action(MenuAction::ScrollToTop, false);
+        assert_eq!(app.tabs[0].terminal.scroll_offset(), 2);
+        app.handle_menu_action(MenuAction::ScrollToBottom, false);
+        assert_eq!(app.tabs[0].terminal.scroll_offset(), 0);
+
+        app.handle_menu_action(MenuAction::Find, false);
+        assert!(app.search_open());
+        app.tabs[0].search.focus_requested = false;
+        app.tabs[0].search.query = "l".into();
+        app.tabs[0].search.query_changed();
+        app.refresh_search();
+        let (first, total) = app.tabs[0].search.counter();
+        assert!(total >= 2);
+        app.handle_menu_action(MenuAction::FindNext, false);
+        assert_ne!(app.tabs[0].search.counter().0, first);
+        app.handle_menu_action(MenuAction::FindPrevious, false);
+        assert_eq!(app.tabs[0].search.counter().0, first);
+    }
+}

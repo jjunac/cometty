@@ -220,6 +220,14 @@ headless tests:
 
 - Keyboard: terminal Tab/arrows/Enter; dead-key/IME commits before/after search,
   log filters, and settings; no invisible text field retaining focus.
+- macOS menu bar: open **Cometty**, **Shell**, **Edit**, **View**, **Window**,
+  and **Help**; verify Help search finds commands and Window lists system tiling
+  items; test `⌘C`/`⌘V`/`⌘X`/`⌘A` inside the Find bar, Settings inputs, Logs
+  filter, and terminal (primary + alt screen); verify holding `⌘W` does not
+  cascade-close tabs, `⇧⌘W` closes the window and saves the session, `⌘K` clears
+  scrollback (disabled in `vim`), clicking the active **View → Theme** keeps its
+  checkmark, **Cometty → Check for Updates…** opens Settings → Updates, and
+  editing an `[input]` shortcut updates menu accelerators live.
 - Search: open/re-focus, navigation without losing query focus, smart case,
   Unicode-wide highlights, eviction while streaming, close and resume typing.
 - Mouse/chrome: selection/word/line dragging, scrollbar fade and stationary idle,

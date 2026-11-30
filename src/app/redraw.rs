@@ -383,6 +383,7 @@ impl App {
             self.apply_settings_changes(before);
             self.save_config_from_settings();
         }
+        self.sync_menu(false);
     }
 }
 
