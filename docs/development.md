@@ -43,11 +43,14 @@ current branch into a published release, in numbered steps:
   `vX.Y.Z` tag (grouping `feat`, `fix`/`revert`, `perf`/`mem`, breaking changes,
   and a collapsed `<details>` Maintenance section for `refactor`/`docs`/`build`/
   `ci`/`chore`/`test`/`style`), refusing if there are no new commits,
-- renders the release notes in a framed terminal Markdown preview, asks for the
-  next version (auto-suggesting from Conventional Commits: `feat` → minor,
-  breaking → major on `>=1.0.0` or minor on `0.x`, else patch;
-  `RELEASE_BUMP=patch|minor|major` or `RELEASE_VERSION=X.Y.Z` overrides it),
-  and immediately shows a compact summary before asking for confirmation
+- renders the release notes in a framed terminal Markdown preview, presents an
+  interactive version picker (`1. Major`, `2. Minor`, `3. Patch`, `4. Other:`
+  with arrow-key/`1`–`4` selection and inline custom typing on `Other`,
+  pre-selecting the Conventional Commits suggestion: `feat` → minor, breaking →
+  major on `>=1.0.0` or minor on `0.x`, else patch;
+  `RELEASE_BUMP=patch|minor|major` or `RELEASE_VERSION=X.Y.Z` overrides it, with
+  a numbered fallback when `TERM=dumb`), and immediately shows a compact summary
+  before asking for confirmation
   (`[y/N/e]`, where `e` opens the notes in `$EDITOR` and re-renders the preview;
   non-TTY runs require both `RELEASE_VERSION=X.Y.Z` and `RELEASE_YES=1`),
 - writes the version to `Cargo.toml` and refreshes `Cargo.lock` offline via

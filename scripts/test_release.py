@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 from pathlib import Path
+import io
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+
+try:
+    import pty
+    import termios
+except ImportError:
+    pty = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
@@ -351,6 +360,333 @@ class MarkdownRendererTests(unittest.TestCase):
             "https://github.com/jjunac/cometty/compare/v0.2.0...v0.3.0",
             url_lines[0],
         )
+
+
+class VersionPickerTests(unittest.TestCase):
+    @staticmethod
+    def _validator(
+        current: tuple[int, int, int] = (0, 2, 0),
+        existing_tags: set[str] | None = None,
+    ):
+        tags = existing_tags or set()
+
+        def validate(candidate: str) -> str | None:
+            parsed = release.parse_version(candidate)
+            if parsed is None:
+                return f"version must be canonical X.Y.Z without leading zeros: {candidate}"
+            if parsed <= current:
+                return f"new version {candidate} must be greater than {release.format_version(current)}"
+            if f"v{candidate}" in tags:
+                return f"tag already exists locally: v{candidate}"
+            return None
+
+        return validate
+
+    @staticmethod
+    def _decode_stream(data: bytes) -> list[release.Key]:
+        idx = 0
+
+        def read_byte() -> bytes:
+            nonlocal idx
+            if idx >= len(data):
+                return b""
+            b = data[idx : idx + 1]
+            idx += 1
+            return b
+
+        def has_more(_timeout: float) -> bool:
+            return idx < len(data)
+
+        keys: list[release.Key] = []
+        while idx < len(data):
+            keys.append(release.decode_key(read_byte, has_more))
+        return keys
+
+    def test_build_version_options_and_preselection(self) -> None:
+        validate = self._validator((0, 2, 0), existing_tags={"v0.3.0"})
+        options, idx = release.build_version_options(
+            (0, 2, 0), "minor", "auto: minor", validate
+        )
+        self.assertEqual(idx, 1)
+        self.assertEqual(
+            [(o.kind, o.version, o.badge) for o in options],
+            [
+                ("major", "1.0.0", None),
+                ("minor", "0.3.0", "auto: minor"),
+                ("patch", "0.2.1", None),
+                ("other", None, None),
+            ],
+        )
+        self.assertIsNone(options[0].unavailable)
+        self.assertIn("tag already exists", options[1].unavailable or "")
+
+        _, major_idx = release.build_version_options(
+            (1, 0, 0), "major", "--bump major", self._validator((1, 0, 0))
+        )
+        _, patch_idx = release.build_version_options(
+            (1, 0, 0), "patch", "auto: patch", self._validator((1, 0, 0))
+        )
+        self.assertEqual(major_idx, 0)
+        self.assertEqual(patch_idx, 2)
+
+    def test_decode_key_sequences(self) -> None:
+        self.assertEqual(
+            self._decode_stream(
+                b"\x1b[A\x1b[B\x1b[C\x1b[D\x1b[1;2A\x1bOA\x1bOB\x1bOC\x1bOD"
+            ),
+            ["UP", "DOWN", "RIGHT", "LEFT", "UP", "UP", "DOWN", "RIGHT", "LEFT"],
+        )
+        self.assertEqual(
+            self._decode_stream(b"\x1b[H\x1b[F\x1b[1~\x1b[4~\x1b[3~\x1b[5~\x1b[<0;10;5M"),
+            ["HOME", "END", "HOME", "END", "DELETE", "IGNORE", "IGNORE"],
+        )
+        self.assertEqual(
+            self._decode_stream(b"\x1b\x7f\x15\x01\x05\x7f\x08\r\n\x03\x04"),
+            [
+                "CLEAR",
+                "CLEAR",
+                "HOME",
+                "END",
+                "BACKSPACE",
+                "BACKSPACE",
+                "ENTER",
+                "ENTER",
+                "SIGINT",
+                "EOF",
+            ],
+        )
+        # Bare ESC when no trailing byte arrives.
+        self.assertEqual(self._decode_stream(b"\x1b"), ["ESC"])
+        # Printable ASCII plus UTF-8 multibyte drained cleanly.
+        self.assertEqual(
+            self._decode_stream(b"1.2\xc3\xa93"),
+            [("CHAR", "1"), ("CHAR", "."), ("CHAR", "2"), "IGNORE", ("CHAR", "3")],
+        )
+
+    def test_picker_navigation_shortcuts_and_abort(self) -> None:
+        validate = self._validator((0, 2, 0))
+        options, idx = release.build_version_options(
+            (0, 2, 0), "minor", "auto: minor", validate
+        )
+        # Immediate Enter accepts the pre-selected suggestion.
+        state = release.VersionPickerState(options=options, index=idx)
+        self.assertEqual(state.handle_key("ENTER", validate), ("0.3.0", "minor"))
+
+        # Arrow wrap-around and j/k/1-4 shortcuts on preset rows.
+        state = release.VersionPickerState(options=options, index=0)
+        state.handle_key("UP", validate)
+        self.assertEqual(state.index, 3)  # wraps Major -> Other
+        state.handle_key("DOWN", validate)
+        self.assertEqual(state.index, 0)  # wraps Other -> Major
+        state.handle_key(("CHAR", "j"), validate)
+        self.assertEqual(state.index, 1)
+        state.handle_key(("CHAR", "k"), validate)
+        self.assertEqual(state.index, 0)
+        state.handle_key(("CHAR", "3"), validate)
+        self.assertEqual(state.index, 2)
+        self.assertEqual(state.handle_key("ENTER", validate), ("0.2.1", "patch"))
+
+        # Esc, EOF, and q (on preset row) abort cleanly; Ctrl-C raises KeyboardInterrupt.
+        for abort_key in ("ESC", "EOF", ("CHAR", "q")):
+            s = release.VersionPickerState(options=options, index=1)
+            with self.assertRaises(release.ReleaseError):
+                s.handle_key(abort_key, validate)
+        with self.assertRaises(KeyboardInterrupt):
+            release.VersionPickerState(options=options, index=1).handle_key(
+                "SIGINT", validate
+            )
+
+    def test_picker_inline_other_editing_and_validation(self) -> None:
+        validate = self._validator((0, 2, 0), existing_tags={"v0.3.0"})
+        options, idx = release.build_version_options(
+            (0, 2, 0), "minor", "auto: minor", validate
+        )
+        state = release.VersionPickerState(options=options, index=idx)
+
+        # Confirming a colliding preset keeps the picker open and surfaces the error.
+        self.assertIsNone(state.handle_key("ENTER", validate))
+        self.assertIn("tag already exists", state.error or "")
+
+        # Jump to row 4 via '4'; error clears.
+        state.handle_key(("CHAR", "4"), validate)
+        self.assertTrue(state.on_other)
+        self.assertIsNone(state.error)
+
+        # Empty Enter on Other asks for a version.
+        self.assertIsNone(state.handle_key("ENTER", validate))
+        self.assertIn("X.Y.Z", state.error or "")
+
+        # On row 4, digits 1-4 and letters j/k/q insert into text rather than navigating.
+        for ch in "1.2.34jq":
+            state.handle_key(("CHAR", ch), validate)
+        self.assertTrue(state.on_other)
+        self.assertEqual(state.custom_text, "1.2.34jq")
+        # Invalid string reports error on Enter.
+        self.assertIsNone(state.handle_key("ENTER", validate))
+        self.assertIn("canonical", state.error or "")
+
+        # Edit in place with backspace, arrows, delete, home/end, and clear.
+        state.handle_key("BACKSPACE", validate)
+        state.handle_key("BACKSPACE", validate)
+        self.assertEqual(state.custom_text, "1.2.34")
+        state.handle_key("LEFT", validate)
+        state.handle_key("DELETE", validate)
+        self.assertEqual(state.custom_text, "1.2.3")
+        state.handle_key("HOME", validate)
+        state.handle_key("DELETE", validate)
+        state.handle_key(("CHAR", "2"), validate)
+        self.assertEqual(state.custom_text, "2.2.3")
+        state.handle_key("END", validate)
+
+        # Moving away and back preserves typed text.
+        state.handle_key("UP", validate)
+        self.assertEqual(state.index, 2)
+        state.handle_key("DOWN", validate)
+        self.assertEqual(state.index, 3)
+        self.assertEqual(state.custom_text, "2.2.3")
+        self.assertEqual(state.handle_key("ENTER", validate), ("2.2.3", "custom"))
+
+        # Ctrl-U clears the inline field.
+        state.handle_key("CLEAR", validate)
+        self.assertEqual(state.custom_text, "")
+        self.assertEqual(state.custom_cursor, 0)
+
+    def test_picker_render_plain_colored_and_width_capped(self) -> None:
+        validate = self._validator((0, 2, 0), existing_tags={"v0.3.0"})
+        options, idx = release.build_version_options(
+            (0, 2, 0), "minor", "auto: minor", validate
+        )
+        state = release.VersionPickerState(options=options, index=idx)
+
+        plain_lines = state.render_lines(
+            "0.2.0", release.Palette(enabled=False), max_width=80
+        )
+        joined_plain = "\n".join(plain_lines)
+        self.assertNotIn("\033[", joined_plain)
+        self.assertIn("▸ 2. Minor  0.3.0  (auto: minor)  (tag exists)", joined_plain)
+        self.assertIn("4. Other: custom (X.Y.Z)", joined_plain)
+
+        # Highlight Other with inline text, cursor in middle, and an error line.
+        state.index = 3
+        state.custom_text = "0.4.0"
+        state.custom_cursor = 2
+        state.error = "a deliberately long validation error message for truncation testing"
+        color_lines = state.render_lines(
+            "0.2.0", release.Palette(enabled=True), max_width=36
+        )
+        for line in color_lines:
+            self.assertLessEqual(release._visible_len(line), 36)
+        self.assertTrue(any("\033[7m" in line for line in color_lines))
+        self.assertTrue(any("error:" in release.ANSI_ESCAPE_RE.sub("", line) for line in color_lines))
+
+    def test_select_version_fallback(self) -> None:
+        validate = self._validator((0, 2, 0))
+        options, idx = release.build_version_options(
+            (0, 2, 0), "minor", "auto: minor", validate
+        )
+        palette = release.Palette(enabled=False)
+
+        def run_fallback(answers: list[str]) -> tuple[tuple[str, str], list[str]]:
+            it = iter(answers)
+            errors: list[str] = []
+            res = release.select_version_fallback(
+                "0.2.0",
+                options,
+                idx,
+                palette,
+                validate,
+                input_fn=lambda _prompt: next(it),
+                print_fn=lambda _line: None,
+                error_fn=errors.append,
+            )
+            return res, errors
+
+        self.assertEqual(run_fallback([""])[0], ("0.3.0", "minor"))
+        self.assertEqual(run_fallback(["1"])[0], ("1.0.0", "major"))
+        self.assertEqual(run_fallback(["3"])[0], ("0.2.1", "patch"))
+        self.assertEqual(run_fallback(["4", "0.5.0"])[0], ("0.5.0", "custom"))
+        self.assertEqual(run_fallback(["0.9.0"])[0], ("0.9.0", "custom"))
+        res, errs = run_fallback(["bad", "0.1.0", "4", "", "0.4.0"])
+        self.assertEqual(res, ("0.4.0", "custom"))
+        self.assertEqual(len(errs), 2)
+
+    @unittest.skipIf(pty is None or termios is None, "POSIX PTY required")
+    def test_select_version_tty_on_real_pty(self) -> None:
+        assert pty is not None and termios is not None
+        validate = self._validator((0, 2, 0))
+        options, idx = release.build_version_options(
+            (0, 2, 0), "minor", "auto: minor", validate
+        )
+        palette = release.Palette(enabled=True)
+
+        class FeedingStream(io.StringIO):
+            def __init__(self, master_fd: int, chunks: list[bytes]) -> None:
+                super().__init__()
+                self._master_fd = master_fd
+                self._chunks = list(chunks)
+
+            def flush(self) -> None:
+                super().flush()
+                if self._chunks:
+                    os.write(self._master_fd, self._chunks.pop(0))
+
+        # Navigate Minor -> Patch -> Other, trigger empty-Other error (7 lines),
+        # then type 0.9.0 (shrinks back to 6 lines) and press Enter.
+        lflag_mask = termios.ICANON | termios.ECHO | termios.ISIG
+        master_fd, slave_fd = pty.openpty()
+        try:
+            attrs_before = termios.tcgetattr(slave_fd)
+            out = FeedingStream(
+                master_fd,
+                [b"\x1b[B", b"\x1b[B", b"\r", b"0", b".", b"9", b".", b"0", b"\r"],
+            )
+            result = release.select_version_tty(
+                "0.2.0",
+                options,
+                idx,
+                palette,
+                validate,
+                stdin_fd=slave_fd,
+                out=out,
+                width_fn=lambda: 80,
+            )
+            attrs_after = termios.tcgetattr(slave_fd)
+            self.assertEqual(result, ("0.9.0", "custom"))
+            self.assertEqual(attrs_before[3] & lflag_mask, attrs_after[3] & lflag_mask)
+            self.assertEqual(attrs_before[6], attrs_after[6])
+            rendered = out.getvalue()
+            self.assertIn("\033[?25l", rendered)
+            self.assertIn("\033[?25h", rendered)
+            self.assertIn("enter a custom version", rendered)
+            self.assertIn("\033[7A", rendered)
+            self.assertIn("\033[6A\r\033[J", rendered)
+        finally:
+            os.close(master_fd)
+            os.close(slave_fd)
+
+        # Bare Esc aborts cleanly and still restores termios and cursor visibility.
+        master_fd, slave_fd = pty.openpty()
+        try:
+            attrs_before = termios.tcgetattr(slave_fd)
+            out = FeedingStream(master_fd, [b"\x1b"])
+            with self.assertRaises(release.ReleaseError):
+                release.select_version_tty(
+                    "0.2.0",
+                    options,
+                    idx,
+                    palette,
+                    validate,
+                    stdin_fd=slave_fd,
+                    out=out,
+                    width_fn=lambda: 80,
+                )
+            attrs_after = termios.tcgetattr(slave_fd)
+            self.assertEqual(attrs_before[3] & lflag_mask, attrs_after[3] & lflag_mask)
+            self.assertEqual(attrs_before[6], attrs_after[6])
+            self.assertIn("\033[?25h", out.getvalue())
+        finally:
+            os.close(master_fd)
+            os.close(slave_fd)
 
 
 if __name__ == "__main__":

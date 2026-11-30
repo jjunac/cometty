@@ -12,9 +12,11 @@ Changelog usage:
                                  [--repo-url URL] [--output PATH] [--raw]
 
 Defaults (release mode):
-  --bump auto      suggest patch/minor/major from Conventional Commits since
-                   the last release tag (Enter accepts the suggestion)
-  --version X.Y.Z  release X.Y.Z without the version prompt (with --yes when
+  --bump auto      pre-select patch/minor/major in the interactive version
+                   picker from Conventional Commits since the last release tag
+                   (arrow keys or 1-4 choose, 4 lets you type a custom version
+                   inline, Enter accepts)
+  --version X.Y.Z  release X.Y.Z without the version picker (with --yes when
                    stdin is not a terminal)
   --remote origin  remote the branch must match and the release is pushed to
   verify           run `make verify` before committing (Cargo.lock is still
@@ -45,12 +47,31 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import (
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    TextIO,
+    Tuple,
+    Union,
+)
 
 try:
     import readline  # noqa: F401  # enables line editing in input()
 except ImportError:
     pass
+
+try:
+    import select
+    import termios
+    import tty
+except ImportError:
+    select = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,10 +111,12 @@ class Palette:
         self.dim = "\033[2m" if enabled else ""
         self.italic = "\033[3m" if enabled else ""
         self.underline = "\033[4m" if enabled else ""
+        self.reverse = "\033[7m" if enabled else ""
         self.strike = "\033[9m" if enabled else ""
         self.no_bold_dim = "\033[22m" if enabled else ""
         self.no_italic = "\033[23m" if enabled else ""
         self.no_underline = "\033[24m" if enabled else ""
+        self.no_reverse = "\033[27m" if enabled else ""
         self.no_strike = "\033[29m" if enabled else ""
         self.fg_reset = "\033[39m" if enabled else ""
         self.red = "\033[31m" if enabled else ""
@@ -135,6 +158,42 @@ def terminal_width(
 
 def _visible_len(text: str) -> int:
     return len(ANSI_ESCAPE_RE.sub("", text))
+
+
+def _truncate_ansi(text: str, max_width: int) -> str:
+    """Truncate ANSI-styled text to at most `max_width` visible characters."""
+    if max_width <= 0:
+        return ""
+    if _visible_len(text) <= max_width:
+        return text
+    limit = max_width - 1 if max_width > 1 else max_width
+    out: List[str] = []
+    visible = 0
+    saw_ansi = False
+    pos = 0
+    for m in ANSI_ESCAPE_RE.finditer(text):
+        chunk = text[pos : m.start()]
+        if chunk:
+            take = min(len(chunk), limit - visible)
+            if take > 0:
+                out.append(chunk[:take])
+                visible += take
+            if visible >= limit:
+                break
+        out.append(m.group(0))
+        saw_ansi = True
+        pos = m.end()
+    if visible < limit and pos < len(text):
+        chunk = text[pos:]
+        take = min(len(chunk), limit - visible)
+        if take > 0:
+            out.append(chunk[:take])
+            visible += take
+    if max_width > 1:
+        out.append("…")
+    if saw_ansi:
+        out.append("\033[0m")
+    return "".join(out)
 
 
 def _update_sgr_state(active: List[str], esc: str) -> None:
@@ -1143,6 +1202,543 @@ def watch_release_workflow(tag: str, ui: Reporter) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Interactive version picker (stdlib-only inline TTY selector + fallback)
+# ---------------------------------------------------------------------------
+
+Key = Union[str, Tuple[str, str]]
+MAX_CUSTOM_VERSION_LEN = 48
+
+
+@dataclass(frozen=True)
+class VersionOption:
+    kind: str  # "major" | "minor" | "patch" | "other"
+    label: str  # "Major" | "Minor" | "Patch" | "Other"
+    version: Optional[str]
+    badge: Optional[str] = None
+    unavailable: Optional[str] = None
+
+
+def build_version_options(
+    current_ver: Tuple[int, int, int],
+    effective_bump: str,
+    hint: str,
+    validate: Callable[[str], Optional[str]],
+) -> Tuple[List[VersionOption], int]:
+    """Build the 4 bump choices and return (options, initially_selected_index)."""
+    options: List[VersionOption] = []
+    initial_index = 0
+    for idx, (kind, label) in enumerate(
+        (("major", "Major"), ("minor", "Minor"), ("patch", "Patch"))
+    ):
+        ver = format_version(bump_version(current_ver, kind))
+        badge = hint if kind == effective_bump else None
+        if kind == effective_bump:
+            initial_index = idx
+        options.append(
+            VersionOption(
+                kind=kind,
+                label=label,
+                version=ver,
+                badge=badge,
+                unavailable=validate(ver),
+            )
+        )
+    options.append(VersionOption(kind="other", label="Other", version=None))
+    return options, initial_index
+
+
+def decode_key(
+    read_byte: Callable[[], bytes],
+    has_more: Callable[[float], bool],
+) -> Key:
+    """Decode one keypress from a raw/cbreak byte stream."""
+    b = read_byte()
+    if not b:
+        return "EOF"
+    if b == b"\x03":
+        return "SIGINT"
+    if b == b"\x04":
+        return "EOF"
+    if b in (b"\r", b"\n"):
+        return "ENTER"
+    if b in (b"\x7f", b"\x08"):
+        return "BACKSPACE"
+    if b == b"\x01":
+        return "HOME"
+    if b == b"\x05":
+        return "END"
+    if b == b"\x15":
+        return "CLEAR"
+    if b == b"\x1b":
+        if not has_more(0.05):
+            return "ESC"
+        nxt = read_byte()
+        if not nxt:
+            return "ESC"
+        if nxt == b"[":
+            seq = bytearray()
+            for _ in range(32):
+                if not has_more(0.02):
+                    break
+                ch = read_byte()
+                if not ch:
+                    break
+                seq.extend(ch)
+                if 0x40 <= ch[0] <= 0x7E:
+                    break
+            csi = seq.decode("ascii", errors="ignore")
+            if not csi:
+                return "IGNORE"
+            final = csi[-1]
+            params = csi[:-1]
+            if params == "" or all(ch in "0123456789;" for ch in params):
+                if final == "A":
+                    return "UP"
+                if final == "B":
+                    return "DOWN"
+                if final == "C":
+                    return "RIGHT"
+                if final == "D":
+                    return "LEFT"
+                if final == "H":
+                    return "HOME"
+                if final == "F":
+                    return "END"
+                if final == "~":
+                    first_param = params.split(";", 1)[0]
+                    if first_param == "3":
+                        return "DELETE"
+                    if first_param in ("1", "7"):
+                        return "HOME"
+                    if first_param in ("4", "8"):
+                        return "END"
+            return "IGNORE"
+        if nxt == b"O":
+            if not has_more(0.02):
+                return "IGNORE"
+            ch = read_byte()
+            return {
+                b"A": "UP",
+                b"B": "DOWN",
+                b"C": "RIGHT",
+                b"D": "LEFT",
+                b"H": "HOME",
+                b"F": "END",
+            }.get(ch, "IGNORE")
+        if nxt in (b"\x7f", b"\x08"):
+            return "CLEAR"
+        return "IGNORE"
+
+    code = b[0]
+    if 0x20 <= code <= 0x7E:
+        return ("CHAR", chr(code))
+    # Drain remaining bytes of any UTF-8 multi-byte sequence so they aren't misread.
+    if code >= 0xC0:
+        extra = 1 if code < 0xE0 else (2 if code < 0xF0 else 3)
+        for _ in range(extra):
+            if not has_more(0.01):
+                break
+            read_byte()
+    return "IGNORE"
+
+
+@dataclass
+class VersionPickerState:
+    """Pure state machine for the inline 4-row version selector."""
+
+    options: List[VersionOption]
+    index: int
+    custom_text: str = ""
+    custom_cursor: int = 0
+    error: Optional[str] = None
+
+    @property
+    def current_option(self) -> VersionOption:
+        return self.options[self.index]
+
+    @property
+    def on_other(self) -> bool:
+        return self.current_option.kind == "other"
+
+    def handle_key(
+        self, key: Key, validate: Callable[[str], Optional[str]]
+    ) -> Optional[Tuple[str, str]]:
+        """Process one decoded key; return (version, kind) on valid confirm."""
+        if key == "SIGINT":
+            raise KeyboardInterrupt
+        if key in ("ESC", "EOF"):
+            raise ReleaseError("aborted by user")
+        if key == "IGNORE":
+            return None
+
+        if key == "UP":
+            self.index = (self.index - 1) % len(self.options)
+            self.error = None
+            return None
+        if key == "DOWN":
+            self.index = (self.index + 1) % len(self.options)
+            self.error = None
+            return None
+
+        if key == "ENTER":
+            if self.on_other:
+                candidate = self.custom_text.strip()
+                if not candidate:
+                    self.error = "enter a custom version in X.Y.Z format"
+                    return None
+                problem = validate(candidate)
+                if problem:
+                    self.error = problem
+                    return None
+                return (candidate, "custom")
+            opt = self.current_option
+            assert opt.version is not None
+            problem = validate(opt.version)
+            if problem:
+                self.error = problem
+                return None
+            return (opt.version, opt.kind)
+
+        if self.on_other:
+            if key == "LEFT":
+                if self.custom_cursor > 0:
+                    self.custom_cursor -= 1
+                self.error = None
+            elif key == "RIGHT":
+                if self.custom_cursor < len(self.custom_text):
+                    self.custom_cursor += 1
+                self.error = None
+            elif key == "HOME":
+                self.custom_cursor = 0
+                self.error = None
+            elif key == "END":
+                self.custom_cursor = len(self.custom_text)
+                self.error = None
+            elif key == "BACKSPACE":
+                if self.custom_cursor > 0:
+                    self.custom_text = (
+                        self.custom_text[: self.custom_cursor - 1]
+                        + self.custom_text[self.custom_cursor :]
+                    )
+                    self.custom_cursor -= 1
+                self.error = None
+            elif key == "DELETE":
+                if self.custom_cursor < len(self.custom_text):
+                    self.custom_text = (
+                        self.custom_text[: self.custom_cursor]
+                        + self.custom_text[self.custom_cursor + 1 :]
+                    )
+                self.error = None
+            elif key == "CLEAR":
+                self.custom_text = ""
+                self.custom_cursor = 0
+                self.error = None
+            elif isinstance(key, tuple) and key[0] == "CHAR":
+                ch = key[1]
+                if ch != " " and len(self.custom_text) < MAX_CUSTOM_VERSION_LEN:
+                    self.custom_text = (
+                        self.custom_text[: self.custom_cursor]
+                        + ch
+                        + self.custom_text[self.custom_cursor :]
+                    )
+                    self.custom_cursor += 1
+                    self.error = None
+            return None
+
+        if isinstance(key, tuple) and key[0] == "CHAR":
+            ch = key[1]
+            if ch == "k":
+                self.index = (self.index - 1) % len(self.options)
+                self.error = None
+            elif ch == "j":
+                self.index = (self.index + 1) % len(self.options)
+                self.error = None
+            elif ch == "q":
+                raise ReleaseError("aborted by user")
+            elif ch in ("1", "2", "3", "4"):
+                target = int(ch) - 1
+                if target < len(self.options):
+                    self.index = target
+                    self.error = None
+        return None
+
+    def render_lines(
+        self, current_str: str, palette: Palette, max_width: int = 84
+    ) -> List[str]:
+        """Render the picker as single-row lines capped to `max_width`."""
+        c = palette
+        lines: List[str] = [
+            f"  {c.bold}Next version{c.reset} {c.dim}(current {current_str}){c.reset}:"
+        ]
+        for idx, opt in enumerate(self.options):
+            num = idx + 1
+            selected = idx == self.index
+            if opt.kind == "other":
+                if selected:
+                    before = self.custom_text[: self.custom_cursor]
+                    after = self.custom_text[self.custom_cursor :]
+                    if c.enabled:
+                        if after:
+                            field = (
+                                f"{c.bold}{before}{c.reverse}{after[0]}"
+                                f"{c.no_reverse}{after[1:]}{c.reset}"
+                            )
+                        elif before:
+                            field = (
+                                f"{c.bold}{before}{c.reverse} "
+                                f"{c.no_reverse}{c.reset}"
+                            )
+                        else:
+                            field = (
+                                f"{c.reverse} {c.no_reverse}"
+                                f"{c.dim}X.Y.Z{c.reset}"
+                            )
+                    else:
+                        if self.custom_text:
+                            field = f"{before}|{after}"
+                        else:
+                            field = "| (X.Y.Z)"
+                    line = (
+                        f"  {c.cyan}{c.bold}▸ {num}. {opt.label}:{c.reset} "
+                        f"{field}"
+                    )
+                else:
+                    detail = (
+                        self.custom_text
+                        if self.custom_text
+                        else f"{c.dim}custom (X.Y.Z){c.reset}"
+                    )
+                    line = f"    {c.dim}{num}.{c.reset} {opt.label}: {detail}"
+            else:
+                badge_part = f"  {c.dim}({opt.badge}){c.reset}" if opt.badge else ""
+                if opt.unavailable:
+                    short_note = (
+                        "tag exists"
+                        if "tag" in opt.unavailable.lower()
+                        else "unavailable"
+                    )
+                    if selected:
+                        line = (
+                            f"  {c.cyan}{c.bold}▸ {num}. {opt.label}{c.reset}  "
+                            f"{c.dim}{opt.version}{c.reset}{badge_part}  "
+                            f"{c.red}({short_note}){c.reset}"
+                        )
+                    else:
+                        line = (
+                            f"    {c.dim}{num}.{c.reset} {opt.label}  "
+                            f"{c.dim}{opt.version}{c.reset}{badge_part}  "
+                            f"{c.dim}{c.red}({short_note}){c.reset}"
+                        )
+                elif selected:
+                    line = (
+                        f"  {c.cyan}{c.bold}▸ {num}. {opt.label}  "
+                        f"{opt.version}{c.reset}{badge_part}"
+                    )
+                else:
+                    line = (
+                        f"    {c.dim}{num}.{c.reset} {opt.label}  "
+                        f"{opt.version}{badge_part}"
+                    )
+            lines.append(line)
+
+        if self.on_other:
+            hint_line = (
+                f"  {c.dim}Type X.Y.Z · ↑/↓ to switch · "
+                f"Enter to confirm · Esc to abort{c.reset}"
+            )
+        else:
+            hint_line = (
+                f"  {c.dim}↑/↓ or 1-4 to choose · "
+                f"Enter to confirm · Esc to abort{c.reset}"
+            )
+        lines.append(hint_line)
+
+        if self.error:
+            lines.append(f"  {c.red}{c.bold}error:{c.reset} {self.error}")
+
+        return [_truncate_ansi(line, max_width) for line in lines]
+
+
+def _can_use_tty_picker() -> bool:
+    return (
+        termios is not None
+        and tty is not None
+        and select is not None
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and os.environ.get("TERM") != "dumb"
+    )
+
+
+def select_version_tty(
+    current_str: str,
+    options: List[VersionOption],
+    initial_index: int,
+    palette: Palette,
+    validate: Callable[[str], Optional[str]],
+    *,
+    stdin_fd: Optional[int] = None,
+    out: Optional[TextIO] = None,
+    width_fn: Optional[Callable[[], int]] = None,
+) -> Tuple[str, str]:
+    """Run the inline arrow-key version selector on a real POSIX TTY."""
+    assert termios is not None and tty is not None and select is not None
+    fd = sys.stdin.fileno() if stdin_fd is None else stdin_fd
+    stream = sys.stdout if out is None else out
+    get_width = (
+        width_fn
+        if width_fn is not None
+        else lambda: max(20, shutil.get_terminal_size((84, 24)).columns - 1)
+    )
+
+    def read_byte() -> bytes:
+        return os.read(fd, 1)
+
+    def has_more(timeout: float) -> bool:
+        ready, _, _ = select.select([fd], [], [], timeout)
+        return bool(ready)
+
+    state = VersionPickerState(options=options, index=initial_index)
+    old_attrs = termios.tcgetattr(fd)
+    prev_lines = 0
+    try:
+        tty.setcbreak(fd)
+        stream.write("\033[?25l")
+        while True:
+            lines = state.render_lines(
+                current_str, palette, max_width=get_width()
+            )
+            buf: List[str] = []
+            if prev_lines > 0:
+                buf.append(f"\033[{prev_lines}A")
+            for line in lines:
+                buf.append(f"\r\033[2K{line}\n")
+            if len(lines) < prev_lines:
+                buf.append("\r\033[J")
+            stream.write("".join(buf))
+            stream.flush()
+            prev_lines = len(lines)
+
+            key = decode_key(read_byte, has_more)
+            result = state.handle_key(key, validate)
+            if result is not None:
+                if prev_lines > 0:
+                    stream.write(f"\033[{prev_lines}A\r\033[J")
+                    stream.flush()
+                return result
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        stream.write("\033[?25h")
+        stream.flush()
+
+
+def select_version_fallback(
+    current_str: str,
+    options: List[VersionOption],
+    initial_index: int,
+    palette: Palette,
+    validate: Callable[[str], Optional[str]],
+    *,
+    input_fn: Callable[[str], str] = input,
+    print_fn: Optional[Callable[[str], None]] = None,
+    error_fn: Optional[Callable[[str], None]] = None,
+) -> Tuple[str, str]:
+    """Numbered fallback prompt when TERM=dumb or termios is unavailable."""
+    c = palette
+    emit = print_fn if print_fn is not None else lambda s: print(s, flush=True)
+    emit_err = (
+        error_fn
+        if error_fn is not None
+        else lambda msg: print(
+            f"  {c.red}{c.bold}error:{c.reset} {msg}",
+            file=sys.stderr,
+            flush=True,
+        )
+    )
+    emit(f"  {c.bold}Next version{c.reset} {c.dim}(current {current_str}){c.reset}:")
+    for idx, opt in enumerate(options):
+        num = idx + 1
+        if opt.kind == "other":
+            emit(f"    {num}. {opt.label}: custom (X.Y.Z)")
+        else:
+            suffix = f" ({opt.badge})" if opt.badge else ""
+            if opt.unavailable:
+                short_note = (
+                    "tag exists"
+                    if "tag" in opt.unavailable.lower()
+                    else "unavailable"
+                )
+                suffix += f" ({short_note})"
+            emit(f"    {num}. {opt.label}  {opt.version}{suffix}")
+
+    default_num = initial_index + 1
+    while True:
+        try:
+            answer = input_fn(
+                f"  {c.bold}Choose{c.reset} [1-{len(options)}] or X.Y.Z "
+                f"[{c.cyan}{default_num}{c.reset}]: "
+            ).strip()
+        except EOFError:
+            print(file=sys.stderr)
+            raise ReleaseError("aborted: no version entered")
+
+        if not answer:
+            chosen = options[initial_index]
+            assert chosen.version is not None
+            candidate, chosen_kind = chosen.version, chosen.kind
+        elif answer.isdigit() and 1 <= int(answer) <= len(options):
+            chosen = options[int(answer) - 1]
+            if chosen.kind == "other":
+                try:
+                    custom = input_fn(
+                        f"  {c.bold}Custom version{c.reset} "
+                        f"(current {current_str}): "
+                    ).strip()
+                except EOFError:
+                    print(file=sys.stderr)
+                    raise ReleaseError("aborted: no version entered")
+                if not custom:
+                    continue
+                candidate, chosen_kind = custom, "custom"
+            else:
+                assert chosen.version is not None
+                candidate, chosen_kind = chosen.version, chosen.kind
+        else:
+            candidate, chosen_kind = answer, "custom"
+
+        problem = validate(candidate)
+        if not problem:
+            return (candidate, chosen_kind)
+        emit_err(problem)
+
+
+def prompt_next_version(
+    current_ver: Tuple[int, int, int],
+    current_str: str,
+    effective_bump: str,
+    hint: str,
+    ui: Reporter,
+    validate: Callable[[str], Optional[str]],
+) -> Tuple[str, str]:
+    """Prompt interactively for the next release version."""
+    options, initial_index = build_version_options(
+        current_ver, effective_bump, hint, validate
+    )
+    if _can_use_tty_picker():
+        return select_version_tty(
+            current_str, options, initial_index, ui.c, validate
+        )
+    return select_version_fallback(
+        current_str,
+        options,
+        initial_index,
+        ui.c,
+        validate,
+        error_fn=ui.error,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Subcommand: changelog
 # ---------------------------------------------------------------------------
 
@@ -1520,22 +2116,16 @@ def run_release(argv: Sequence[str]) -> int:
             if bump_mode == "auto"
             else f"--bump {effective_bump}"
         )
-        ui.info(f"{c.dim}suggested {suggested} ({hint}){c.reset}")
-        while True:
-            try:
-                answer = input(
-                    f"  {c.bold}Next version{c.reset} "
-                    f"(current {current_str}) [{c.cyan}{suggested}{c.reset}]: "
-                ).strip()
-            except EOFError:
-                print(file=sys.stderr)
-                raise ReleaseError("aborted: no version entered")
-            candidate = answer or suggested
-            problem = version_problem(candidate)
-            if not problem:
-                new_version = candidate
-                break
-            ui.error(problem)
+        new_version, chosen_kind = prompt_next_version(
+            current_ver,
+            current_str,
+            effective_bump,
+            hint,
+            ui,
+            version_problem,
+        )
+        if not args.dry_run and not args.yes:
+            ui.ok(f"Next version: {new_version} ({chosen_kind})")
 
     tag = f"v{new_version}"
     notes = render_changelog(commits, prev_tag, tag, repo_url)
