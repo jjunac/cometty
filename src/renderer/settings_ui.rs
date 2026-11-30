@@ -1041,6 +1041,11 @@ fn show_section(
                     d.input.new_tab_key.as_str(),
                 ),
                 (
+                    "Close tab key",
+                    &mut config.input.close_tab_key,
+                    d.input.close_tab_key.as_str(),
+                ),
+                (
                     "Search key",
                     &mut config.input.search_key,
                     d.input.search_key.as_str(),
@@ -1092,6 +1097,18 @@ fn show_section(
                 ui,
                 "New tab on Cmd/Super",
                 &mut config.input.new_tab_super,
+                true,
+            );
+            ed.flag(
+                ui,
+                "Close tab on Ctrl+Shift",
+                &mut config.input.close_tab_ctrl_shift,
+                true,
+            );
+            ed.flag(
+                ui,
+                "Close tab on Cmd/Super",
+                &mut config.input.close_tab_super,
                 true,
             );
             ed.flag(

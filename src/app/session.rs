@@ -134,7 +134,11 @@ impl App {
                 // shortcuts stay index-aligned after restore.
                 self.tabs.sort_by_key(|tab| tab.background);
                 self.active = active_id.and_then(|id| self.tab_index(id)).unwrap_or(0);
-                self.reconcile_removed_tabs(Some(self.tabs[self.active].id), self.active);
+                self.reconcile_removed_tabs(
+                    Some(self.tabs[self.active].id),
+                    self.is_peeking(),
+                    self.active,
+                );
                 return true;
             }
             log::warn!("no restored tab could be spawned; opening a default tab");

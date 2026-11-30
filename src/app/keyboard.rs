@@ -1,4 +1,4 @@
-//! Keyboard handling (copy/paste shortcuts, new tab, local scroll, PTY send).
+//! Keyboard handling (copy/paste shortcuts, tab open/close, local scroll, PTY send).
 
 use winit::event::ElementState;
 use winit::keyboard::{Key, NamedKey};
@@ -206,6 +206,18 @@ impl App {
                 &self.config.input,
             ) {
                 self.spawn_tab_for_window();
+                return true;
+            }
+            // Close current tab never reaches the PTY either. Ignore key repeat
+            // so holding the combo cannot cascade across multiple tabs.
+            if crate::input::is_close_tab_shortcut(
+                &event.logical_key,
+                &self.modifiers,
+                &self.config.input,
+            ) {
+                if !event.repeat {
+                    self.close_active_tab();
+                }
                 return true;
             }
             // Tab switching never reaches the PTY: Ctrl/Super+Tab cycles

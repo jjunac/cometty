@@ -169,6 +169,9 @@ fn d_key_v() -> String {
 fn d_key_t() -> String {
     "t".to_string()
 }
+fn d_key_w() -> String {
+    "w".to_string()
+}
 fn d_key_b() -> String {
     "b".to_string()
 }
@@ -586,6 +589,9 @@ pub struct InputConfig {
     pub paste_key: String,
     #[serde(default = "d_key_t")]
     pub new_tab_key: String,
+    /// Close the active tab (`Cmd+W` / `Ctrl+Shift+W`).
+    #[serde(default = "d_key_w")]
+    pub close_tab_key: String,
     #[serde(default = "d_key_f")]
     pub search_key: String,
     /// Park the active tab into the background tray (`Cmd+B` / `Ctrl+Shift+B`).
@@ -603,6 +609,13 @@ pub struct InputConfig {
     pub new_tab_ctrl: bool,
     #[serde(default = "d_true")]
     pub new_tab_super: bool,
+    /// `Ctrl+Shift+W` closes the active tab on keyboards without Cmd/Super
+    /// (plain `Ctrl+W` stays free for the shell/vim).
+    #[serde(default = "d_true")]
+    pub close_tab_ctrl_shift: bool,
+    /// `Cmd+W` closes the active tab.
+    #[serde(default = "d_true")]
+    pub close_tab_super: bool,
     #[serde(default = "d_search_ctrl")]
     pub search_ctrl: bool,
     #[serde(default = "d_true")]
@@ -638,6 +651,7 @@ impl Default for InputConfig {
             copy_key: d_key_c(),
             paste_key: d_key_v(),
             new_tab_key: d_key_t(),
+            close_tab_key: d_key_w(),
             search_key: d_key_f(),
             background_key: d_key_b(),
             copy_ctrl_shift: true,
@@ -646,6 +660,8 @@ impl Default for InputConfig {
             paste_super: true,
             new_tab_ctrl: true,
             new_tab_super: true,
+            close_tab_ctrl_shift: true,
+            close_tab_super: true,
             search_ctrl: d_search_ctrl(),
             search_super: true,
             tab_switch_ctrl: true,
@@ -979,6 +995,9 @@ mod tests {
         assert_eq!(c.selection.word_regex, "[A-Za-z0-9_]+");
         assert!(c.selection.word_extra_chars.is_empty());
         assert_eq!(c.input.lines_per_tick, 7.0);
+        assert_eq!(c.input.close_tab_key, "w");
+        assert!(c.input.close_tab_ctrl_shift);
+        assert!(c.input.close_tab_super);
         assert_eq!(c.input.search_key, "f");
         assert_eq!(c.input.search_ctrl, !cfg!(target_os = "macos"));
         assert!(c.input.search_super);
@@ -1009,6 +1028,9 @@ mod tests {
         assert_eq!(c.font.line_height_factor, 1.25);
         assert_eq!(c.window.title, "cometty");
         assert!(c.input.copy_ctrl_shift);
+        assert_eq!(c.input.close_tab_key, "w");
+        assert!(c.input.close_tab_ctrl_shift);
+        assert!(c.input.close_tab_super);
     }
 
     #[test]

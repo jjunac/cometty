@@ -110,9 +110,11 @@ fn map_key(
     if tab_direct_index(logical_key, key_without_modifiers, modifiers, input_config).is_some() {
         return None;
     }
-    // Background park/peek shortcuts are app-local too. Plain `Ctrl+B`
-    // still passes through because the Ctrl variant requires Shift.
-    if is_background_tab_shortcut(logical_key, modifiers, input_config)
+    // Close-tab and background park/peek shortcuts are app-local too. Plain
+    // `Ctrl+W` (word-erase / vim) and `Ctrl+B` (tmux) still pass through
+    // because their Ctrl variants require Shift.
+    if is_close_tab_shortcut(logical_key, modifiers, input_config)
+        || is_background_tab_shortcut(logical_key, modifiers, input_config)
         || is_peek_background_shortcut(logical_key, modifiers, input_config)
     {
         return None;
@@ -595,6 +597,36 @@ pub fn is_new_tab_shortcut(
     ctrl != sup
 }
 
+/// Close-tab shortcut, gated by [`crate::config::InputConfig`].
+/// `Cmd+W` on macOS, `Ctrl+Shift+W` elsewhere; plain `Ctrl+W` stays free
+/// for shell word-erase / vim because `Shift` is required on `Ctrl`, and
+/// `Cmd+Shift+W` stays free for a future close-window binding. Consumed
+/// locally, never reaches the PTY.
+pub fn is_close_tab_shortcut(
+    logical_key: &Key,
+    modifiers: &ModifiersState,
+    config: &crate::config::InputConfig,
+) -> bool {
+    let Key::Character(s) = logical_key else {
+        return false;
+    };
+    if !s.eq_ignore_ascii_case(&config.close_tab_key) {
+        return false;
+    }
+    if modifiers.alt_key() {
+        return false;
+    }
+    let sup = config.close_tab_super
+        && modifiers.super_key()
+        && !modifiers.control_key()
+        && !modifiers.shift_key();
+    let ctrl = config.close_tab_ctrl_shift
+        && modifiers.control_key()
+        && modifiers.shift_key()
+        && !modifiers.super_key();
+    sup != ctrl
+}
+
 /// Park/unpark shortcut, gated by [`crate::config::InputConfig`].
 /// `Cmd+B` on macOS, `Ctrl+Shift+B` elsewhere; plain `Ctrl+B` stays free
 /// for tmux/vim because `Shift` is required. Consumed locally, never
@@ -946,6 +978,71 @@ mod tests {
             &(ModifiersState::CONTROL | ModifiersState::SUPER),
             &cfg
         ));
+    }
+
+    #[test]
+    fn close_tab_shortcut_is_app_local_and_plain_ctrl_w_still_reaches_the_pty() {
+        let cfg = cfg();
+        let w: Key = Key::Character("w".into());
+        let w_upper: Key = Key::Character("W".into());
+        let c: Key = Key::Character("c".into());
+        let ctrl = ModifiersState::CONTROL;
+        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        let sup = ModifiersState::SUPER;
+        let sup_shift = ModifiersState::SUPER | ModifiersState::SHIFT;
+
+        // Cmd+W and Ctrl+Shift+W match regardless of case.
+        assert!(is_close_tab_shortcut(&w, &sup, &cfg));
+        assert!(is_close_tab_shortcut(&w_upper, &sup, &cfg));
+        assert!(is_close_tab_shortcut(&w, &ctrl_shift, &cfg));
+        assert!(is_close_tab_shortcut(&w_upper, &ctrl_shift, &cfg));
+
+        // Plain Ctrl+W belongs to the shell/vim; Cmd+Shift+W and other combos stay free.
+        assert!(!is_close_tab_shortcut(&w, &ctrl, &cfg));
+        assert!(!is_close_tab_shortcut(&w, &sup_shift, &cfg));
+        assert!(!is_close_tab_shortcut(&w, &ModifiersState::empty(), &cfg));
+        assert!(!is_close_tab_shortcut(&w, &ModifiersState::SHIFT, &cfg));
+        assert!(!is_close_tab_shortcut(
+            &w,
+            &(sup | ModifiersState::ALT),
+            &cfg
+        ));
+        assert!(!is_close_tab_shortcut(
+            &w,
+            &(ctrl_shift | ModifiersState::ALT),
+            &cfg
+        ));
+        assert!(!is_close_tab_shortcut(&w, &(ctrl | sup), &cfg));
+        assert!(!is_close_tab_shortcut(&w, &(ctrl_shift | sup), &cfg));
+        assert!(!is_close_tab_shortcut(&c, &sup, &cfg));
+        assert!(!is_close_tab_shortcut(
+            &Key::Named(NamedKey::Escape),
+            &sup,
+            &cfg
+        ));
+
+        // Consumed locally: no bytes reach the PTY.
+        assert_eq!(plain(&w, Some("w"), &sup), None);
+        assert_eq!(plain(&w_upper, Some("W"), &ctrl_shift), None);
+        // Plain Ctrl+W still encodes `0x17` (WERASE) for the PTY.
+        assert_eq!(plain(&w, Some("w"), &ctrl), Some(vec![0x17]));
+
+        // Config toggles and custom key are respected.
+        let mut off_super = cfg.clone();
+        off_super.close_tab_super = false;
+        assert!(!is_close_tab_shortcut(&w, &sup, &off_super));
+        assert!(is_close_tab_shortcut(&w, &ctrl_shift, &off_super));
+
+        let mut off_ctrl = cfg.clone();
+        off_ctrl.close_tab_ctrl_shift = false;
+        assert!(is_close_tab_shortcut(&w, &sup, &off_ctrl));
+        assert!(!is_close_tab_shortcut(&w, &ctrl_shift, &off_ctrl));
+
+        let mut custom = cfg.clone();
+        custom.close_tab_key = "q".to_string();
+        let q: Key = Key::Character("q".into());
+        assert!(is_close_tab_shortcut(&q, &sup, &custom));
+        assert!(!is_close_tab_shortcut(&w, &sup, &custom));
     }
 
     #[test]

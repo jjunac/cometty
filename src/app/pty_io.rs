@@ -220,6 +220,7 @@ impl App {
         exited.dedup();
         let removed = !exited.is_empty();
         let active_before = self.tabs.get(self.active).map(|tab| tab.id);
+        let was_peeking = self.is_peeking();
         for i in exited.iter().rev() {
             self.tabs.remove(*i);
         }
@@ -233,7 +234,7 @@ impl App {
             return true;
         }
         if removed {
-            self.reconcile_removed_tabs(active_before, exited[0]);
+            self.reconcile_removed_tabs(active_before, was_peeking, exited[0]);
             self.pty_schedule.removed(&exited, self.tabs.len());
             if let Some(renderer) = self.renderer.as_mut() {
                 renderer.invalidate();

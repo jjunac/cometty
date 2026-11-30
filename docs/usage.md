@@ -70,8 +70,8 @@ selects the file to read and save.
 - Tabs show your foreground command and working directory by default
   (`$command | $cwd`). When a running program sets its own title (for example
   `opencode`), that live title replaces the template while it runs.
-- Click a tab to switch to it, its **×** to close it, or **+** to open a new
-  tab.
+- Click a tab to switch to it, its **×** (or `Cmd+W` on macOS / `Ctrl+Shift+W`
+  on Linux) to close it, or **+** (or `Cmd+T` / `Ctrl+T`) to open a new tab.
 - Drag a tab left or right to reorder it; hold near either edge of a crowded tab
   strip to scroll. Release to drop, or press **Esc** to cancel. Dropping outside
   the strip cancels rather than opening a new window. Tab order is saved with

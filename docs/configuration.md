@@ -141,11 +141,12 @@ Super/Windows key elsewhere. The default shortcuts are listed in the
 | Section / key | Default | Meaning |
 | --- | --- | --- |
 | `input.copy_key`, `input.paste_key` | `"c"`, `"v"` | Copy/paste shortcut letters |
-| `input.new_tab_key`, `input.search_key` | `"t"`, `"f"` | New-tab/search shortcut letters |
+| `input.new_tab_key`, `input.close_tab_key`, `input.search_key` | `"t"`, `"w"`, `"f"` | New-tab/close-tab/search shortcut letters |
 | `input.background_key` | `"b"` | Park/unpark and peek background tab shortcut letter |
 | `input.copy_ctrl_shift`, `input.paste_ctrl_shift` | `true`, `true` | Enable Ctrl+Shift copy/paste |
 | `input.copy_super`, `input.paste_super` | `true`, `true` | Enable Super copy/paste |
 | `input.new_tab_ctrl`, `input.new_tab_super` | `true`, `true` | Enable Ctrl / Super new-tab shortcuts |
+| `input.close_tab_ctrl_shift`, `input.close_tab_super` | `true`, `true` | Enable Ctrl+Shift / Super close-tab shortcuts |
 | `input.search_ctrl` | `false` on macOS; `true` elsewhere | Enable Ctrl search shortcut; macOS preserves shell Ctrl+F by default |
 | `input.search_super` | `true` | Enable Super search shortcut |
 | `input.tab_switch_ctrl`, `input.tab_switch_super` | `true`, `true` | Enable Ctrl / Super tab switching |

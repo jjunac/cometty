@@ -1195,6 +1195,14 @@ impl App {
         self.sync_tab_sizes();
     }
 
+    /// Close the currently displayed tab (foreground or peeked background),
+    /// for `Cmd+W` / `Ctrl+Shift+W`. Returns true when no tabs remain and
+    /// the caller should exit the event loop.
+    pub(crate) fn close_active_tab(&mut self) -> bool {
+        self.bg_popover_open = false;
+        self.close_tab(self.active)
+    }
+
     /// Close tab `index`. Returns true when no tabs remain and the
     /// caller should exit the event loop.
     pub(crate) fn close_tab(&mut self, index: usize) -> bool {
@@ -1203,6 +1211,7 @@ impl App {
         }
         log::debug!("closed tab {index} ({} left)", self.tabs.len() - 1);
         let active_id = (index != self.active).then(|| self.tabs[self.active].id);
+        let was_peeking = self.is_peeking();
         self.tabs.remove(index);
         self.pty_schedule.removed(&[index], self.tabs.len());
         self.reconcile_tab_drag();
@@ -1210,10 +1219,11 @@ impl App {
         if self.tabs.is_empty() {
             return true;
         }
-        self.reconcile_removed_tabs(active_id, index);
+        self.reconcile_removed_tabs(active_id, was_peeking, index);
         if let Some(r) = self.renderer.as_mut() {
             r.invalidate();
         }
+        self.sync_window_title();
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
         }
@@ -1223,21 +1233,27 @@ impl App {
     }
 
     /// Restore active/focus bookkeeping after removals. Keeps the surviving
-    /// displayed tab by identity (a peek stays a peek), leaves background
-    /// tabs out of the main strip, and promotes a parked tab when the last
+    /// displayed tab by identity (a peek stays a peek), returns to the last
+    /// foreground tab when a peeked tab goes away, keeps foreground closes
+    /// inside the main strip, and promotes a parked tab when the last
     /// foreground tab disappeared so the window never becomes all-background.
-    pub(crate) fn reconcile_removed_tabs(&mut self, active_before: Option<u64>, slot: usize) {
+    pub(crate) fn reconcile_removed_tabs(
+        &mut self,
+        active_before: Option<u64>,
+        was_peeking: bool,
+        slot: usize,
+    ) {
         if self.tabs.is_empty() {
             return;
         }
         self.active = match active_before.and_then(|id| self.tab_index(id)) {
             Some(index) => index,
             None => {
-                let index = slot.min(self.tabs.len() - 1);
-                if self.tabs[index].background {
+                let foreground = self.foreground_count();
+                if was_peeking || foreground == 0 {
                     self.focus_foreground_index()
                 } else {
-                    index
+                    slot.min(foreground - 1)
                 }
             }
         };
@@ -1573,6 +1589,46 @@ mod tests {
         assert!(!app.tabs[0].background);
         assert_eq!(app.active, 0);
         assert_eq!(app.foreground_count(), 1);
+    }
+
+    #[test]
+    fn close_active_tab_closes_foreground_peeked_and_final_tabs() {
+        let (mut app, _) = app_with_tabs(4);
+        app.tabs[0].terminal.feed(b"\x1b]2;tab-zero\x07");
+        app.tabs[1].terminal.feed(b"\x1b]2;tab-one\x07");
+        app.tabs[2].terminal.feed(b"\x1b]2;tab-two\x07");
+        app.tabs[3].terminal.feed(b"\x1b]2;tab-three\x07");
+        app.park_tab(3);
+
+        // Closing the rightmost foreground tab while a parked tab exists lands
+        // on its foreground neighbour (tab 1), not tab 0 or the parked tab.
+        app.switch_tab(2);
+        assert!(!app.close_active_tab());
+        assert!(!app.is_peeking());
+        assert_eq!(app.tabs[app.active].id, 1);
+        assert_eq!(app.window_title, "tab-one");
+
+        // Peeking the sole parked tab: closing it returns to the last viewed
+        // foreground tab (tab 0 here) rather than clamping to the last slot.
+        app.switch_tab(0);
+        app.peek_background_tab(3);
+        app.bg_popover_open = true;
+        assert!(!app.close_active_tab());
+        assert!(!app.bg_popover_open);
+        assert!(!app.is_peeking());
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tabs[app.active].id, 0);
+        assert_eq!(app.window_title, "tab-zero");
+
+        // Active foreground tab: closes it and focuses its neighbour.
+        assert!(!app.close_active_tab());
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[app.active].id, 1);
+        assert_eq!(app.window_title, "tab-one");
+
+        // Final remaining tab: returns true so the caller exits the event loop.
+        assert!(app.close_active_tab());
+        assert!(app.tabs.is_empty());
     }
 
     #[test]

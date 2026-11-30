@@ -91,6 +91,7 @@ package prerequisites and build instructions.
 | Action | macOS | Linux |
 | --- | --- | --- |
 | New tab | `Cmd+T` | `Ctrl+T` |
+| Close tab | `Cmd+W` | `Ctrl+Shift+W` |
 | Copy / paste | `Cmd+C` / `Cmd+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Jump to tab 1–9 | `Cmd+1–9` | `Super+1–9` |

@@ -416,6 +416,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.note_input();
                 }
                 self.on_keyboard(&event, egui_consumed);
+                if self.tabs.is_empty() {
+                    event_loop.exit();
+                }
             }
             // Dead-key / IME commits (macOS US-Intl `~ ' " \``) never
             // appear as `KeyboardInput`; egui already saw the event above,
