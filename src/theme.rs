@@ -154,6 +154,9 @@ pub struct Theme {
     /// Link/URL hint underline (hyperlinks are only underlined, never
     /// recolored, so the app's own styling stays intact).
     pub link: Rgb,
+    /// Promote bold standard ANSI foreground colors (`0..=7`) to their bright
+    /// counterparts (`8..=15`), matching classic terminals like iTerm2.
+    pub bold_is_bright: bool,
 }
 
 impl Theme {
@@ -176,6 +179,7 @@ impl Theme {
             search_active: Rgb::new(0x9E, 0x6A, 0x03),
             // `terminal.ansiBlue` brightened for a thin underline.
             link: Rgb::new(0x37, 0x94, 0xFF),
+            bold_is_bright: false,
             palette: [
                 Rgb::new(0x00, 0x00, 0x00), // black
                 Rgb::new(0xCD, 0x31, 0x31), // red
@@ -216,6 +220,7 @@ impl Theme {
             search_active: Rgb::new(0x8F, 0x6F, 0x3D),
             // Palette blue, the theme's own hyperlink hue.
             link: Rgb::new(0x7A, 0xA2, 0xF7),
+            bold_is_bright: false,
             palette: [
                 Rgb::new(0x15, 0x16, 0x1E), // black
                 Rgb::new(0xF7, 0x76, 0x8E), // red
@@ -253,6 +258,7 @@ impl Theme {
             search_active: Rgb::new(0x8F, 0x74, 0x40),
             // Palette blue, as in the other themes.
             link: Rgb::new(0x81, 0xA2, 0xBE),
+            bold_is_bright: false,
             palette: [
                 Rgb::new(0x1D, 0x1F, 0x21),
                 Rgb::new(0xCC, 0x66, 0x66),
@@ -274,19 +280,107 @@ impl Theme {
         }
     }
 
+    /// Neovim 0.10+ default dark colorscheme (`NvimDark*` / `NvimLight*`
+    /// palette from `src/nvim/highlight_group.c`).
+    pub const fn neovim() -> Self {
+        Self {
+            name: "neovim",
+            foreground: Rgb::new(0xE0, 0xE2, 0xEA), // NvimLightGrey2
+            background: Rgb::new(0x14, 0x16, 0x1B), // NvimDarkGrey2
+            selection: Rgb::new(0x4F, 0x52, 0x58),  // NvimDarkGrey4 (Visual)
+            scrollbar_track: Rgb::new(0x2C, 0x2E, 0x33), // NvimDarkGrey3 (Pmenu)
+            scrollbar_thumb: Rgb::new(0x4F, 0x52, 0x58), // NvimDarkGrey4 (PmenuThumb)
+            scrollbar_hover: Rgb::new(0xE0, 0xE2, 0xEA), // NvimLightGrey2
+            tab_active_bg: Rgb::new(0x2C, 0x2E, 0x33), // NvimDarkGrey3 (CursorLine)
+            tab_border: Rgb::new(0x4F, 0x52, 0x58), // NvimDarkGrey4 (LineNr)
+            // Muted NvimDarkYellow for secondary matches, exact NvimDarkYellow
+            // (`Search` bg) for the current match so light foreground stays legible.
+            search_match: Rgb::new(0x45, 0x37, 0x08),
+            search_active: Rgb::new(0x6B, 0x53, 0x00), // NvimDarkYellow
+            link: Rgb::new(0xA6, 0xDB, 0xFF),          // NvimLightBlue
+            bold_is_bright: true,
+            palette: [
+                Rgb::new(0x07, 0x08, 0x0D), // black (NvimDarkGrey1)
+                Rgb::new(0xFF, 0xC0, 0xB9), // red (NvimLightRed)
+                Rgb::new(0xB3, 0xF6, 0xC0), // green (NvimLightGreen)
+                Rgb::new(0xFC, 0xE0, 0x94), // yellow (NvimLightYellow)
+                Rgb::new(0xA6, 0xDB, 0xFF), // blue (NvimLightBlue)
+                Rgb::new(0xFF, 0xCA, 0xFF), // magenta (NvimLightMagenta)
+                Rgb::new(0x8C, 0xF8, 0xF7), // cyan (NvimLightCyan)
+                Rgb::new(0xC4, 0xC6, 0xCD), // white (NvimLightGrey3)
+                Rgb::new(0x4F, 0x52, 0x58), // bright black (NvimDarkGrey4)
+                Rgb::new(0xFF, 0xC0, 0xB9), // bright red (NvimLightRed)
+                Rgb::new(0xB3, 0xF6, 0xC0), // bright green (NvimLightGreen)
+                Rgb::new(0xFC, 0xE0, 0x94), // bright yellow (NvimLightYellow)
+                Rgb::new(0xA6, 0xDB, 0xFF), // bright blue (NvimLightBlue)
+                Rgb::new(0xFF, 0xCA, 0xFF), // bright magenta (NvimLightMagenta)
+                Rgb::new(0x8C, 0xF8, 0xF7), // bright cyan (NvimLightCyan)
+                Rgb::new(0xEE, 0xF1, 0xF8), // bright white (NvimLightGrey1)
+            ],
+        }
+    }
+
+    /// Classic iTerm2 `Dark Background` preset (`plists/ColorPresets.plist`),
+    /// with true-black background and standard ANSI colors. Selection uses a
+    /// dark blue fill so unselected foreground text stays legible without
+    /// recoloring.
+    pub const fn iterm() -> Self {
+        Self {
+            name: "iterm",
+            foreground: Rgb::new(0xBB, 0xBB, 0xBB),
+            background: Rgb::new(0x00, 0x00, 0x00),
+            selection: Rgb::new(0x2B, 0x4C, 0x7E),
+            scrollbar_track: Rgb::new(0x1A, 0x1A, 0x1A),
+            scrollbar_thumb: Rgb::new(0x55, 0x55, 0x55),
+            scrollbar_hover: Rgb::new(0xBB, 0xBB, 0xBB),
+            tab_active_bg: Rgb::new(0x26, 0x26, 0x26),
+            tab_border: Rgb::new(0x55, 0x55, 0x55),
+            search_match: Rgb::new(0x52, 0x42, 0x00),
+            search_active: Rgb::new(0x85, 0x68, 0x00),
+            link: Rgb::new(0x55, 0x99, 0xFF),
+            bold_is_bright: true,
+            palette: [
+                Rgb::new(0x00, 0x00, 0x00), // black
+                Rgb::new(0xBB, 0x00, 0x00), // red
+                Rgb::new(0x00, 0xBB, 0x00), // green
+                Rgb::new(0xBB, 0xBB, 0x00), // yellow
+                Rgb::new(0x00, 0x00, 0xBB), // blue
+                Rgb::new(0xBB, 0x00, 0xBB), // magenta
+                Rgb::new(0x00, 0xBB, 0xBB), // cyan
+                Rgb::new(0xBB, 0xBB, 0xBB), // white
+                Rgb::new(0x55, 0x55, 0x55), // bright black
+                Rgb::new(0xFF, 0x55, 0x55), // bright red
+                Rgb::new(0x55, 0xFF, 0x55), // bright green
+                Rgb::new(0xFF, 0xFF, 0x55), // bright yellow
+                Rgb::new(0x55, 0x55, 0xFF), // bright blue
+                Rgb::new(0xFF, 0x55, 0xFF), // bright magenta
+                Rgb::new(0x55, 0xFF, 0xFF), // bright cyan
+                Rgb::new(0xFF, 0xFF, 0xFF), // bright white
+            ],
+        }
+    }
+
     /// Look up a theme by name. Used by future `--theme` / config support.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "tokyo-night" | "tokyo_night" | "default" => Some(Self::tokyo_night()),
             "vscode" | "dark-plus" | "dark_plus" => Some(Self::vscode()),
             "tomorrow-night" | "tomorrow_night" => Some(Self::tomorrow_night()),
+            "neovim" | "nvim" | "neovim-dark" | "nvim-dark" => Some(Self::neovim()),
+            "iterm" | "iterm2" | "iterm-dark" | "iterm2-dark" => Some(Self::iterm()),
             _ => None,
         }
     }
 
     /// All built-in themes, for future theme listing/switching UI.
-    pub fn all() -> [Self; 3] {
-        [Self::vscode(), Self::tokyo_night(), Self::tomorrow_night()]
+    pub fn all() -> [Self; 5] {
+        [
+            Self::vscode(),
+            Self::tokyo_night(),
+            Self::tomorrow_night(),
+            Self::neovim(),
+            Self::iterm(),
+        ]
     }
 
     pub fn ansi(&self, index: u8) -> Rgb {
@@ -404,6 +498,34 @@ mod tests {
     }
 
     #[test]
+    fn neovim_matches_upstream_dark_defaults() {
+        let theme = Theme::neovim();
+        assert_eq!(theme.foreground, Rgb::new(0xE0, 0xE2, 0xEA));
+        assert_eq!(theme.background, Rgb::new(0x14, 0x16, 0x1B));
+        assert_eq!(theme.selection, Rgb::new(0x4F, 0x52, 0x58));
+        assert_eq!(theme.palette[0], Rgb::new(0x07, 0x08, 0x0D));
+        assert_eq!(theme.palette[2], Rgb::new(0xB3, 0xF6, 0xC0));
+        assert_eq!(theme.palette[6], Rgb::new(0x8C, 0xF8, 0xF7));
+        assert_eq!(theme.palette[15], Rgb::new(0xEE, 0xF1, 0xF8));
+        assert!(theme.bold_is_bright);
+    }
+
+    #[test]
+    fn iterm_matches_upstream_defaults() {
+        let iterm = Theme::iterm();
+        assert_eq!(iterm.foreground, Rgb::new(0xBB, 0xBB, 0xBB));
+        assert_eq!(iterm.background, Rgb::new(0x00, 0x00, 0x00));
+        assert_eq!(iterm.palette[1], Rgb::new(0xBB, 0x00, 0x00));
+        assert_eq!(iterm.palette[2], Rgb::new(0x00, 0xBB, 0x00));
+        assert_eq!(iterm.palette[12], Rgb::new(0x55, 0x55, 0xFF));
+        assert_eq!(iterm.palette[15], Rgb::new(0xFF, 0xFF, 0xFF));
+        assert!(iterm.bold_is_bright);
+        assert!(!Theme::tokyo_night().bold_is_bright);
+        assert!(!Theme::vscode().bold_is_bright);
+        assert!(!Theme::tomorrow_night().bold_is_bright);
+    }
+
+    #[test]
     fn from_name_resolves_builtins() {
         assert_eq!(Theme::from_name("vscode"), Some(Theme::vscode()));
         assert_eq!(Theme::from_name("default"), Some(Theme::tokyo_night()));
@@ -412,6 +534,10 @@ mod tests {
             Theme::from_name("tomorrow-night"),
             Some(Theme::tomorrow_night())
         );
+        assert_eq!(Theme::from_name("neovim"), Some(Theme::neovim()));
+        assert_eq!(Theme::from_name("nvim"), Some(Theme::neovim()));
+        assert_eq!(Theme::from_name("iterm"), Some(Theme::iterm()));
+        assert_eq!(Theme::from_name("iterm2"), Some(Theme::iterm()));
         assert_eq!(Theme::from_name("nope"), None);
     }
 

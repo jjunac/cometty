@@ -20,10 +20,12 @@ pub(crate) const ISSUES_URL: &str = "https://github.com/jjunac/cometty/issues/ne
 
 /// Built-in themes shown in `View → Theme`, in Settings picker order
 /// (`KNOWN_THEMES`), paired with macOS menu display labels.
-pub(crate) const THEME_ITEMS: [(&str, &str); 3] = [
+pub(crate) const THEME_ITEMS: [(&str, &str); 5] = [
     ("tokyo-night", "Tokyo Night"),
     ("vscode", "VS Code"),
     ("tomorrow-night", "Tomorrow Night"),
+    ("neovim", "Neovim"),
+    ("iterm", "iTerm"),
 ];
 
 /// Every app-handled menu bar command. Predefined OS commands (About, Services,

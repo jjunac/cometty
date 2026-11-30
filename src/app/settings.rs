@@ -255,7 +255,7 @@ pub fn reset_all(config: &mut Config) {
     *config = Config::default();
 }
 
-pub const KNOWN_THEMES: [&str; 3] = ["tokyo-night", "vscode", "tomorrow-night"];
+pub const KNOWN_THEMES: [&str; 5] = ["tokyo-night", "vscode", "tomorrow-night", "neovim", "iterm"];
 pub const FONT_FAMILIES: [&str; 5] = ["monospace", "sans", "serif", "cursive", "fantasy"];
 pub const CURSOR_SHAPES: [&str; 3] = ["block", "underline", "bar"];
 /// Values offered for `[links] open_modifier` (in picker order).
