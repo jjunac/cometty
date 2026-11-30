@@ -6,10 +6,46 @@ use super::Cell;
 
 static NEXT_ROW: AtomicU64 = AtomicU64::new(1);
 
+/// How a row terminates relative to the following row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowWrap {
+    /// Hard line break (explicit newline, erase, resize, or bottom of buffer).
+    #[default]
+    None,
+    /// Auto-wrapped (DECAWM) after filling the last column.
+    Soft,
+    /// Auto-wrapped because a double-width character did not fit in the last
+    /// column; the final column holds synthetic padding rather than text.
+    WidePad,
+}
+
+impl RowWrap {
+    pub fn is_wrapped(self) -> bool {
+        self != Self::None
+    }
+
+    pub(crate) fn to_bits(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Soft => 1,
+            Self::WidePad => 2,
+        }
+    }
+
+    pub(crate) fn from_bits(bits: u32) -> Self {
+        match bits {
+            1 => Self::Soft,
+            2 => Self::WidePad,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Row {
     pub id: u64,
     pub revision: u64,
+    pub wrap: RowWrap,
     cells: Vec<Cell>,
 }
 
@@ -20,6 +56,7 @@ impl Clone for Row {
         Self {
             id: NEXT_ROW.fetch_add(1, Ordering::Relaxed),
             revision: 0,
+            wrap: self.wrap,
             cells: self.cells.clone(),
         }
     }
@@ -30,13 +67,22 @@ impl Row {
         Self {
             id: NEXT_ROW.fetch_add(1, Ordering::Relaxed),
             revision: 0,
+            wrap: RowWrap::None,
             cells,
+        }
+    }
+
+    pub fn set_wrap(&mut self, wrap: RowWrap) {
+        if self.wrap != wrap {
+            self.wrap = wrap;
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 
     pub fn recycle(&mut self, cols: usize, fill: &Cell) {
         self.id = NEXT_ROW.fetch_add(1, Ordering::Relaxed);
         self.revision = 0;
+        self.wrap = RowWrap::None;
         self.cells.clear();
         // A formerly very wide row must not become a permanently oversized
         // spare. There is no free list: only one directly recycled row.

@@ -6,16 +6,31 @@
 use std::collections::VecDeque;
 
 use crate::grid::cell::CellStyle;
-use crate::grid::{CellRef, Row};
+use crate::grid::{CellRef, Row, RowWrap};
+
+// Top 2 bits of `PackedRow::text_cols_and_wrap` store `RowWrap`, keeping
+// `PackedRow` at 32 bytes with zero extra scrollback overhead.
+const TEXT_COLS_BITS: u32 = 30;
+const TEXT_COLS_MASK: u32 = (1 << TEXT_COLS_BITS) - 1;
 
 #[derive(Debug)]
 struct PackedRow {
     id: u64,
     revision: u64,
     text_start: u32,
-    text_cols: u32,
+    text_cols_and_wrap: u32,
     special_start: u32,
     special_end: u32,
+}
+
+impl PackedRow {
+    fn text_cols(&self) -> u32 {
+        self.text_cols_and_wrap & TEXT_COLS_MASK
+    }
+
+    fn wrap(&self) -> RowWrap {
+        RowWrap::from_bits(self.text_cols_and_wrap >> TEXT_COLS_BITS)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -225,7 +240,7 @@ fn special(c: &crate::grid::Cell) -> bool {
 impl PackedChunk {
     pub fn estimate(rows: &VecDeque<Row>) -> Option<Estimate> {
         let cols = rows.front()?.len();
-        if rows.len() > super::storage::BATCH_ROWS {
+        if rows.len() > super::storage::BATCH_ROWS || cols > TEXT_COLS_MASK as usize {
             return None;
         }
         u32::try_from(cols.checked_mul(rows.len())?).ok()?;
@@ -327,15 +342,16 @@ impl PackedChunk {
         specials: &mut Vec<S>,
     ) {
         for (index, row) in rows.iter().enumerate() {
+            let text_cols = estimate.ends[index];
             let mut record = PackedRow {
                 id: row.id,
                 revision: row.revision,
                 text_start: text.len() as u32,
-                text_cols: estimate.ends[index],
+                text_cols_and_wrap: text_cols | (row.wrap.to_bits() << TEXT_COLS_BITS),
                 special_start: specials.len() as u32,
                 special_end: 0,
             };
-            for (col, c) in row[..record.text_cols as usize].iter().enumerate() {
+            for (col, c) in row[..text_cols as usize].iter().enumerate() {
                 let start = text.len() as u32;
                 text.push(c.ch);
                 if let Some(extra) = &c.extra {
@@ -404,6 +420,10 @@ impl<'a> PackedRowRef<'a> {
         (row.id, row.revision)
     }
 
+    pub fn wrap(self) -> RowWrap {
+        self.chunk.rows[self.index].wrap()
+    }
+
     pub fn len(self) -> usize {
         self.chunk.cols
     }
@@ -414,7 +434,7 @@ impl<'a> PackedRowRef<'a> {
         let row = &self.chunk.rows[self.index];
         (row.special_start == row.special_end).then(|| {
             &self.chunk.text
-                [row.text_start as usize..row.text_start as usize + row.text_cols as usize]
+                [row.text_start as usize..row.text_start as usize + row.text_cols() as usize]
         })
     }
 
@@ -465,7 +485,7 @@ impl<'a> PackedRowRef<'a> {
             cursor.style += 1;
         }
         let style = self.chunk.styles[cursor.style].style;
-        if col >= row.text_cols as usize {
+        if col >= row.text_cols() as usize {
             return CellRef {
                 ch: ' ',
                 extra: None,
@@ -511,6 +531,7 @@ mod tests {
         for (index, original) in rows.iter().enumerate() {
             let row = packed.row(index);
             assert_eq!(row.identity(), (original.id, original.revision));
+            assert_eq!(row.wrap(), original.wrap);
             let mut cursor = row.cursor();
             for (col, cell) in original.iter().enumerate() {
                 assert_eq!(row.get(col), CellRef::from(cell), "row {index}, col {col}");
@@ -529,39 +550,48 @@ mod tests {
     #[test]
     fn narrow_records_keep_empty_tails_continuations_and_ascii_rows_exact() {
         assert_eq!(size_of::<NarrowSpecial>(), 6);
+        assert_eq!(
+            size_of::<PackedRow>(),
+            32,
+            "RowWrap must pack into text_cols without growing PackedRow"
+        );
+        let mut r0 = Row::new(vec![
+            Cell {
+                ch: 'é',
+                extra: Some(String::new()),
+                ..Cell::default()
+            },
+            Cell {
+                ch: 'a',
+                ..Cell::default()
+            },
+            Cell {
+                ch: '中',
+                width: 2,
+                ..Cell::default()
+            },
+            Cell {
+                width: 0,
+                ..Cell::default()
+            },
+            Cell {
+                ch: 'z',
+                ..Cell::default()
+            },
+        ]);
+        r0.set_wrap(RowWrap::Soft);
+        let mut r2 = Row::new(vec![
+            Cell {
+                ch: 'x',
+                ..Cell::default()
+            };
+            5
+        ]);
+        r2.set_wrap(RowWrap::WidePad);
         let rows = VecDeque::from([
-            Row::new(vec![
-                Cell {
-                    ch: 'é',
-                    extra: Some(String::new()),
-                    ..Cell::default()
-                },
-                Cell {
-                    ch: 'a',
-                    ..Cell::default()
-                },
-                Cell {
-                    ch: '中',
-                    width: 2,
-                    ..Cell::default()
-                },
-                Cell {
-                    width: 0,
-                    ..Cell::default()
-                },
-                Cell {
-                    ch: 'z',
-                    ..Cell::default()
-                },
-            ]),
+            r0,
             Row::new(vec![Cell::default(); 5]),
-            Row::new(vec![
-                Cell {
-                    ch: 'x',
-                    ..Cell::default()
-                };
-                5
-            ]),
+            r2,
             Row::new(vec![
                 Cell {
                     ch: '\0',
@@ -576,6 +606,10 @@ mod tests {
         packed.pack(&rows, &estimate);
         assert!(matches!(packed.special, Specials::Narrow(_)));
         assert_eq!(packed.bytes(), estimate.bytes());
+        assert_eq!(packed.row(0).wrap(), RowWrap::Soft);
+        assert_eq!(packed.row(1).wrap(), RowWrap::None);
+        assert_eq!(packed.row(2).wrap(), RowWrap::WidePad);
+        assert_eq!(packed.row(3).wrap(), RowWrap::None);
         assert_eq!(packed.row(1).ascii_text(), Some(""));
         assert_eq!(packed.row(2).ascii_text(), Some("xxxxx"));
         assert_eq!(packed.row(3).ascii_text(), Some("\0\0\0\0\0"));

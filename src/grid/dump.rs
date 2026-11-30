@@ -9,13 +9,14 @@ use std::io::Write as _;
 use crate::theme::Color;
 
 use super::cell::CellStyle;
-use super::{CellRef, Grid, RowView, UnderlineStyle};
+use super::{CellRef, Grid, RowView, RowWrap, UnderlineStyle};
 
 impl Grid {
     /// History (oldest first) plus the primary screen, never the alternate
     /// one: a quit inside vim/less keeps the shell's rows. Trailing blank
-    /// screen rows and trailing default-blank cells are dropped. Rows end in
-    /// CRLF, so the cursor of a replaying terminal lands on a fresh line.
+    /// screen rows and trailing default-blank cells are dropped. Hard-broken
+    /// rows end in CRLF so the cursor of a replaying terminal lands on a fresh
+    /// line; soft-wrapped rows omit CRLF so replay preserves wrapped links.
     pub fn dump_primary(&self) -> Vec<u8> {
         let live = if self.in_alt {
             self.saved_main_cells.as_deref().unwrap_or_default()
@@ -38,11 +39,20 @@ impl Grid {
             style: default,
             link: None,
         };
-        for i in 0..self.scrollback.len() {
-            dump.row(self.history_row_view(i).expect("history row"));
-        }
-        for row in &live[..used] {
-            dump.row(Self::live_row_view(row));
+        let sb = self.scrollback.len();
+        let total = sb + used;
+        let row_at = |idx: usize| -> RowView<'_> {
+            if idx < sb {
+                self.history_row_view(idx).expect("history row")
+            } else {
+                Self::live_row_view(&live[idx - sb])
+            }
+        };
+        let mut from_wrap = false;
+        for idx in 0..total {
+            let row = row_at(idx);
+            let next_row = (idx + 1 < total).then(|| row_at(idx + 1));
+            from_wrap = dump.row(row, next_row, from_wrap);
         }
         dump.set_link(None);
         dump.out
@@ -64,10 +74,28 @@ struct Dump<'a> {
 }
 
 impl Dump<'_> {
-    fn row(&mut self, row: RowView<'_>) {
-        // Default blanks are only written once something follows them.
+    fn row(&mut self, row: RowView<'_>, next_row: Option<RowView<'_>>, from_wrap: bool) -> bool {
+        // Only omit CRLF for soft-wrapped rows that have a following dumped
+        // row (and for WidePad, only when the following row still begins with
+        // a wide character that will re-trigger the margin pad on replay).
+        let wrap = match (row.wrap(), next_row) {
+            (RowWrap::Soft, Some(_)) => RowWrap::Soft,
+            (RowWrap::WidePad, Some(next)) if next.get(0).is_some_and(|cell| cell.width == 2) => {
+                RowWrap::WidePad
+            }
+            _ => RowWrap::None,
+        };
+        let limit = if wrap == RowWrap::WidePad {
+            row.len().saturating_sub(1)
+        } else {
+            row.len()
+        };
+        // Default blanks are only written once something follows them (or to
+        // fill up to the wrap margin on a soft-wrapped row).
         let mut blanks = 0usize;
-        for cell in row.iter() {
+        let mut wrote_any = false;
+        let mut first_bg_colored = false;
+        for cell in row.iter().take(limit) {
             if cell.width == 0 {
                 continue;
             }
@@ -76,10 +104,17 @@ impl Dump<'_> {
                 continue;
             }
             if blanks > 0 {
+                if !wrote_any {
+                    wrote_any = true;
+                }
                 self.set_style(self.default);
                 self.set_link(None);
                 self.out.resize(self.out.len() + blanks, b' ');
                 blanks = 0;
+            }
+            if !wrote_any {
+                wrote_any = true;
+                first_bg_colored = cell.style.bg != Color::Default;
             }
             self.set_style(cell.style);
             self.set_link(cell.hyperlink);
@@ -94,9 +129,30 @@ impl Dump<'_> {
                 }
             }
         }
-        // A colored pen would paint the next row's scroll fill (BCE).
+        if wrap.is_wrapped() {
+            if blanks > 0 {
+                self.set_style(self.default);
+                self.set_link(None);
+                self.out.resize(self.out.len() + blanks, b' ');
+            }
+            return true;
+        }
+        if from_wrap && !wrote_any {
+            // Trigger the pending wrap from the previous row when this
+            // continuation row is all default blanks.
+            self.set_style(self.default);
+            self.set_link(None);
+            self.out.push(b' ');
+        }
+        // A colored pen would paint the next row's scroll fill (BCE). If a
+        // soft-wrapped continuation started with a colored bg, that wrap's
+        // scroll fill painted the tail too; clear it back to default.
         self.set_style(self.default);
+        if from_wrap && first_bg_colored && blanks > 0 {
+            self.out.extend_from_slice(b"\x1b[K");
+        }
         self.out.extend_from_slice(b"\r\n");
+        false
     }
 
     fn set_style(&mut self, style: CellStyle) {
@@ -344,5 +400,58 @@ mod tests {
         assert_eq!(row[7].effective_bg(&restoring), restoring.ansi(12));
         assert_eq!(row[8].fg, Color::Rgb(Rgb::new(1, 2, 3)));
         assert_eq!(row[9].underline_color, Some(Color::Indexed(6)));
+    }
+
+    #[test]
+    fn dump_and_replay_preserve_soft_wrap_wide_pad_and_bce_tails() {
+        use super::super::RowWrap;
+        let mut a = Terminal::new(12, 4, Theme::default());
+        // 1. Exact-width hard-broken line (`RowWrap::None`).
+        a.feed(b"123456789012\r\n");
+        // 2. Soft-wrapped plain-text URL across 2 rows (`RowWrap::Soft`).
+        a.feed(b"https://a.bc/long\r\n");
+        // 3. Wide-char margin wrap (`RowWrap::WidePad`): 11 ASCII + wide `中`.
+        a.feed("12345678901中z\r\n".as_bytes());
+        // 4. Colored-bg soft wrap where continuation tail is default-blank (EL 0).
+        a.feed(b"\x1b[44mabcdefghijklmno\x1b[0m\x1b[K\r\n");
+
+        let count = a.grid().scrollback_len() + a.grid().cursor().y;
+        let wraps_a: Vec<RowWrap> = (0..count)
+            .map(|i| a.grid().global_line(i).unwrap().wrap())
+            .collect();
+        assert_eq!(
+            wraps_a,
+            vec![
+                RowWrap::None,
+                RowWrap::Soft,
+                RowWrap::None,
+                RowWrap::WidePad,
+                RowWrap::None,
+                RowWrap::Soft,
+                RowWrap::None,
+            ]
+        );
+
+        let dump = a.dump_scrollback();
+        let mut b = Terminal::new(12, 4, Theme::default());
+        b.replay(dump.as_slice()).unwrap();
+        assert_eq!(lines(&b, count), lines(&a, count));
+        let wraps_b: Vec<RowWrap> = (0..count)
+            .map(|i| b.grid().global_line(i).unwrap().wrap())
+            .collect();
+        assert_eq!(wraps_b, wraps_a);
+        // The restored soft-wrapped URL stays clickable across both lines.
+        let ctx = crate::links::LinkContext::web_only(true);
+        let expected = Some(crate::links::LinkTarget::Url(
+            "https://a.bc/long".to_string(),
+        ));
+        assert_eq!(
+            crate::links::detected_link_at_in_grid_with_probe(b.grid(), 1, 2, &ctx, |_| false),
+            expected
+        );
+        assert_eq!(
+            crate::links::detected_link_at_in_grid_with_probe(b.grid(), 2, 2, &ctx, |_| false),
+            expected
+        );
     }
 }

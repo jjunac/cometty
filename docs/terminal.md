@@ -201,7 +201,10 @@ An individually oversized row stays dense without copying it into a packer.
 batches and packs only when savings reach **one eighth** of dense storage.
 Otherwise it keeps the original rows. Packed chunks contain:
 
-- Shared UTF-8 text plus indexed row identity/offset records.
+- Shared UTF-8 text plus indexed row identity/offset records; each 32-byte
+  `PackedRow` packs the row's 2-bit `RowWrap` (`None` / `Soft` / `WidePad`) in
+  the top two bits of its column count (`cols < 2^30`), adding zero history
+  storage.
 - Sparse metadata preserving exact nontrivial cluster boundaries and widths;
   decoding never resegments text or guesses widths.
 - Consecutive style runs that can coalesce across rows, including hyperlink IDs.
@@ -234,7 +237,10 @@ fully charged until its last row leaves.
 [`grid/history.rs`](../src/grid/history.rs) keeps one compact `Projection` for
 rows admitted in a width cohort. Resize seals the current batch and updates
 cohort metadata, never rewrites sealed row payloads. The projection records the
-surviving prefix, structural padding, and wide-edge repair.
+surviving prefix, structural padding, wide-edge repair, and whether the cohort's
+`RowWrap` metadata remains valid (any width change clears wrap on both live rows
+and cohorts without rewriting history, while height-only resizes and theme
+switches preserve it).
 
 Shrink is **destructive**: clipped text must never reappear after regrowth.
 Because cells and structural blanks store semantic `Color` values, switching the

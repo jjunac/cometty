@@ -206,8 +206,12 @@ owner-only `scrollback/` directory.
   and truecolor as `38;2`/`48;2`/`58:2`, so both default and ANSI 0–15 text follow
   the restoring theme. Trailing blank screen rows and default-blank
   cells are trimmed. The format is independent of compact history storage, and
-  replay through `Terminal::feed` re-applies every history cap. Rows carry no
-  soft-wrap flag, so a narrower restoring window wraps long rows.
+  replay through `Terminal::feed` re-applies every history cap. Hard-broken rows
+  end in CRLF while soft-wrapped rows omit CRLF (flushing trailing spaces for
+  `Soft`, omitting the synthetic margin cell for `WidePad` when a wide cell
+  follows, and clearing BCE tails on colored continuations), so same-width
+  restore preserves wrapped links while a narrower restoring window still wraps
+  long rows.
   `Terminal::replay` drops any reply or OSC 52 request the dump provokes (a
   tampered file must not type into the shell) and closes open strings, styles,
   and links. Replay streams the file through `feed` in 64 KiB chunks (no

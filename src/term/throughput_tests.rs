@@ -49,6 +49,7 @@ fn ascii_fast_writes_match_scalar_path_with_modes_unicode_and_every_split() {
                     .zip(expected.grid.view_rows().iter())
                 {
                     assert_eq!(a.to_vec(), b.to_vec(), "cols={cols} split={split}");
+                    assert_eq!(a.wrap(), b.wrap(), "cols={cols} split={split}");
                 }
                 assert_eq!(actual.grid.cursor(), expected.grid.cursor());
                 assert_eq!(actual.pending_wrap, expected.pending_wrap);

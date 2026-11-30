@@ -168,10 +168,33 @@ with boundaries/trailing punctuation handling and byte-to-column spans. `www.`
 opens as `https://`. When `[links] open_files` is enabled (the default), local
 `file://` URLs (OSC 8 and plain-text) and, when `[links] detect_paths` is also
 enabled, plain-text local paths (`/…`, `~/…`, `./…`, `../…`, relative paths
-containing `/` or an alphabetic extension, quoted same-row paths, `--flag=path`,
+containing `/` or an alphabetic extension, quoted paths, `--flag=path`,
 `git diff` `a/`/`b/` prefixes, and `:line[:col]` / `(line,col)` suffixes) are
-also detected. Detection is **per visual row**: the model records no soft-wrap
-flag, so wrapped URLs and paths are not joined.
+also detected. Plain-text URLs and unquoted paths stop at Unicode box-drawing
+and block-element borders (`U+2500..=U+259F`).
+
+Multi-line plain-text links are joined by a shared grid-aware engine used by
+both `HintView::build_with_probe` and `links::detected_link_at_in_grid`
+(`App::link_under_cursor`), keeping underlines, pointer-cursor feedback, and
+click targets identical:
+
+- **Soft-wrapped rows:** `RowWrap` (`None` / `Soft` / `WidePad`) joins
+  consecutive auto-wrapped rows across live storage, scrollback, and viewport
+  edges (bounded by `MAX_LINK_WRAP_ROWS` and `MAX_URI_CHARS`, and isolated from
+  main scrollback while on the alternate screen). `RowWrap::WidePad` skips the
+  synthetic margin padding cell inserted before a wrapped double-width cluster.
+- **TUI / pane continuations:** when `RowWrap::None` (e.g., `tmux`, `opencode`,
+  `vim`, or `less` redrawing via `CUP`), adjacent rows sharing matched vertical
+  borders, right-edge scrollbar glyphs, or background-color card/sidebar edges
+  (and on the alternate screen, full-width or symmetric-margin columns) chain
+  when the trailing token reaches the pane's right edge, aligns with the pane's
+  left margin or token start on the next row, and passes anti-false-positive
+  guards (no OSC 8 crossing, no unbalanced closing bracket at the margin, and
+  no merging into a new standalone URL scheme without a URL connector).
+  Speculative multi-row joins only keep and claim links that span at least two
+  rows, so failed path joins still fall back to single-row detection. On the
+  primary screen without pane borders or card boundaries, `RowWrap::None` is
+  authoritative so exact-width hard-broken lines never join.
 
 Link hints cache per tab by `(grid view version, detect_urls, open_files,
 detect_paths, local_cwd, link_hint_generation)`; modifier presses bump

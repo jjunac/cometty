@@ -13,7 +13,7 @@ pub use alt::MouseMode;
 pub use cell::{Cell, CellRef, Cursor, CursorShape, CursorStyle, Pen, UnderlineStyle};
 pub use history::RowView;
 pub use link::MAX_HYPERLINK_URI;
-pub use row::Row;
+pub use row::{Row, RowWrap};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -292,11 +292,18 @@ impl Grid {
     }
 
     fn resize_live_rows(cells: &mut Vec<Row>, cols: usize, rows: usize, blank: &Cell) {
+        let shrank_rows = rows < cells.len();
         cells.truncate(rows);
         cells.resize_with(rows, || Row::new(vec![blank.clone(); cols]));
-        for row in cells {
+        for row in cells.iter_mut() {
+            if row.len() != cols {
+                row.set_wrap(RowWrap::None);
+            }
             row.resize(cols, blank.clone());
             Self::fix_row_wide(row, blank);
+        }
+        if shrank_rows && let Some(last) = cells.last_mut() {
+            last.set_wrap(RowWrap::None);
         }
     }
 
@@ -969,7 +976,7 @@ mod tests {
                             bulk.cells
                                 .iter()
                                 .zip(&reference.cells)
-                                .all(|(a, b)| a.as_ref() == b.as_ref()),
+                                .all(|(a, b)| a.as_ref() == b.as_ref() && a.wrap == b.wrap),
                             "partial={partial} y={y} n={n}"
                         );
                         assert_eq!(bulk.cursor, reference.cursor);

@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 
 use super::packed::{PackedChunk, PackedRowRef};
-use crate::grid::Row;
+use crate::grid::{Row, RowWrap};
 
 pub(super) const BATCH_ROWS: usize = 32;
 pub(super) const BATCH_BYTES: usize = 256 * 1024;
@@ -57,6 +57,13 @@ impl StoredRow<'_> {
         match self {
             Self::Dense(row) => (row.id, row.revision),
             Self::Packed(row) => row.identity(),
+        }
+    }
+
+    pub fn wrap(self) -> RowWrap {
+        match self {
+            Self::Dense(row) => row.wrap,
+            Self::Packed(row) => row.wrap(),
         }
     }
 

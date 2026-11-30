@@ -6,11 +6,12 @@
 //! the link runs of the visible rows for the renderer, and the app resolves
 //! clicks against the same helpers.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::LinksConfig;
-use crate::grid::Cell;
+use crate::grid::{Cell, Grid, RowView, RowWrap};
 
 /// Longest URI or local path handed to an opener (bytes). Longer OSC 8
 /// payloads are logged and ignored at the grid (see `grid::link`).
@@ -19,6 +20,11 @@ pub const MAX_URI_CHARS: usize = 4096;
 /// Maximum unique filesystem existence probes performed per [`HintView`] build.
 /// Bounds UI-thread `stat()` work even on screens packed with fake path tokens.
 pub const MAX_PATH_PROBES: usize = 256;
+
+/// Maximum rows walked backward/forward when expanding a multi-line link.
+/// Together with [`MAX_URI_CHARS`], keeps detection strictly bounded even on a
+/// pathological stream of thousands of consecutive wrapped rows.
+const MAX_LINK_WRAP_ROWS: usize = 128;
 
 /// One detected plain-text URL or path on a visual row, in inclusive column
 /// space. The last column may be a wide continuation so both halves hit.
@@ -197,44 +203,156 @@ fn resolve_lead(row: &[Cell], x: usize) -> usize {
     x
 }
 
-/// One cluster's slice of the per-row haystack.
+fn resolve_lead_view(row: &RowView<'_>, x: usize) -> usize {
+    let len = row.len();
+    if len == 0 {
+        return 0;
+    }
+    let mut x = x.min(len - 1);
+    if row.get(x).is_some_and(|c| c.width == 0) && x > 0 {
+        x -= 1;
+    }
+    x
+}
+
+/// One visual row slice participating in a logical line or TUI pane chain.
+#[derive(Clone, Copy, Debug)]
+struct RowSegment {
+    /// Index into the caller's row slice.
+    row: usize,
+    /// Inclusive column range included from `rows[row]`.
+    col_start: usize,
+    col_end: usize,
+}
+
+/// One cluster's slice of a single- or multi-row haystack.
 struct Span {
     start: usize,
     len: usize,
+    row: usize,
     col: usize,
     width: u8,
 }
 
-/// Build the lead-only haystack and byte->column table for a row.
-fn build_haystack(row: &[Cell]) -> (String, Vec<Span>) {
-    let mut hay = String::new();
-    let mut spans: Vec<Span> = Vec::new();
-    for (col, cell) in row.iter().enumerate() {
-        if cell.width == 0 {
-            continue;
-        }
-        let start = hay.len();
-        hay.push(cell.ch);
-        if let Some(extra) = cell.extra.as_deref() {
-            hay.push_str(extra);
-        }
-        let len = hay.len() - start;
-        if len > 0 {
-            spans.push(Span {
-                start,
-                len,
-                col,
-                width: cell.width,
-            });
-        }
-    }
-    (hay, spans)
+/// One row's inclusive column slice of a detected plain-text link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowLinkSpan {
+    row: usize,
+    start: usize,
+    end: usize,
 }
 
-/// A URL continues while the char is not whitespace/control and not one of
-/// the delimiters that commonly wrap URLs in prose (`<https://x>`).
+/// One detected plain-text link spanning one or more rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MultiDetectedLink {
+    spans: Vec<RowLinkSpan>,
+    target: LinkTarget,
+}
+
+/// Build the lead-only haystack, byte->(row, col) span table, and per-span
+/// claimed bitmap for an ordered list of row segments.
+fn build_haystack_segments(
+    rows: &[&[Cell]],
+    segments: &[RowSegment],
+    row_claimed: Option<&[Vec<bool>]>,
+    ignore_osc8: bool,
+) -> (String, Vec<Span>, Vec<bool>) {
+    let mut hay = String::new();
+    let mut spans: Vec<Span> = Vec::new();
+    let mut claimed: Vec<bool> = Vec::new();
+    for seg in segments {
+        let Some(row) = rows.get(seg.row) else {
+            continue;
+        };
+        if row.is_empty() || seg.col_start > seg.col_end {
+            continue;
+        }
+        let end = seg.col_end.min(row.len() - 1);
+        for (offset, cell) in row[seg.col_start..=end].iter().enumerate() {
+            let col = seg.col_start + offset;
+            if cell.width == 0 {
+                continue;
+            }
+            let start = hay.len();
+            hay.push(cell.ch);
+            if let Some(extra) = cell.extra.as_deref() {
+                hay.push_str(extra);
+            }
+            let len = hay.len() - start;
+            if len > 0 {
+                let pre_claimed = (!ignore_osc8 && cell.hyperlink.is_some())
+                    || row_claimed.is_some_and(|rc| {
+                        rc.get(seg.row)
+                            .and_then(|r| r.get(col))
+                            .copied()
+                            .unwrap_or(false)
+                    });
+                spans.push(Span {
+                    start,
+                    len,
+                    row: seg.row,
+                    col,
+                    width: cell.width,
+                });
+                claimed.push(pre_claimed);
+            }
+        }
+    }
+    (hay, spans, claimed)
+}
+
+/// Unicode Box Drawing (`U+2500..=U+257F`) and Block Elements (`U+2580..=U+259F`):
+/// TUI pane borders and frames (`│`, `┃`, `║`, `▏`, `▕`, `─`, `╭`, `╯`, …)
+/// never belong inside a plain-text URL or unquoted local path.
+fn is_box_or_block_char(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259F}')
+}
+
+/// Vertical pane / frame border and scrollbar glyphs used by tmux, vim splits,
+/// opencode, ratatui, rich, and lipgloss.
+fn is_vertical_border(c: char) -> bool {
+    matches!(
+        c,
+        '│' | '┃'
+            | '║'
+            | '┆'
+            | '┇'
+            | '┊'
+            | '┋'
+            | '╎'
+            | '╏'
+            | '▏'
+            | '▎'
+            | '▍'
+            | '▌'
+            | '▋'
+            | '▊'
+            | '▉'
+            | '█'
+            | '▐'
+            | '▕'
+            | '░'
+            | '▒'
+            | '▓'
+    )
+}
+
+fn is_vertical_border_cell(cell: &Cell) -> bool {
+    cell.width == 1 && cell.extra.is_none() && is_vertical_border(cell.ch)
+}
+
+fn is_blank_cell(cell: &Cell) -> bool {
+    cell.width == 1 && cell.ch == ' ' && cell.extra.is_none()
+}
+
+/// A URL continues while the char is not whitespace/control, not a box/block
+/// border, and not one of the delimiters that commonly wrap URLs in prose
+/// (`<https://x>`).
 fn is_url_char(c: char) -> bool {
-    !c.is_whitespace() && !c.is_control() && !matches!(c, '<' | '>' | '"' | '`')
+    !c.is_whitespace()
+        && !c.is_control()
+        && !matches!(c, '<' | '>' | '"' | '`')
+        && !is_box_or_block_char(c)
 }
 
 /// Trim trailing sentence punctuation and unbalanced closing brackets:
@@ -510,18 +628,20 @@ fn resolve_osc8_uri_with_prober<F: FnMut(&Path) -> bool>(
 }
 
 /// Detect plain-text web URLs on one visual row, in reading order.
-///
-/// Matching is per row: a URL that soft-wraps onto the next line is only
-/// detected on its visible rows (the grid records no wrap flag).
 pub fn detect_urls(row: &[Cell]) -> Vec<LinkSpan> {
     if row.is_empty() {
         return Vec::new();
     }
-    let (hay, spans) = build_haystack(row);
+    let rows = [row];
+    let segs = [RowSegment {
+        row: 0,
+        col_start: 0,
+        col_end: row.len() - 1,
+    }];
+    let (hay, spans, mut claimed) = build_haystack_segments(&rows, &segs, None, true);
     if hay.is_empty() {
         return Vec::new();
     }
-    let mut claimed = vec![false; row.len()];
     let mut prober = ProbeCache::new(|_| false, 0);
     let mut links = Vec::new();
     scan_urls_in_haystack(
@@ -532,7 +652,16 @@ pub fn detect_urls(row: &[Cell]) -> Vec<LinkSpan> {
         &mut prober,
         &mut links,
     );
-    links.into_iter().map(|l| l.span).collect()
+    links
+        .into_iter()
+        .filter_map(|l| {
+            let s = l.spans.first()?;
+            Some(LinkSpan {
+                start: s.start,
+                end: s.end,
+            })
+        })
+        .collect()
 }
 
 /// Detect plain-text URLs and local paths on one visual row, skipping cells
@@ -543,6 +672,7 @@ pub fn detect_links_in_row(row: &[Cell], ctx: &LinkContext<'_>) -> Vec<DetectedL
     detect_links_in_row_with_prober(row, ctx, &mut prober)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn detect_links_in_row_with_prober<F: FnMut(&Path) -> bool>(
     row: &[Cell],
     ctx: &LinkContext<'_>,
@@ -551,20 +681,52 @@ fn detect_links_in_row_with_prober<F: FnMut(&Path) -> bool>(
     if row.is_empty() || (!ctx.detect_urls && !(ctx.open_files && ctx.detect_paths)) {
         return Vec::new();
     }
-    let (hay, spans) = build_haystack(row);
-    if hay.is_empty() {
-        return Vec::new();
-    }
-    let mut claimed: Vec<bool> = row.iter().map(|c| c.hyperlink.is_some()).collect();
-    let mut out = Vec::new();
-    if ctx.detect_urls {
-        scan_urls_in_haystack(&hay, &spans, &mut claimed, ctx, prober, &mut out);
-    }
-    if ctx.open_files && ctx.detect_paths {
-        scan_paths_in_haystack(&hay, &spans, &mut claimed, ctx, prober, &mut out);
-    }
+    let rows = [row];
+    let segs = [RowSegment {
+        row: 0,
+        col_start: 0,
+        col_end: row.len() - 1,
+    }];
+    let mut multi = Vec::new();
+    detect_links_in_segments(&rows, &segs, None, ctx, prober, &mut multi);
+    let mut out: Vec<DetectedLink> = multi
+        .into_iter()
+        .filter_map(|link| {
+            let s = link.spans.first()?;
+            Some(DetectedLink {
+                span: LinkSpan {
+                    start: s.start,
+                    end: s.end,
+                },
+                target: link.target,
+            })
+        })
+        .collect();
     out.sort_unstable_by_key(|link| (link.span.start, link.span.end));
     out
+}
+
+fn detect_links_in_segments<F: FnMut(&Path) -> bool>(
+    rows: &[&[Cell]],
+    segments: &[RowSegment],
+    row_claimed: Option<&[Vec<bool>]>,
+    ctx: &LinkContext<'_>,
+    prober: &mut ProbeCache<F>,
+    out: &mut Vec<MultiDetectedLink>,
+) {
+    if segments.is_empty() || (!ctx.detect_urls && !(ctx.open_files && ctx.detect_paths)) {
+        return;
+    }
+    let (hay, spans, mut claimed) = build_haystack_segments(rows, segments, row_claimed, false);
+    if hay.is_empty() {
+        return;
+    }
+    if ctx.detect_urls {
+        scan_urls_in_haystack(&hay, &spans, &mut claimed, ctx, prober, out);
+    }
+    if ctx.open_files && ctx.detect_paths {
+        scan_paths_in_haystack(&hay, &spans, &mut claimed, ctx, prober, out);
+    }
 }
 
 fn scan_urls_in_haystack<F: FnMut(&Path) -> bool>(
@@ -573,7 +735,7 @@ fn scan_urls_in_haystack<F: FnMut(&Path) -> bool>(
     claimed: &mut [bool],
     ctx: &LinkContext<'_>,
     prober: &mut ProbeCache<F>,
-    out: &mut Vec<DetectedLink>,
+    out: &mut Vec<MultiDetectedLink>,
 ) {
     let prefixes: &[&str] = if ctx.open_files {
         &ALL_URL_PREFIXES
@@ -616,15 +778,12 @@ fn scan_urls_in_haystack<F: FnMut(&Path) -> bool>(
                     Some(LinkTarget::Url(normalize_url(trimmed)))
                 };
                 if let Some(target) = target {
-                    if let Some((start_col, end_col)) = span_cover(spans, start, trimmed.len())
-                        && span_unclaimed(claimed, start_col, end_col)
+                    if let Some((first, last)) = span_index_range(spans, start, trimmed.len())
+                        && spans_unclaimed(claimed, first, last)
                     {
-                        claim_span(claimed, start_col, end_col);
-                        out.push(DetectedLink {
-                            span: LinkSpan {
-                                start: start_col,
-                                end: end_col,
-                            },
+                        claim_spans(claimed, first, last);
+                        out.push(MultiDetectedLink {
+                            spans: collect_row_spans(spans, first, last),
                             target,
                         });
                     }
@@ -651,17 +810,21 @@ fn find_prefix<'a>(hay: &str, from: usize, prefixes: &[&'a str]) -> Option<(usiz
 }
 
 fn is_hard_path_delim(c: char) -> bool {
-    c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '`' | '|' | ';')
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(c, '<' | '>' | '"' | '\'' | '`' | '|' | ';')
+        || is_box_or_block_char(c)
 }
 
-/// Scan unclaimed text on a row for local absolute and relative file paths.
+/// Scan unclaimed text on a row or logical line for local absolute and relative
+/// file paths.
 fn scan_paths_in_haystack<F: FnMut(&Path) -> bool>(
     hay: &str,
     spans: &[Span],
     claimed: &mut [bool],
     ctx: &LinkContext<'_>,
     prober: &mut ProbeCache<F>,
-    out: &mut Vec<DetectedLink>,
+    out: &mut Vec<MultiDetectedLink>,
 ) {
     let mut pos = 0;
     while pos < hay.len() {
@@ -672,7 +835,7 @@ fn scan_paths_in_haystack<F: FnMut(&Path) -> bool>(
             pos += ch.len_utf8();
             continue;
         }
-        // Quoted same-row path (supports spaces, e.g. `"/Users/me/My Notes.md"`).
+        // Quoted path (supports spaces, e.g. `"/Users/me/My Notes.md"`).
         if matches!(ch, '"' | '\'') {
             let inner_start = pos + 1;
             if let Some(rel_close) = hay[inner_start..].find(ch) {
@@ -684,15 +847,12 @@ fn scan_paths_in_haystack<F: FnMut(&Path) -> bool>(
                     && starts_like_explicit_path(inner, ctx.platform)
                     && let Some(target) = try_resolve_path_slice(inner, ctx, prober)
                 {
-                    if let Some((start_col, end_col)) = span_cover(spans, inner_start, inner.len())
-                        && span_unclaimed(claimed, start_col, end_col)
+                    if let Some((first, last)) = span_index_range(spans, inner_start, inner.len())
+                        && spans_unclaimed(claimed, first, last)
                     {
-                        claim_span(claimed, start_col, end_col);
-                        out.push(DetectedLink {
-                            span: LinkSpan {
-                                start: start_col,
-                                end: end_col,
-                            },
+                        claim_spans(claimed, first, last);
+                        out.push(MultiDetectedLink {
+                            spans: collect_row_spans(spans, first, last),
                             target: LinkTarget::File(target),
                         });
                     }
@@ -801,7 +961,7 @@ fn scan_path_token<F: FnMut(&Path) -> bool>(
     claimed: &mut [bool],
     ctx: &LinkContext<'_>,
     prober: &mut ProbeCache<F>,
-    out: &mut Vec<DetectedLink>,
+    out: &mut Vec<MultiDetectedLink>,
 ) {
     let (rel_start, rel_end) = trim_path_token(raw);
     if rel_start >= rel_end {
@@ -927,17 +1087,14 @@ fn emit_file_span(
     target: FileTarget,
     spans: &[Span],
     claimed: &mut [bool],
-    out: &mut Vec<DetectedLink>,
+    out: &mut Vec<MultiDetectedLink>,
 ) {
-    if let Some((start_col, end_col)) = span_cover(spans, byte_start, byte_len)
-        && span_unclaimed(claimed, start_col, end_col)
+    if let Some((first, last)) = span_index_range(spans, byte_start, byte_len)
+        && spans_unclaimed(claimed, first, last)
     {
-        claim_span(claimed, start_col, end_col);
-        out.push(DetectedLink {
-            span: LinkSpan {
-                start: start_col,
-                end: end_col,
-            },
+        claim_spans(claimed, first, last);
+        out.push(MultiDetectedLink {
+            spans: collect_row_spans(spans, first, last),
             target: LinkTarget::File(target),
         });
     }
@@ -1120,34 +1277,751 @@ fn expand_path(raw: &str, ctx: &LinkContext<'_>) -> Option<PathBuf> {
     Some(PathBuf::from(cwd).join(raw))
 }
 
-fn span_unclaimed(claimed: &[bool], start_col: usize, end_col: usize) -> bool {
+fn spans_unclaimed(claimed: &[bool], first: usize, last: usize) -> bool {
     claimed
-        .get(start_col..=end_col)
+        .get(first..=last)
         .is_some_and(|slice| slice.iter().all(|&c| !c))
 }
 
-fn claim_span(claimed: &mut [bool], start_col: usize, end_col: usize) {
-    if let Some(slice) = claimed.get_mut(start_col..=end_col) {
+fn claim_spans(claimed: &mut [bool], first: usize, last: usize) {
+    if let Some(slice) = claimed.get_mut(first..=last) {
         slice.fill(true);
     }
 }
 
-/// Map a byte range to inclusive cell columns, covering the trailing wide
-/// continuation so both halves hit-test.
-fn span_cover(spans: &[Span], start: usize, len: usize) -> Option<(usize, usize)> {
-    let end = start + len;
-    let first = spans
-        .iter()
-        .find(|s| s.start <= start && start < s.start + s.len)?;
-    let last = spans
-        .iter()
-        .rev()
-        .find(|s| s.start < end && end <= s.start + s.len)?;
-    let mut end_col = last.col;
-    if last.width == 2 {
-        end_col += 1;
+/// Map a byte range `[start, start + len)` to inclusive indices in `spans`.
+fn span_index_range(spans: &[Span], start: usize, len: usize) -> Option<(usize, usize)> {
+    if len == 0 {
+        return None;
     }
-    Some((first.col, end_col))
+    let end = start + len;
+    let first = spans.partition_point(|s| s.start + s.len <= start);
+    if first >= spans.len() || spans[first].start > start {
+        return None;
+    }
+    let past_last = spans.partition_point(|s| s.start < end);
+    if past_last == 0 {
+        return None;
+    }
+    let last = past_last - 1;
+    if last < first || spans[last].start + spans[last].len < end {
+        return None;
+    }
+    Some((first, last))
+}
+
+/// Collapse contiguous `spans[first..=last]` into one inclusive [`RowLinkSpan`]
+/// per touched row, covering any trailing wide continuation so both halves hit.
+fn collect_row_spans(spans: &[Span], first: usize, last: usize) -> Vec<RowLinkSpan> {
+    let mut out: Vec<RowLinkSpan> = Vec::new();
+    for s in &spans[first..=last] {
+        let end_col = if s.width == 2 { s.col + 1 } else { s.col };
+        if let Some(prev) = out.last_mut()
+            && prev.row == s.row
+        {
+            prev.end = prev.end.max(end_col);
+        } else {
+            out.push(RowLinkSpan {
+                row: s.row,
+                start: s.col,
+                end: end_col,
+            });
+        }
+    }
+    out
+}
+
+/// Shared horizontal content bounds `[raw_left, raw_right]` (inclusive) for a
+/// TUI pane across two adjacent visual rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PaneBounds {
+    raw_left: usize,
+    raw_right: usize,
+    framed: bool,
+    right_framed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PaneGeometry {
+    first_a: usize,
+    last_a: usize,
+    token_start_a: usize,
+    first_b: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PaneStep {
+    a_end: usize,
+    b_start: usize,
+}
+
+fn is_matched_bg_boundary(row_a: &[Cell], row_b: &[Cell], x: usize) -> bool {
+    if x == 0 || x >= row_a.len() || x >= row_b.len() {
+        return false;
+    }
+    let left_same = row_a[x - 1].bg == row_b[x - 1].bg;
+    let right_same = row_a[x].bg == row_b[x].bg;
+    let edge_changes = row_a[x - 1].bg != row_a[x].bg;
+    if !(left_same && right_same && edge_changes) {
+        return false;
+    }
+    // Require margin/padding spaces on at least one side of the bg transition
+    // so mid-word syntax highlighting on matching columns never splits a pane.
+    (is_blank_cell(&row_a[x - 1]) && is_blank_cell(&row_b[x - 1]))
+        || (is_blank_cell(&row_a[x]) && is_blank_cell(&row_b[x]))
+}
+
+fn is_right_scrollbar_edge(row_a: &[Cell], row_b: &[Cell], x: usize, cols: usize) -> bool {
+    cols >= 2
+        && x + 1 == cols
+        && ((is_vertical_border_cell(&row_a[x]) && is_blank_cell(&row_b[x]))
+            || (is_blank_cell(&row_a[x]) && is_vertical_border_cell(&row_b[x])))
+}
+
+/// Partition `0..cols` into horizontal panes shared by `row_a` and `row_b`,
+/// separated by matched vertical border glyphs, right-edge TUI scrollbars, or
+/// matched card/sidebar background transitions.
+fn shared_panes(row_a: &[Cell], row_b: &[Cell]) -> Vec<PaneBounds> {
+    let cols = row_a.len().min(row_b.len());
+    if cols == 0 {
+        return Vec::new();
+    }
+    let mut panes = Vec::new();
+    let mut coarse_start = 0usize;
+    let mut x = 0usize;
+    while x <= cols {
+        let at_sep = x == cols
+            || (is_vertical_border_cell(&row_a[x]) && is_vertical_border_cell(&row_b[x]))
+            || is_right_scrollbar_edge(row_a, row_b, x, cols);
+        if at_sep {
+            if coarse_start < x {
+                let coarse_end = x - 1;
+                let mut sub_start = coarse_start;
+                for col in (coarse_start + 1)..=coarse_end {
+                    if is_matched_bg_boundary(row_a, row_b, col) {
+                        let sub_end = col - 1;
+                        panes.push(PaneBounds {
+                            raw_left: sub_start,
+                            raw_right: sub_end,
+                            framed: sub_start > 0 || sub_end + 1 < cols,
+                            right_framed: sub_end + 1 < cols,
+                        });
+                        sub_start = col;
+                    }
+                }
+                panes.push(PaneBounds {
+                    raw_left: sub_start,
+                    raw_right: coarse_end,
+                    framed: sub_start > 0 || coarse_end + 1 < cols,
+                    right_framed: coarse_end + 1 < cols,
+                });
+            }
+            coarse_start = x + 1;
+        }
+        x += 1;
+    }
+    panes
+}
+
+fn pane_frame_matches(row_a: &[Cell], row_b: &[Cell], pane: PaneBounds) -> bool {
+    let cols = row_a.len().min(row_b.len());
+    if pane.raw_right >= cols || pane.raw_left > pane.raw_right {
+        return false;
+    }
+    if row_b[pane.raw_left..=pane.raw_right]
+        .iter()
+        .any(is_vertical_border_cell)
+    {
+        return false;
+    }
+    if pane.raw_left > 0 {
+        let sep = pane.raw_left - 1;
+        let ok = (is_vertical_border_cell(&row_a[sep]) && is_vertical_border_cell(&row_b[sep]))
+            || is_matched_bg_boundary(row_a, row_b, pane.raw_left);
+        if !ok {
+            return false;
+        }
+    }
+    if pane.raw_right + 1 < cols {
+        let sep = pane.raw_right + 1;
+        let ok = (is_vertical_border_cell(&row_a[sep]) && is_vertical_border_cell(&row_b[sep]))
+            || is_right_scrollbar_edge(row_a, row_b, sep, cols)
+            || (sep + 1 == cols && is_blank_cell(&row_a[sep]) && is_blank_cell(&row_b[sep]))
+            || is_matched_bg_boundary(row_a, row_b, sep);
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_token_break_cell(cell: &Cell) -> bool {
+    cell.width != 0
+        && (cell.ch.is_whitespace() || cell.ch.is_control() || is_box_or_block_char(cell.ch))
+}
+
+fn collect_cluster_text(row: &[Cell], start: usize, end: usize) -> String {
+    let mut s = String::new();
+    for cell in &row[start..=end] {
+        if cell.width == 0 {
+            continue;
+        }
+        s.push(cell.ch);
+        if let Some(extra) = cell.extra.as_deref() {
+            s.push_str(extra);
+        }
+    }
+    s
+}
+
+/// Geometry check shared between window expansion and TUI pane chaining:
+/// true when `row_a` reaches the right content edge of `pane` and `row_b`
+/// resumes at an aligned left column without crossing OSC 8 or delimiters.
+fn pane_geometry_continues(
+    row_a: &[Cell],
+    row_b: &[Cell],
+    pane: PaneBounds,
+    is_alt: bool,
+) -> Option<PaneGeometry> {
+    if !pane.framed && !is_alt {
+        return None;
+    }
+    let slice_a = row_a.get(pane.raw_left..=pane.raw_right)?;
+    let slice_b = row_b.get(pane.raw_left..=pane.raw_right)?;
+    let first_a = pane.raw_left + slice_a.iter().position(|c| !is_blank_cell(c))?;
+    let last_a = pane.raw_left + slice_a.iter().rposition(|c| !is_blank_cell(c))?;
+    let first_b = pane.raw_left + slice_b.iter().position(|c| !is_blank_cell(c))?;
+
+    let last_lead_a = if row_a[last_a].width == 0 && last_a > pane.raw_left {
+        last_a - 1
+    } else {
+        last_a
+    };
+    if row_a[last_lead_a].hyperlink.is_some() || row_b[first_b].hyperlink.is_some() {
+        return None;
+    }
+    if !is_url_char(row_a[last_lead_a].ch) || !is_url_char(row_b[first_b].ch) {
+        return None;
+    }
+
+    let mut token_start_a = last_a;
+    let mut i = last_a;
+    loop {
+        if is_token_break_cell(&row_a[i]) {
+            break;
+        }
+        token_start_a = i;
+        if i == pane.raw_left {
+            break;
+        }
+        i -= 1;
+    }
+
+    let left_indent_a = first_a - pane.raw_left;
+    let left_indent_b = first_b - pane.raw_left;
+    let right_pad = pane.raw_right - last_a;
+
+    let aligned = left_indent_b == 0 || left_indent_b == left_indent_a || first_b == token_start_a;
+    if !aligned {
+        return None;
+    }
+
+    let flush = right_pad == 0
+        || (right_pad == 1 && row_b[first_b].width == 2)
+        || (pane.right_framed
+            && right_pad <= 2
+            && (right_pad == 1 || left_indent_b >= right_pad || row_b[first_b].width == 2))
+        || (is_alt
+            && !pane.right_framed
+            && first_a >= 1
+            && right_pad <= 4
+            && right_pad <= first_a.saturating_add(1));
+    if !flush {
+        return None;
+    }
+
+    Some(PaneGeometry {
+        first_a,
+        last_a,
+        token_start_a,
+        first_b,
+    })
+}
+
+fn row_could_tui_continue(row_a: &[Cell], row_b: &[Cell], is_alt: bool) -> bool {
+    shared_panes(row_a, row_b)
+        .into_iter()
+        .any(|pane| pane_geometry_continues(row_a, row_b, pane, is_alt).is_some())
+}
+
+fn ends_with_unbalanced_closer(s: &str) -> bool {
+    let Some(last) = s.chars().last() else {
+        return false;
+    };
+    let opener = match last {
+        ')' => '(',
+        ']' => '[',
+        '}' => '{',
+        _ => return false,
+    };
+    let closes = s.chars().filter(|&c| c == last).count();
+    let opens = s.chars().filter(|&c| c == opener).count();
+    closes > opens
+}
+
+fn starts_with_url_prefix(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    ALL_URL_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn find_url_prefix_offset(s: &str, open_files: bool) -> Option<usize> {
+    let prefixes: &[&str] = if open_files {
+        &ALL_URL_PREFIXES
+    } else {
+        &WEB_PREFIXES
+    };
+    let lower = s.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some((at, prefix)) = find_prefix(&lower, from, prefixes) {
+        let boundary = at == 0
+            || lower[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if boundary {
+            return Some(at);
+        }
+        from = at + prefix.len();
+    }
+    None
+}
+
+fn contains_url_prefix(s: &str, open_files: bool) -> bool {
+    find_url_prefix_offset(s, open_files).is_some()
+}
+
+/// True when `tail_a` ends with a word-bounded proper prefix of a known URL
+/// prefix (`ht`, `https:`, `www`, …) and `head_b` completes it with content.
+fn completes_split_url_prefix(tail_a: &str, head_b: &str, open_files: bool) -> bool {
+    let prefixes: &[&str] = if open_files {
+        &ALL_URL_PREFIXES
+    } else {
+        &WEB_PREFIXES
+    };
+    for (idx, _) in tail_a.char_indices() {
+        let boundary = idx == 0
+            || tail_a[..idx]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if !boundary {
+            continue;
+        }
+        let suffix = &tail_a[idx..];
+        for &prefix in prefixes {
+            if !suffix.is_empty() && suffix.len() < prefix.len() {
+                let rem = prefix.len() - suffix.len();
+                if prefix[..suffix.len()].eq_ignore_ascii_case(suffix)
+                    && head_b.len() > rem
+                    && head_b.is_char_boundary(rem)
+                    && head_b[..rem].eq_ignore_ascii_case(&prefix[suffix.len()..])
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_unclosed_explicit_path_quote(
+    row_a: &[Cell],
+    raw_left: usize,
+    last_a: usize,
+    platform: Platform,
+) -> bool {
+    let line = collect_cluster_text(row_a, raw_left, last_a);
+    for quote in ['"', '\''] {
+        let count = line.chars().filter(|&c| c == quote).count();
+        if count % 2 == 1
+            && let Some(pos) = line.rfind(quote)
+            && starts_like_explicit_path(&line[pos + 1..], platform)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn looks_like_tui_path_start(
+    row_a: &[Cell],
+    raw_left: usize,
+    last_a: usize,
+    tail_a: &str,
+    head_b: &str,
+    platform: Platform,
+) -> bool {
+    if has_unclosed_explicit_path_quote(row_a, raw_left, last_a, platform) {
+        return true;
+    }
+    let combined = format!("{tail_a}{head_b}");
+    let (s, e) = trim_path_token(&combined);
+    if s >= e {
+        return false;
+    }
+    let trimmed = &combined[s..e];
+    let check_candidate = |cand: &str| {
+        let (stripped, _, _) = parse_location_suffix(cand, platform);
+        looks_like_path_candidate(stripped, platform) || looks_like_path_candidate(cand, platform)
+    };
+    if check_candidate(trimmed) {
+        return true;
+    }
+    if let Some((_, rhs)) = trimmed.split_once('=')
+        && check_candidate(rhs)
+    {
+        return true;
+    }
+    if trimmed.contains(':') {
+        for (a, b) in split_colon_segments(trimmed, platform) {
+            if check_candidate(&trimmed[a..b]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn looks_like_tui_link_start(
+    row_a: &[Cell],
+    raw_left: usize,
+    last_a: usize,
+    tail_a: &str,
+    head_b: &str,
+    ctx: &LinkContext<'_>,
+) -> bool {
+    if ctx.detect_urls
+        && (contains_url_prefix(tail_a, ctx.open_files)
+            || completes_split_url_prefix(tail_a, head_b, ctx.open_files))
+    {
+        return true;
+    }
+    if ctx.open_files
+        && ctx.detect_paths
+        && looks_like_tui_path_start(row_a, raw_left, last_a, tail_a, head_b, ctx.platform)
+    {
+        return true;
+    }
+    false
+}
+
+fn pane_step(
+    row_a: &[Cell],
+    row_b: &[Cell],
+    pane: PaneBounds,
+    is_alt: bool,
+    ctx: &LinkContext<'_>,
+    already_continuing: bool,
+) -> Option<PaneStep> {
+    let geom = pane_geometry_continues(row_a, row_b, pane, is_alt)?;
+    let tail_a = collect_cluster_text(row_a, geom.token_start_a, geom.last_a);
+    let mut head_b_end = geom.first_b;
+    for (offset, cell) in row_b[geom.first_b..=pane.raw_right].iter().enumerate() {
+        if is_token_break_cell(cell) {
+            break;
+        }
+        head_b_end = geom.first_b + offset;
+    }
+    let head_b = collect_cluster_text(row_b, geom.first_b, head_b_end);
+    if tail_a.is_empty() || head_b.is_empty() {
+        return None;
+    }
+    // Reject unbalanced closing brackets both across the whole token and
+    // starting at a URL prefix so `(https://example.com/foo)` at the right
+    // margin does not swallow the next line's first word.
+    let url_tail = find_url_prefix_offset(&tail_a, ctx.open_files).map(|at| &tail_a[at..]);
+    if ends_with_unbalanced_closer(&tail_a) || url_tail.is_some_and(ends_with_unbalanced_closer) {
+        return None;
+    }
+    let url_connector = tail_a
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '=' | '?' | '&' | '/' | '%' | ',' | '+' | ';' | ':'));
+    if starts_with_url_prefix(&head_b) && !url_connector {
+        return None;
+    }
+    let continuing_unbroken = already_continuing && geom.token_start_a == geom.first_a;
+    if !continuing_unbroken
+        && !looks_like_tui_link_start(row_a, pane.raw_left, geom.last_a, &tail_a, &head_b, ctx)
+    {
+        return None;
+    }
+    Some(PaneStep {
+        a_end: geom.last_a,
+        b_start: geom.first_b,
+    })
+}
+
+fn mark_row_spans_claimed(row_claimed: &mut [Vec<bool>], spans: &[RowLinkSpan]) {
+    for s in spans {
+        if let Some(row) = row_claimed.get_mut(s.row)
+            && let Some(slice) = row.get_mut(s.start..=s.end)
+        {
+            slice.fill(true);
+        }
+    }
+}
+
+/// Detect plain-text URLs and local paths overlapping global rows
+/// `[vis_start, vis_end)` in `grid`, joining both soft-wrapped rows
+/// (`RowWrap::Soft` / `RowWrap::WidePad`) and TUI/pane-wrapped rows.
+///
+/// Returned [`RowLinkSpan`] coordinates are in global line space. Shared by
+/// [`HintView::build_with_probe`] and [`detected_link_at_in_grid_with_probe`]
+/// so hover underlines, cursor feedback, and click targets always agree.
+fn detect_links_in_grid_range<F: FnMut(&Path) -> bool>(
+    grid: &Grid,
+    vis_start: usize,
+    vis_end: usize,
+    ctx: &LinkContext<'_>,
+    prober: &mut ProbeCache<F>,
+) -> Vec<MultiDetectedLink> {
+    if !ctx.detect_urls && !(ctx.open_files && ctx.detect_paths) {
+        return Vec::new();
+    }
+    let is_alt = grid.is_alt();
+    let min_global = if is_alt { grid.scrollback_len() } else { 0 };
+    let max_global = grid.total_lines();
+    if vis_start >= max_global || vis_start >= vis_end {
+        return Vec::new();
+    }
+    let vis_start = vis_start.max(min_global);
+    let vis_end = vis_end.min(max_global);
+    if vis_start >= vis_end {
+        return Vec::new();
+    }
+
+    // Expand backward into preceding wrapped rows so a link straddling the top
+    // of the viewport (or clicked on row 2+) still sees its full prefix.
+    let mut scan_start = vis_start;
+    let mut back_rows = 0usize;
+    let mut back_cols = 0usize;
+    while scan_start > min_global
+        && back_rows < MAX_LINK_WRAP_ROWS
+        && back_cols <= MAX_URI_CHARS + 256
+    {
+        let Some(prev_view) = grid.global_line(scan_start - 1) else {
+            break;
+        };
+        let include = if prev_view.wrap().is_wrapped() {
+            true
+        } else if let Some(curr_view) = grid.global_line(scan_start) {
+            let prev_cells = prev_view.materialize();
+            let curr_cells = curr_view.materialize();
+            row_could_tui_continue(&prev_cells, &curr_cells, is_alt)
+        } else {
+            false
+        };
+        if !include {
+            break;
+        }
+        back_cols += prev_view.len();
+        back_rows += 1;
+        scan_start -= 1;
+    }
+
+    // Expand forward into following wrapped rows so a link straddling the
+    // bottom of a scrolled viewport (or clicked on row 1) sees its full suffix.
+    let mut scan_end = vis_end;
+    let mut fwd_rows = 0usize;
+    let mut fwd_cols = 0usize;
+    while scan_end < max_global && fwd_rows < MAX_LINK_WRAP_ROWS && fwd_cols <= MAX_URI_CHARS + 256
+    {
+        let Some(curr_view) = grid.global_line(scan_end - 1) else {
+            break;
+        };
+        let include = if curr_view.wrap().is_wrapped() {
+            true
+        } else if let Some(next_view) = grid.global_line(scan_end) {
+            let curr_cells = curr_view.materialize();
+            let next_cells = next_view.materialize();
+            row_could_tui_continue(&curr_cells, &next_cells, is_alt)
+        } else {
+            false
+        };
+        if !include {
+            break;
+        }
+        fwd_cols += curr_view.len();
+        fwd_rows += 1;
+        scan_end += 1;
+    }
+
+    let window_len = scan_end - scan_start;
+    let mut window_rows: Vec<Cow<'_, [Cell]>> = Vec::with_capacity(window_len);
+    let mut window_wraps: Vec<RowWrap> = Vec::with_capacity(window_len);
+    for g in scan_start..scan_end {
+        if let Some(view) = grid.global_line(g) {
+            window_wraps.push(view.wrap());
+            window_rows.push(view.materialize());
+        } else {
+            window_wraps.push(RowWrap::None);
+            window_rows.push(Cow::Borrowed(&[]));
+        }
+    }
+    let row_slices: Vec<&[Cell]> = window_rows.iter().map(Cow::as_ref).collect();
+    let mut row_claimed: Vec<Vec<bool>> = row_slices
+        .iter()
+        .map(|row| row.iter().map(|c| c.hyperlink.is_some()).collect())
+        .collect();
+    let mut in_soft_group = vec![false; window_len];
+    let mut out: Vec<MultiDetectedLink> = Vec::new();
+
+    // Pass 0 (Layer 1): exact DECAWM soft-wrapped logical lines.
+    let mut i = 0;
+    while i < window_len {
+        if window_wraps[i].is_wrapped() {
+            let mut end = i;
+            while end + 1 < window_len && window_wraps[end].is_wrapped() {
+                end += 1;
+            }
+            let mut segs = Vec::with_capacity(end - i + 1);
+            for r in i..=end {
+                in_soft_group[r] = true;
+                let len = row_slices[r].len();
+                if len == 0 {
+                    continue;
+                }
+                let col_end = if r < end && window_wraps[r] == RowWrap::WidePad {
+                    if len < 2 {
+                        continue;
+                    }
+                    len - 2
+                } else {
+                    len - 1
+                };
+                segs.push(RowSegment {
+                    row: r,
+                    col_start: 0,
+                    col_end,
+                });
+            }
+            let before = out.len();
+            detect_links_in_segments(
+                &row_slices,
+                &segs,
+                Some(&row_claimed),
+                ctx,
+                prober,
+                &mut out,
+            );
+            for link in &out[before..] {
+                mark_row_spans_claimed(&mut row_claimed, &link.spans);
+            }
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    // Pass 1 (Layer 2): TUI / tmux / opencode multi-row pane continuations on
+    // non-soft-wrapped rows. Keep & claim only links that actually span 2+ rows
+    // so single-row detection retains full row context and failed speculative
+    // path joins still fall back cleanly to single-row matches.
+    for r in 0..window_len.saturating_sub(1) {
+        if in_soft_group[r] || in_soft_group[r + 1] {
+            continue;
+        }
+        let panes = shared_panes(row_slices[r], row_slices[r + 1]);
+        for pane in panes {
+            let Some(first_step) =
+                pane_step(row_slices[r], row_slices[r + 1], pane, is_alt, ctx, false)
+            else {
+                continue;
+            };
+            if row_claimed[r]
+                .get(first_step.a_end)
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let mut segs = vec![RowSegment {
+                row: r,
+                col_start: pane.raw_left,
+                col_end: first_step.a_end,
+            }];
+            let mut cur_row = r + 1;
+            let mut cur_start = first_step.b_start;
+            while cur_row + 1 < window_len
+                && !in_soft_group[cur_row + 1]
+                && segs.len() < MAX_LINK_WRAP_ROWS
+                && pane_frame_matches(row_slices[cur_row], row_slices[cur_row + 1], pane)
+                && let Some(next_step) = pane_step(
+                    row_slices[cur_row],
+                    row_slices[cur_row + 1],
+                    pane,
+                    is_alt,
+                    ctx,
+                    true,
+                )
+            {
+                segs.push(RowSegment {
+                    row: cur_row,
+                    col_start: cur_start,
+                    col_end: next_step.a_end,
+                });
+                cur_row += 1;
+                cur_start = next_step.b_start;
+            }
+            segs.push(RowSegment {
+                row: cur_row,
+                col_start: cur_start,
+                col_end: pane.raw_right,
+            });
+            let mut chain_links = Vec::new();
+            detect_links_in_segments(
+                &row_slices,
+                &segs,
+                Some(&row_claimed),
+                ctx,
+                prober,
+                &mut chain_links,
+            );
+            for link in chain_links {
+                if link.spans.len() >= 2 {
+                    mark_row_spans_claimed(&mut row_claimed, &link.spans);
+                    out.push(link);
+                }
+            }
+        }
+    }
+
+    // Pass 2: single-row plain-text detection for all unclaimed cells on
+    // non-soft-wrapped rows.
+    for (r, row) in row_slices.iter().enumerate() {
+        if in_soft_group[r] || row.is_empty() {
+            continue;
+        }
+        let seg = [RowSegment {
+            row: r,
+            col_start: 0,
+            col_end: row.len() - 1,
+        }];
+        let before = out.len();
+        detect_links_in_segments(&row_slices, &seg, Some(&row_claimed), ctx, prober, &mut out);
+        for link in &out[before..] {
+            mark_row_spans_claimed(&mut row_claimed, &link.spans);
+        }
+    }
+
+    // Translate window-local row indices back to global row coordinates.
+    for link in &mut out {
+        for span in &mut link.spans {
+            span.row += scan_start;
+        }
+    }
+    out
 }
 
 /// Text of a detected span (cluster leads only; continuations skipped).
@@ -1176,14 +2050,16 @@ pub fn detected_url_at(row: &[Cell], col: usize) -> Option<String> {
         .map(|s| normalize_url(&url_text(row, s)))
 }
 
-/// The detected plain-text URL or local path covering `col`, if any
-/// (continuations resolve to their lead). `OSC 8` cells are checked by the
-/// caller first and skipped here.
+/// The detected plain-text URL or local path covering `col` on a single row,
+/// if any (continuations resolve to their lead). `OSC 8` cells are checked by
+/// the caller first and skipped here.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn detected_link_at(row: &[Cell], col: usize, ctx: &LinkContext<'_>) -> Option<LinkTarget> {
     let mut prober = ProbeCache::new(fs_path_exists, MAX_PATH_PROBES);
     detected_link_at_with_prober(row, col, ctx, &mut prober)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn detected_link_at_with_prober<F: FnMut(&Path) -> bool>(
     row: &[Cell],
     col: usize,
@@ -1194,6 +2070,42 @@ fn detected_link_at_with_prober<F: FnMut(&Path) -> bool>(
     detect_links_in_row_with_prober(row, ctx, prober)
         .into_iter()
         .find(|link| col >= link.span.start && col <= link.span.end)
+        .map(|link| link.target)
+}
+
+/// The detected plain-text URL or local path covering `(global, col)` in
+/// `grid`, including multi-line soft-wrapped and TUI/pane-wrapped links.
+/// `OSC 8` cells are checked by the caller first and skipped here.
+pub fn detected_link_at_in_grid(
+    grid: &Grid,
+    global: usize,
+    col: usize,
+    ctx: &LinkContext<'_>,
+) -> Option<LinkTarget> {
+    detected_link_at_in_grid_with_probe(grid, global, col, ctx, fs_path_exists)
+}
+
+/// [`detected_link_at_in_grid`] with an explicit existence probe (testable seam).
+pub fn detected_link_at_in_grid_with_probe(
+    grid: &Grid,
+    global: usize,
+    col: usize,
+    ctx: &LinkContext<'_>,
+    probe: impl FnMut(&Path) -> bool,
+) -> Option<LinkTarget> {
+    let row = grid.global_line(global)?;
+    if row.len() == 0 {
+        return None;
+    }
+    let col = resolve_lead_view(&row, col);
+    let mut prober = ProbeCache::new(probe, MAX_PATH_PROBES);
+    detect_links_in_grid_range(grid, global, global + 1, ctx, &mut prober)
+        .into_iter()
+        .find(|link| {
+            link.spans
+                .iter()
+                .any(|s| s.row == global && col >= s.start && col <= s.end)
+        })
         .map(|link| link.target)
 }
 
@@ -1271,12 +2183,13 @@ impl HintView {
     ) -> Self {
         let mut prober = ProbeCache::new(probe, MAX_PATH_PROBES);
         let mut osc8_allowed: HashMap<u16, bool> = HashMap::new();
-        let rows = grid
-            .view_rows()
-            .iter()
-            .map(|row| {
+        let vis_rows = grid.rows();
+        let base = grid.scrollback_len().saturating_sub(grid.scroll_offset());
+        let mut rows: Vec<Vec<(usize, usize)>> = Vec::with_capacity(vis_rows);
+        for view_row in 0..vis_rows {
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            if let Some(row) = grid.global_line(base + view_row) {
                 let cells = row.materialize();
-                let mut runs: Vec<(usize, usize)> = Vec::new();
                 let mut x = 0;
                 while x < cells.len() {
                     let Some(id) = cells[x].hyperlink else {
@@ -1299,13 +2212,19 @@ impl HintView {
                         runs.push((start, end));
                     }
                 }
-                for link in detect_links_in_row_with_prober(&cells, ctx, &mut prober) {
-                    runs.push((link.span.start, link.span.end));
+            }
+            rows.push(runs);
+        }
+        for link in detect_links_in_grid_range(grid, base, base + vis_rows, ctx, &mut prober) {
+            for span in link.spans {
+                if span.row >= base && span.row < base + vis_rows {
+                    rows[span.row - base].push((span.start, span.end));
                 }
-                runs.sort_unstable();
-                runs
-            })
-            .collect();
+            }
+        }
+        for runs in &mut rows {
+            runs.sort_unstable();
+        }
         Self { rows }
     }
 
@@ -2704,5 +3623,483 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Assert that `HintView` and click resolution (`hyperlink_id_at` +
+    /// `detected_link_at_in_grid_with_probe`) agree on every visible cell.
+    fn assert_hint_and_click_parity(
+        grid: &Grid,
+        ctx: &LinkContext<'_>,
+        existing: &HashSet<PathBuf>,
+    ) {
+        let view = HintView::build_with_probe(grid, ctx, |p| existing.contains(&clean_path(p)));
+        let base = grid.scrollback_len().saturating_sub(grid.scroll_offset());
+        for view_row in 0..grid.rows() {
+            let global = base + view_row;
+            for col in 0..grid.cols() {
+                let hinted = view.hit(view_row, col, 1);
+                let clicked = if let Some(id) = grid.hyperlink_id_at(global, col) {
+                    grid.hyperlink_uri(id).and_then(|uri| {
+                        let mut prober = ProbeCache::new(
+                            |p: &Path| existing.contains(&clean_path(p)),
+                            MAX_PATH_PROBES,
+                        );
+                        resolve_osc8_uri_with_prober(uri, ctx, &mut prober)
+                    })
+                } else {
+                    detected_link_at_in_grid_with_probe(grid, global, col, ctx, |p| {
+                        existing.contains(&clean_path(p))
+                    })
+                };
+                assert_eq!(
+                    hinted,
+                    clicked.is_some(),
+                    "parity mismatch at view_row={view_row} (global={global}), col={col}: hinted={hinted}, clicked={clicked:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn soft_wrapped_multiline_urls_paths_wide_pad_and_viewport_edges() {
+        let existing: HashSet<PathBuf> = [
+            "/work/repo/src/renderer/background.rs",
+            "/Users/me/My Very Long Notes.md",
+            "/Users/me/project/src/main.rs",
+            "/work/repo/src/中文/file.rs",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        let ctx = mock_ctx(Some("/work/repo"), Some("/Users/me"));
+        let probe = |p: &Path| existing.contains(&clean_path(p));
+
+        // 1. 3-line soft-wrapped URL with trailing punctuation, balanced parens,
+        //    and a second URL on the same logical line.
+        let mut t = crate::term::Terminal::new(24, 5, crate::theme::Theme::default());
+        t.feed(
+            b"see (https://en.wikipedia.org/wiki/Rust_(language)). and www.example.com/wrapped/url\r\n",
+        );
+        let wiki = Some(LinkTarget::Url(
+            "https://en.wikipedia.org/wiki/Rust_(language)".to_string(),
+        ));
+        let www = Some(LinkTarget::Url(
+            "https://www.example.com/wrapped/url".to_string(),
+        ));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 0, 5, &ctx, probe),
+            wiki
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 1, 10, &ctx, probe),
+            wiki
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 2, 1, &ctx, probe),
+            wiki
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 2, 12, &ctx, probe),
+            www
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 3, 5, &ctx, probe),
+            www
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 2. Soft-wrapped local paths: :line:col, (line,col), quoted with spaces,
+        //    --flag=, git diff b/, and file://.
+        let mut t = crate::term::Terminal::new(20, 12, crate::theme::Theme::default());
+        t.feed(b"--> src/renderer/background.rs:315:10:\r\n");
+        t.feed(b"File \"/Users/me/My Very Long Notes.md\", line 1\r\n");
+        t.feed(b"--cfg=b/src/renderer/background.rs(12,4)\r\n");
+        t.feed(b"file:///Users/me/project/src/main.rs#L42\r\n");
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 1, 3, &ctx, probe),
+            Some(LinkTarget::File(FileTarget {
+                path: PathBuf::from("/work/repo/src/renderer/background.rs"),
+                line: Some(315),
+                col: Some(10),
+            }))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 3, 2, &ctx, probe),
+            Some(LinkTarget::File(FileTarget {
+                path: PathBuf::from("/Users/me/My Very Long Notes.md"),
+                line: None,
+                col: None,
+            }))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 6, 4, &ctx, probe),
+            Some(LinkTarget::File(FileTarget {
+                path: PathBuf::from("/work/repo/src/renderer/background.rs"),
+                line: Some(12),
+                col: Some(4),
+            }))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 8, 5, &ctx, probe),
+            Some(LinkTarget::File(FileTarget {
+                path: PathBuf::from("/Users/me/project/src/main.rs"),
+                line: Some(42),
+                col: None,
+            }))
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 3. Wide-char margin wrap (`RowWrap::WidePad`): 13 ASCII + wide `中` in 14 cols.
+        //    Col 13 is synthetic padding and must not inject a space or underline.
+        let mut t = crate::term::Terminal::new(14, 4, crate::theme::Theme::default());
+        t.feed("https://a.b/x中/z\r\n".as_bytes());
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::WidePad);
+        let wide_url = Some(LinkTarget::Url("https://a.b/x中/z".to_string()));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 0, 0, &ctx, probe),
+            wide_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 0, 12, &ctx, probe),
+            wide_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 0, 13, &ctx, probe),
+            None,
+            "WidePad synthetic margin cell is not part of the link"
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 1, 0, &ctx, probe),
+            wide_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 1, 1, &ctx, probe),
+            wide_url,
+            "wide continuation cell resolves to lead"
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 1, 3, &ctx, probe),
+            wide_url
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 4. Multi-line URL straddling BOTH top and bottom of a scrolled 2-row viewport.
+        let mut t = crate::term::Terminal::new(10, 2, crate::theme::Theme::default());
+        t.feed(b"head\r\nhttps://example.com/top-mid-bot-end\r\ntail1\r\ntail2\r\n");
+        // Global rows: 0="head", 1..=4 = 4-row URL, 5="tail1", 6="tail2", 7=""
+        // Scroll so viewport shows global rows 2 and 3 (middle two rows of the URL!).
+        let sb = t.grid().scrollback_len();
+        t.scroll_to_offset(sb - 2);
+        let full = Some(LinkTarget::Url(
+            "https://example.com/top-mid-bot-end".to_string(),
+        ));
+        let view = HintView::build_with_probe(t.grid(), &ctx, probe);
+        assert_eq!(view.rows[0], vec![(0, 9)]);
+        assert_eq!(view.rows[1], vec![(0, 9)]);
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 2, 4, &ctx, probe),
+            full
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 3, 4, &ctx, probe),
+            full
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+    }
+
+    #[test]
+    fn alt_screen_never_joins_with_main_scrollback() {
+        let mut t = crate::term::Terminal::new(16, 2, crate::theme::Theme::default());
+        // Fill main scrollback so its last row is soft-wrapped.
+        t.feed(b"https://main.example/wrapped-part\r\n\r\n");
+        t.feed(b"\x1b[?1049h\x1b[Hcontinued-on-alt");
+        assert!(t.is_alt());
+        let ctx = LinkContext::web_only(true);
+        let alt_row0 = t.grid().scrollback_len();
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), alt_row0, 2, &ctx, |_| false),
+            None
+        );
+        assert!(HintView::build(t.grid(), true).rows[0].is_empty());
+    }
+
+    #[test]
+    fn box_borders_delimit_links_and_tmux_splits_wrap_independently() {
+        let existing: HashSet<PathBuf> = [PathBuf::from("/work/repo/src/renderer/background.rs")]
+            .into_iter()
+            .collect();
+        let ctx = mock_ctx(Some("/work/repo"), Some("/Users/me"));
+        let probe = |p: &Path| existing.contains(&clean_path(p));
+
+        // 1. Single-line URL stops before box-drawing border `│`.
+        let row = cells("https://a.b/x│other_pane");
+        assert_eq!(
+            detected_url_at(&row, 2).as_deref(),
+            Some("https://a.b/x"),
+            "box border must never bleed into URL"
+        );
+
+        // 2. tmux alt-screen 2-pane vertical split (`│` at col 29) drawn with CUP
+        //    (RowWrap::None): left pane wraps rows 0->1, right pane wraps rows 1->2.
+        let mut t = crate::term::Terminal::new(60, 4, crate::theme::Theme::default());
+        t.feed(b"\x1b[?1049h");
+        t.feed("\x1b[1;1Hhttps://left.example.com/aaaa│other pane text               ".as_bytes());
+        t.feed("\x1b[2;1Hbbbb/path                    │https://right.example.com/cccc".as_bytes());
+        t.feed("\x1b[3;1Hdone                         │dddd/end                      ".as_bytes());
+        t.feed("\x1b[4;1Hsee src/renderer/backgro     │plain                         ".as_bytes());
+
+        let base = t.grid().scrollback_len();
+        let left_url = Some(LinkTarget::Url(
+            "https://left.example.com/aaaabbbb/path".to_string(),
+        ));
+        let right_url = Some(LinkTarget::Url(
+            "https://right.example.com/ccccdddd/end".to_string(),
+        ));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base, 5, &ctx, probe),
+            left_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 1, 3, &ctx, probe),
+            left_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 1, 35, &ctx, probe),
+            right_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 2, 32, &ctx, probe),
+            right_url
+        );
+        // Border column itself is never clickable.
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base, 29, &ctx, probe),
+            None
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 3. tmux single-pane full-width 3-line CUP redraw (RowWrap::None) + split `ht`+`tps://`.
+        let mut t = crate::term::Terminal::new(20, 5, crate::theme::Theme::default());
+        t.feed(b"\x1b[?1049h");
+        t.feed(b"\x1b[1;1Hhttps://example.com/");
+        t.feed(b"\x1b[2;1Haaaaaaaaaaaaaaaaaaaa");
+        t.feed(b"\x1b[3;1Hbbbb/end done       ");
+        t.feed(b"\x1b[4;1Hsee prefix split: ht");
+        t.feed(b"\x1b[5;1Htps://split.test/ok ");
+        let base = t.grid().scrollback_len();
+        let three_line = Some(LinkTarget::Url(
+            "https://example.com/aaaaaaaaaaaaaaaaaaaabbbb/end".to_string(),
+        ));
+        for (r, c) in [(0, 2), (1, 10), (2, 5)] {
+            assert_eq!(
+                detected_link_at_in_grid_with_probe(t.grid(), base + r, c, &ctx, probe),
+                three_line
+            );
+        }
+        let split_url = Some(LinkTarget::Url("https://split.test/ok".to_string()));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 3, 18, &ctx, probe),
+            split_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 4, 4, &ctx, probe),
+            split_url
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+    }
+
+    #[test]
+    fn opencode_cards_boxes_scrollbars_and_indented_markdown_wrap_links() {
+        let existing: HashSet<PathBuf> = [PathBuf::from("/work/repo/src/renderer/background.rs")]
+            .into_iter()
+            .collect();
+        let ctx = mock_ctx(Some("/work/repo"), Some("/Users/me"));
+        let probe = |p: &Path| existing.contains(&clean_path(p));
+
+        // 1. Box with 1-space inner padding (`│ ... │`) + local path with :line:col.
+        let mut t = crate::term::Terminal::new(34, 4, crate::theme::Theme::default());
+        t.feed(b"\x1b[?1049h");
+        t.feed("\x1b[1;1H│ https://example.com/boxed/lo │  ".as_bytes());
+        t.feed("\x1b[2;1H│ ng/link?a=1&b=2              │  ".as_bytes());
+        t.feed("\x1b[3;1H│ See src/renderer/background. │  ".as_bytes());
+        t.feed("\x1b[4;1H│ rs:42:5                      │  ".as_bytes());
+        let base = t.grid().scrollback_len();
+        let boxed_url = Some(LinkTarget::Url(
+            "https://example.com/boxed/long/link?a=1&b=2".to_string(),
+        ));
+        let boxed_file = Some(LinkTarget::File(FileTarget {
+            path: PathBuf::from("/work/repo/src/renderer/background.rs"),
+            line: Some(42),
+            col: Some(5),
+        }));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base, 5, &ctx, probe),
+            boxed_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 1, 4, &ctx, probe),
+            boxed_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 2, 10, &ctx, probe),
+            boxed_file
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 3, 4, &ctx, probe),
+            boxed_file
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 2. opencode-style colored card (`  ┃  ...  ` with bg=card) next to a sidebar (bg=sidebar).
+        let mut t = crate::term::Terminal::new(60, 4, crate::theme::Theme::default());
+        t.feed(b"\x1b[?1049h");
+        // Cols 0..2 default, 2..42 card bg (`┃  ...  `), 42..44 default, 44..60 sidebar bg.
+        t.feed(
+            "\x1b[1;1H  \x1b[48;5;236m┃  See https://github.com/org/repo/pul  \x1b[0m  \x1b[48;5;234m Sidebar        \x1b[0m"
+                .as_bytes(),
+        );
+        t.feed(
+            "\x1b[2;1H  \x1b[48;5;236m┃  l/12345/files?w=1                    \x1b[0m  \x1b[48;5;234m Session 1      \x1b[0m"
+                .as_bytes(),
+        );
+        // 3. Alt-screen indented markdown + right-edge scrollbar glyph on row 3 only.
+        t.feed("\x1b[3;1H  - https://github.com/jjunac/cometty/compare/main...fix-m █".as_bytes());
+        t.feed("\x1b[4;1H    ultiline-link-click?expand=1                            ".as_bytes());
+        let base = t.grid().scrollback_len();
+        let card_url = Some(LinkTarget::Url(
+            "https://github.com/org/repo/pull/12345/files?w=1".to_string(),
+        ));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base, 12, &ctx, probe),
+            card_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 1, 7, &ctx, probe),
+            card_url
+        );
+        let md_url = Some(LinkTarget::Url(
+            "https://github.com/jjunac/cometty/compare/main...fix-multiline-link-click?expand=1"
+                .to_string(),
+        ));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 2, 10, &ctx, probe),
+            md_url
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 3, 6, &ctx, probe),
+            md_url
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+    }
+
+    #[test]
+    fn osc8_multiline_links_and_anti_false_positive_guards() {
+        let existing: HashSet<PathBuf> = [PathBuf::from("/etc/hosts")].into_iter().collect();
+        let ctx = mock_ctx(Some("/work"), Some("/Users/me"));
+        let probe = |p: &Path| existing.contains(&clean_path(p));
+
+        // 1. Multi-line OSC 8 (both soft-wrapped and explicit CRLF) resolves on every row.
+        let mut t = crate::term::Terminal::new(16, 4, crate::theme::Theme::default());
+        t.feed(b"\x1b]8;id=1;https://osc8.example/full\x1b\\wrapped osc8 link text\r\nexplicit line 2\x1b]8;;\x1b\\");
+        let base = t.grid().scrollback_len();
+        for (r, c) in [(0, 2), (1, 2), (2, 2)] {
+            let id = t.grid().hyperlink_id_at(base + r, c).expect("OSC 8 id");
+            assert_eq!(
+                t.grid().hyperlink_uri(id),
+                Some("https://osc8.example/full")
+            );
+        }
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 2. Primary screen exact-width URL followed by hard CRLF does NOT join next row.
+        let mut t = crate::term::Terminal::new(20, 3, crate::theme::Theme::default());
+        t.feed(b"https://example.com/\r\nnext_word");
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::None);
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 0, 5, &ctx, probe),
+            Some(LinkTarget::Url("https://example.com/".to_string()))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), 1, 2, &ctx, probe),
+            None
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 3. Alt-screen guards:
+        //    - Stacked exact-width URLs stay separate;
+        //    - URL ending with `=` DOES join a nested `https://...` query param;
+        //    - Prose ending at margin before `https://...` does not eat word boundary;
+        //    - `(https://example.com/a)` at margin does not swallow `next`;
+        //    - Failed speculative TUI path join (`/etc/hosts` + `notes`) falls back to `/etc/hosts`.
+        let mut t = crate::term::Terminal::new(24, 11, crate::theme::Theme::default());
+        t.feed(b"\x1b[?1049h");
+        t.feed(b"\x1b[1;1Hhttps://one.example/aaaa");
+        t.feed(b"\x1b[2;1Hhttps://two.example/bbbb");
+        t.feed(b"\x1b[3;1H                        ");
+        t.feed(b"\x1b[4;1Hhttps://auth.test/?next=");
+        t.feed(b"\x1b[5;1Hhttps://app.test/cb     ");
+        t.feed(b"\x1b[6;1Hprose ending at last col");
+        t.feed(b"\x1b[7;1Hhttps://three.test/ok   ");
+        t.feed(b"\x1b[8;1H(https://four.test/aaaa)");
+        t.feed(b"\x1b[9;1Hnext sentence           ");
+        t.feed(b"\x1b[10;1Hlook right at /etc/hosts");
+        t.feed(b"\x1b[11;1Hnotes follow here       ");
+        let base = t.grid().scrollback_len();
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base, 4, &ctx, probe),
+            Some(LinkTarget::Url("https://one.example/aaaa".to_string()))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 1, 4, &ctx, probe),
+            Some(LinkTarget::Url("https://two.example/bbbb".to_string()))
+        );
+        let redirect = Some(LinkTarget::Url(
+            "https://auth.test/?next=https://app.test/cb".to_string(),
+        ));
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 3, 4, &ctx, probe),
+            redirect
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 4, 4, &ctx, probe),
+            redirect
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 6, 4, &ctx, probe),
+            Some(LinkTarget::Url("https://three.test/ok".to_string()))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 7, 4, &ctx, probe),
+            Some(LinkTarget::Url("https://four.test/aaaa".to_string()))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 8, 1, &ctx, probe),
+            None
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 9, 16, &ctx, probe),
+            Some(LinkTarget::File(FileTarget {
+                path: PathBuf::from("/etc/hosts"),
+                line: None,
+                col: None,
+            }))
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
+
+        // 4. Short URL inside a bordered box does NOT join next line.
+        let mut t = crate::term::Terminal::new(40, 2, crate::theme::Theme::default());
+        t.feed(b"\x1b[?1049h");
+        t.feed("\x1b[1;1H│ https://short.test/a                 │".as_bytes());
+        t.feed("\x1b[2;1H│ unrelated_line                       │".as_bytes());
+        let base = t.grid().scrollback_len();
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base, 5, &ctx, probe),
+            Some(LinkTarget::Url("https://short.test/a".to_string()))
+        );
+        assert_eq!(
+            detected_link_at_in_grid_with_probe(t.grid(), base + 1, 5, &ctx, probe),
+            None
+        );
+        assert_hint_and_click_parity(t.grid(), &ctx, &existing);
     }
 }

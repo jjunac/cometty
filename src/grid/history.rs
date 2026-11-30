@@ -4,7 +4,7 @@
 //! (`Color::Default`), recording destructive shrink and edge repair
 //! without a resize journal or cloning every cell on each width increment.
 
-use super::{Cell, CellRef, Grid, Row};
+use super::{Cell, CellRef, Grid, Row, RowWrap};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -28,6 +28,7 @@ pub(super) struct Projection {
     padding: Vec<Padding>,
     count: usize,
     revision: u64,
+    wrap_valid: bool,
 }
 
 impl Projection {
@@ -39,12 +40,14 @@ impl Projection {
             padding: Vec::new(),
             count: 0,
             revision: 0,
+            wrap_valid: true,
         }
     }
 
     fn resize(&mut self, cols: usize, blank: &Cell) {
         if cols != self.cols {
             self.revision = self.revision.wrapping_add(1);
+            self.wrap_valid = false;
         }
         if cols < self.cols {
             if cols < self.kept {
@@ -80,6 +83,13 @@ impl<'a> RowView<'a> {
     pub fn identity(&self) -> (u64, u64, u64) {
         let (id, revision) = self.row.identity();
         (id, revision, self.projection.map_or(0, |p| p.revision))
+    }
+    pub fn wrap(&self) -> RowWrap {
+        if self.projection.is_some_and(|p| !p.wrap_valid) {
+            RowWrap::None
+        } else {
+            self.row.wrap()
+        }
     }
     pub fn len(&self) -> usize {
         self.projection.map_or(self.row.len(), |p| p.cols)
@@ -837,5 +847,38 @@ mod tests {
         assert_eq!(row[3].effective_bg(&next), next.background);
         assert_eq!(row[8].effective_fg(&next), next.foreground);
         assert_eq!(row[8].effective_bg(&next), next.background);
+    }
+
+    #[test]
+    fn row_wrap_survives_history_packing_height_resize_and_theme_but_clears_on_width_resize() {
+        let mut t = crate::term::Terminal::new(10, 2, Theme::default());
+        // Emit 40 wrapped rows so earlier rows seal into compact chunks while
+        // the latest rows stay in the dense tail and live screen.
+        for i in 0..20 {
+            t.feed(format!("abcdefghij{i:02}\r\n").as_bytes());
+        }
+        assert!(t.grid().scrollback_len() >= 36);
+        // Every even global row wrapped softly into the next row.
+        for g in (0..36).step_by(2) {
+            assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::Soft);
+            assert_eq!(t.grid().global_line(g + 1).unwrap().wrap(), RowWrap::None);
+        }
+        // Height-only resize and theme switch preserve wrap flags everywhere.
+        t.resize(10, 4);
+        t.set_theme(Theme::vscode());
+        for g in (0..36).step_by(2) {
+            assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::Soft);
+        }
+        // Any width change invalidates wrap on both projected history and live
+        // rows without rewriting sealed chunks.
+        t.resize(12, 4);
+        for g in 0..t.grid().total_lines() {
+            assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::None);
+        }
+        // Shrinking back to the original width keeps wrap cleared (matches eager resize).
+        t.resize(10, 4);
+        for g in 0..t.grid().total_lines() {
+            assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::None);
+        }
     }
 }

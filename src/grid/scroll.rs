@@ -1,6 +1,6 @@
 //! Scrollback storage + view-offset math.
 
-use crate::grid::{Cell, RowView};
+use crate::grid::{Cell, RowView, RowWrap};
 
 use super::Grid;
 
@@ -245,6 +245,14 @@ impl Grid {
         for row in erased {
             row.recycle(self.cols, &fill);
         }
+        // Moving rows inside `top..=bottom` breaks any wrap across the region
+        // borders (`top - 1 -> top`, and `bottom -> bottom + 1` on scroll-down).
+        if top > 0 {
+            self.cells[top - 1].set_wrap(RowWrap::None);
+        }
+        if down {
+            self.cells[bottom].set_wrap(RowWrap::None);
+        }
     }
 
     /// Scroll the margin region up (no scrollback). Full-region callers
@@ -252,6 +260,10 @@ impl Grid {
     #[allow(dead_code)]
     pub fn scroll_region_up(&mut self, n: usize) {
         self.stick_to_bottom();
+        if self.rows > 0 && n > 0 {
+            let bottom = self.scroll_bottom.min(self.rows - 1);
+            self.cells[bottom].set_wrap(RowWrap::None);
+        }
         self.scroll_region_up_inner(n);
         self.bump();
     }
@@ -267,17 +279,27 @@ impl Grid {
     pub fn scroll_up(&mut self, n: usize) {
         self.stick_to_bottom();
         if !self.is_full_region() {
+            if self.rows > 0 && n > 0 {
+                let bottom = self.scroll_bottom.min(self.rows - 1);
+                self.cells[bottom].set_wrap(RowWrap::None);
+            }
             self.scroll_region_up_inner(n);
             self.bump();
             return;
         }
         if self.in_alt {
+            if self.rows > 0 && n > 0 {
+                self.cells[self.rows - 1].set_wrap(RowWrap::None);
+            }
             self.rotate_region(0, self.rows.saturating_sub(1), n, false);
             self.bump();
             return;
         }
         // Full-screen main-buffer SU intentionally creates history: do not
         // clamp it to the viewport height like the no-history operations.
+        if self.rows > 0 && n > 0 {
+            self.cells[self.rows - 1].set_wrap(RowWrap::None);
+        }
         for _ in 0..n {
             if self.rows == 0 {
                 break;

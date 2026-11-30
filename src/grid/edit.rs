@@ -2,7 +2,7 @@
 
 use crate::grid::unicode::{char_width, continues_cell, is_joining_modifier};
 
-use super::Grid;
+use super::{Grid, RowWrap};
 
 impl Grid {
     /// Previous cluster lead for a potential append at the cursor.
@@ -185,7 +185,7 @@ impl Grid {
         }
         if self.cursor.x >= self.cols {
             if self.auto_wrap {
-                self.newline();
+                self.wrap_newline(false);
             } else {
                 self.cursor.x = self.cols.saturating_sub(1);
             }
@@ -199,7 +199,7 @@ impl Grid {
                 if cx < self.cols && cy < self.rows {
                     self.cells[cy][cx] = self.erase_cell();
                 }
-                self.newline();
+                self.wrap_newline(true);
             } else {
                 w = 1;
             }
@@ -246,6 +246,11 @@ impl Grid {
                 self.cells[cy][cx + 1] = self.placeholder_cell();
             }
             self.cursor.x += w;
+            if cx + w >= self.cols {
+                // Writing the right margin resets any stale soft-wrap until a
+                // subsequent character actually wraps onto the next row.
+                self.cells[cy].set_wrap(RowWrap::None);
+            }
             if !self.auto_wrap && self.cursor.x >= self.cols {
                 // DECAWM off: stay on the last column, overwriting it.
                 self.cursor.x = self.cols.saturating_sub(1);
@@ -261,15 +266,43 @@ impl Grid {
     pub fn handle_wrap_if_needed(&mut self) {
         if self.cursor.x >= self.cols {
             if self.auto_wrap {
-                self.newline();
+                self.wrap_newline(false);
             } else {
                 self.cursor.x = self.cols.saturating_sub(1);
             }
         }
     }
 
+    /// Auto-wrap onto the next line (DECAWM), marking the current row with
+    /// [`RowWrap::Soft`] or [`RowWrap::WidePad`] when the cursor advances or
+    /// scrolls into a following row.
+    pub(crate) fn wrap_newline(&mut self, wide_pad: bool) {
+        self.stick_to_bottom();
+        let wrap = if wide_pad {
+            RowWrap::WidePad
+        } else {
+            RowWrap::Soft
+        };
+        let max = self.rows.saturating_sub(1);
+        let top = self.scroll_top.min(max);
+        let bottom = self.scroll_bottom.min(max);
+        let in_region = self.rows > 0 && self.cursor.y >= top && self.cursor.y <= bottom;
+        let will_advance = self.rows > 0 && (in_region || self.cursor.y + 1 < self.rows);
+        if self.cursor.y < self.cells.len() {
+            self.cells[self.cursor.y].set_wrap(if will_advance { wrap } else { RowWrap::None });
+        }
+        self.newline_inner();
+    }
+
     pub fn newline(&mut self) {
         self.stick_to_bottom();
+        if self.cursor.y < self.cells.len() {
+            self.cells[self.cursor.y].set_wrap(RowWrap::None);
+        }
+        self.newline_inner();
+    }
+
+    fn newline_inner(&mut self) {
         self.cursor.x = 0;
         let max = self.rows.saturating_sub(1);
         let top = self.scroll_top.min(max);
@@ -399,10 +432,15 @@ impl Grid {
             0 => {
                 // cursor to end
                 let (cx, cy) = (self.cursor.x, self.cursor.y);
+                if cx == 0 && cy > 0 {
+                    self.cells[cy - 1].set_wrap(RowWrap::None);
+                }
+                self.cells[cy].set_wrap(RowWrap::None);
                 for x in cx..self.cols {
                     self.cells[cy][x] = self.erase_cell();
                 }
                 for y in (cy + 1)..self.rows {
+                    self.cells[y].set_wrap(RowWrap::None);
                     for x in 0..self.cols {
                         self.cells[y][x] = self.erase_cell();
                     }
@@ -412,9 +450,13 @@ impl Grid {
             1 => {
                 let (cx, cy) = (self.cursor.x, self.cursor.y);
                 for y in 0..cy {
+                    self.cells[y].set_wrap(RowWrap::None);
                     for x in 0..self.cols {
                         self.cells[y][x] = self.erase_cell();
                     }
+                }
+                if cx.saturating_add(1) >= self.cols {
+                    self.cells[cy].set_wrap(RowWrap::None);
                 }
                 for x in 0..=cx.min(self.cols.saturating_sub(1)) {
                     self.cells[cy][x] = self.erase_cell();
@@ -441,16 +483,30 @@ impl Grid {
         let y = self.cursor.y.min(self.rows.saturating_sub(1));
         match mode {
             0 => {
+                if self.cursor.x == 0 && y > 0 {
+                    self.cells[y - 1].set_wrap(RowWrap::None);
+                }
+                self.cells[y].set_wrap(RowWrap::None);
                 for x in self.cursor.x..self.cols {
                     self.cells[y][x] = self.erase_cell();
                 }
             }
             1 => {
+                if y > 0 {
+                    self.cells[y - 1].set_wrap(RowWrap::None);
+                }
+                if self.cursor.x.saturating_add(1) >= self.cols {
+                    self.cells[y].set_wrap(RowWrap::None);
+                }
                 for x in 0..=self.cursor.x.min(self.cols.saturating_sub(1)) {
                     self.cells[y][x] = self.erase_cell();
                 }
             }
             2 => {
+                if y > 0 {
+                    self.cells[y - 1].set_wrap(RowWrap::None);
+                }
+                self.cells[y].set_wrap(RowWrap::None);
                 for x in 0..self.cols {
                     self.cells[y][x] = self.erase_cell();
                 }
@@ -466,6 +522,7 @@ impl Grid {
         self.stick_to_bottom();
         let blank = self.erase_cell();
         for row in &mut self.cells {
+            row.set_wrap(RowWrap::None);
             for c in row.iter_mut() {
                 *c = blank.clone();
             }
@@ -507,6 +564,7 @@ impl Grid {
             self.bump();
             return;
         }
+        self.cells[bottom].set_wrap(RowWrap::None);
         self.rotate_region(y, bottom, n, false);
         self.bump();
     }
@@ -531,6 +589,10 @@ impl Grid {
             self.bump();
             return;
         }
+        if x == 0 && y > 0 {
+            self.cells[y - 1].set_wrap(RowWrap::None);
+        }
+        self.cells[y].set_wrap(RowWrap::None);
         self.cells[y][x..].rotate_right(n);
         let fill = self.erase_cell();
         for i in x..(x + n).min(self.cols) {
@@ -561,6 +623,10 @@ impl Grid {
             self.bump();
             return;
         }
+        if x == 0 && y > 0 {
+            self.cells[y - 1].set_wrap(RowWrap::None);
+        }
+        self.cells[y].set_wrap(RowWrap::None);
         self.cells[y][x..].rotate_left(n);
         let fill = self.erase_cell();
         for i in (self.cols - n)..self.cols {
@@ -589,6 +655,12 @@ impl Grid {
         if n == 0 {
             self.bump();
             return;
+        }
+        if x == 0 && y > 0 {
+            self.cells[y - 1].set_wrap(RowWrap::None);
+        }
+        if x.saturating_add(n) >= self.cols {
+            self.cells[y].set_wrap(RowWrap::None);
         }
         let fill = self.erase_cell();
         for i in x..(x + n).min(self.cols) {

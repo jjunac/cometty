@@ -67,10 +67,15 @@ impl App {
             return None;
         }
         let (col, view_row) = self.cell_under_cursor()?;
+        self.link_at_cell(col, view_row)
+    }
+
+    /// Resolve a link at visible `(col, view_row)` on the active tab (pure seam
+    /// testable without a window/renderer).
+    pub(crate) fn link_at_cell(&self, col: usize, view_row: usize) -> Option<LinkTarget> {
         let tab = self.active_tab()?;
         let grid = tab.terminal.grid();
         let global = self.view_to_global(view_row)?;
-        let row = grid.global_line(global)?;
         let local_host = self.local_host.as_deref();
         let ctx = LinkContext {
             detect_urls: self.config.links.detect_urls,
@@ -89,7 +94,7 @@ impl App {
             }
             return target;
         }
-        crate::links::detected_link_at(&row.materialize(), col, &ctx)
+        crate::links::detected_link_at_in_grid(grid, global, col, &ctx)
     }
 
     /// Open the link or local path under the cursor (if any) and report
@@ -187,5 +192,47 @@ mod tests {
             assert!(hint_modifier_held(&ctrl, &cfg("auto")));
             assert!(!hint_modifier_held(&cmd, &cfg("auto")));
         }
+    }
+
+    #[test]
+    fn app_resolves_multiline_wrapped_link_on_every_row() {
+        let mut config = crate::config::Config::default();
+        config.links.open_modifier = "ctrl".to_string();
+        let mut app = App::new(
+            None,
+            crate::theme::Theme::default(),
+            config,
+            crate::app::AppStartup {
+                config_path_override: None,
+                cli_theme: None,
+                config_corrupt: false,
+            },
+            std::sync::Arc::new(std::sync::Mutex::new(crate::logbuf::LogBuffer::new(10))),
+        );
+        let (pty, _, _) = crate::pty::test_support::session();
+        let mut terminal = crate::term::Terminal::new(20, 4, crate::theme::Theme::default());
+        terminal.feed(b"see https://example.com/very/long/wrapped/path done");
+        app.tabs.push(crate::app::Tab::new(1, terminal, pty));
+        app.modifiers = ModifiersState::CONTROL;
+        assert!(app.hints_active());
+
+        let expected = Some(LinkTarget::Url(
+            "https://example.com/very/long/wrapped/path".to_string(),
+        ));
+        // Row 0: `see https://example.` (cols 4..=19)
+        assert_eq!(app.link_at_cell(5, 0), expected);
+        // Row 1: `com/very/long/wrappe` (cols 0..=19)
+        assert_eq!(app.link_at_cell(0, 1), expected);
+        assert_eq!(app.link_at_cell(15, 1), expected);
+        // Row 2: `d/path done` (cols 0..=5)
+        assert_eq!(app.link_at_cell(3, 2), expected);
+        assert_eq!(app.link_at_cell(8, 2), None);
+
+        // HintView matches every clickable cell.
+        let hints = app.link_hint_view().expect("hints visible under ctrl");
+        assert!(hints.hit(0, 5, 1));
+        assert!(hints.hit(1, 0, 1));
+        assert!(hints.hit(2, 3, 1));
+        assert!(!hints.hit(2, 8, 1));
     }
 }

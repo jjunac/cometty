@@ -876,7 +876,7 @@ impl Terminal {
             if self.grid.append_to_cell(cur.x, cur.y, c) {
                 return;
             }
-            self.grid.newline();
+            self.grid.wrap_newline(false);
             self.pending_wrap = false;
             // Fall through to write `c` fresh (it wasn't a continuation of
             // the margin cell). Combining at a fresh line start attaches via
@@ -2363,6 +2363,69 @@ mod tests {
         // `detect_urls = false` keeps only the OSC 8 run.
         let view = crate::links::HintView::build(t.grid(), false);
         assert_eq!(view.rows[0], vec![(0, 3)]);
+    }
+
+    #[test]
+    fn soft_wrap_flags_track_decawm_wide_pad_edits_and_regions() {
+        use crate::grid::RowWrap;
+
+        // Exact width + CRLF stays None; overflowing sets Soft.
+        let mut t = test_terminal(5, 3);
+        feed_str(&mut t, "12345\r\n");
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::None);
+        feed_str(&mut t, "abcdef\r\n");
+        assert_eq!(t.grid().global_line(1).unwrap().wrap(), RowWrap::Soft);
+        assert_eq!(t.grid().global_line(2).unwrap().wrap(), RowWrap::None);
+
+        // Wide char at last column pads and sets WidePad.
+        let mut t = test_terminal(5, 2);
+        feed_str(&mut t, "abcd中x");
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::WidePad);
+        assert_eq!(t.grid().global_line(1).unwrap().wrap(), RowWrap::None);
+
+        // Overwriting the right edge clears stale wrap until another char wraps.
+        feed_str(&mut t, "\x1b[1;5HZ");
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::None);
+
+        // EL / ED / ICH / DCH / ECH clear affected wrap flags.
+        let mut t = test_terminal(4, 3);
+        feed_str(&mut t, "abcdefgh");
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::Soft);
+        feed_str(&mut t, "\x1b[1;2H\x1b[K"); // EL 0 on row 0
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::None);
+
+        feed_str(&mut t, "\x1b[2J\x1b[Habcdefgh");
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::Soft);
+        feed_str(&mut t, "\x1b[1;2H\x1b[1@"); // ICH on row 0
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::None);
+
+        feed_str(&mut t, "\x1b[2J\x1b[Habcdefgh");
+        feed_str(&mut t, "\x1b[1;2H\x1b[1P"); // DCH on row 0
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::None);
+
+        feed_str(&mut t, "\x1b[2J\x1b[Habcdefgh");
+        feed_str(&mut t, "\x1b[1;4H\x1b[1X"); // ECH covering right edge
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::None);
+
+        // 1-row terminal wrapping archives the Soft flag into scrollback.
+        let mut t = test_terminal(4, 1);
+        feed_str(&mut t, "abcdef");
+        assert_eq!(t.grid().scrollback_len(), 1);
+        assert_eq!(t.grid().global_line(0).unwrap().wrap(), RowWrap::Soft);
+        assert_eq!(t.grid().global_line(1).unwrap().wrap(), RowWrap::None);
+
+        // Partial scroll region: wrapping at region bottom keeps Soft on the
+        // scrolled row, and outside-margins bottom row does not set wrap.
+        let mut t = test_terminal(4, 4);
+        feed_str(&mut t, "\x1b[2;3r\x1b[3;1Habcdef");
+        assert_eq!(t.grid().global_line(1).unwrap().wrap(), RowWrap::Soft);
+        assert_eq!(t.grid().global_line(2).unwrap().wrap(), RowWrap::None);
+        feed_str(&mut t, "\x1b[4;1Habcdef");
+        assert_eq!(
+            t.grid().global_line(3).unwrap().wrap(),
+            RowWrap::None,
+            "bottom row outside scroll margins cannot advance"
+        );
     }
 
     #[test]

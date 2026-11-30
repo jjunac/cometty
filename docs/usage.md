@@ -292,8 +292,9 @@ update from the releases page.
 - **Program status & notifications:** Status messages are not displayed (only
   per-tab counts). Desktop notifications and terminal progress bars (`OSC 9;4`)
   are not supported yet.
-- **Wrapped rows:** Search does not span displayed row boundaries, and wrapped
-  plain-text URLs/paths are detected separately on each row.
+- **Wrapped rows:** Search does not span displayed row boundaries (plain-text
+  URLs and local paths do join across soft-wrapped rows and framed/alt-screen
+  TUI panes).
 - **Font picker in Settings:** Named installed fonts work via `[font] family` in
   `config.toml`, while the Settings UI dropdown currently lists only generic
   presets (showing a text field once a custom family is set).
