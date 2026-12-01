@@ -24,8 +24,10 @@ gesture), and dispatch is intentionally in this order:
    (withheld from egui).
 6. Search Esc, Enter/Shift+Enter, F3/Shift+F3, and `Super+G`/`Super+Shift+G`
    (when owned by `MenuShortcuts`), before the egui-consumed check.
-7. egui-consumed keys, then park/peek/copy/paste/tab, secondary `Super+K`/`Super+A`
-   fallbacks, and local-scroll shortcuts, then PTY input.
+7. egui-consumed keys, then park/peek/copy/paste/tab, primary-screen `OSC 133`
+   prompt jumps (`Cmd/Super+Up/Down`, optional `Ctrl+Shift+Up/Down`), secondary
+   `Super+K`/`Super+A` and `Super+Shift+A`/`Super+Shift+C` fallbacks, and
+   local-scroll shortcuts, then PTY input.
 
 Search open is not a toggle. Pending search focus swallows printable/edit keys
 until egui grants focus, preventing the opening keystrokes from reaching the
@@ -85,10 +87,14 @@ is the thin macOS `muda` adapter building **Cometty**, **Shell**, **Edit**,
   intercepted by [`platform/terminate.rs`](../src/platform/terminate.rs).
 - **Configurable shortcuts and `muda` 0.19 quirks:** `MenuShortcuts::from_input`
   gives user-configured `[input]` shortcuts priority over secondary menu
-  defaults (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘0`) and never shadows fixed OS
+  defaults (`⇧⌘W`, `⌘X`, `⌘A`, `⇧⌘A`, `⇧⌘C`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘0`, `⌘↑`,
+  `⌘↓`) and never shadows fixed OS
   shortcuts (`⌘H`, `⌘Q`, `⌘M`, `⌘,`, `⇧⌘L`). When `[input]` changes, the menu is
   rebuilt and reinstalled because `muda` 0.19's `set_accelerator(None)` does not
-  clear an existing macOS `keyEquivalent`. **Window → Show Previous/Next Tab**
+  clear an existing macOS `keyEquivalent`. **Edit → Select/Copy Command Output**
+  and **View → Previous/Next Prompt** are enabled only when
+  `EditTarget::Terminal` owns focus on the primary screen so `⌘↑`/`⌘↓` stay
+  native inside egui text fields. **Window → Show Previous/Next Tab**
   intentionally carry no `muda` accelerators because `muda` 0.19 maps
   `Code::Tab` to `"⇥"` instead of `"\t"`. **View → Zoom In / Zoom Out / Actual
   Size** adjust the session-only font size override (`6..=72` pt, 1 pt step,
@@ -216,11 +222,17 @@ buffer transitions clear selection. Output outside a drag clears that tab's
 selection; background output must not clear the active tab's selection.
 
 Double-click word selection uses the configured match-words regex, triple-click
-selects a line, and wide continuations resolve to their lead. Compilation and
-validation share a one-pattern-per-thread cache, including invalid edits and
-default fallback. This is bounded by entries, not arbitrary user pattern length.
-Copy trims row tails and skips continuation placeholders; existing helpers may
-materialize selected rows, but must use the same projected history semantics.
+selects a line, quadruple-click selects the enclosing `OSC 133` command output
+block on the primary screen (falling back cleanly to a fresh single click when
+no marked command covers the row), and wide continuations resolve to their lead.
+Left-clicking a marked prompt row in the 6-point left exit-status gutter also
+selects that command's output (preceding mouse reporting, never starting a cell
+drag). Compilation and validation share a one-pattern-per-thread cache,
+including invalid edits and default fallback. This is bounded by entries, not
+arbitrary user pattern length. Copy trims row tails and skips continuation
+placeholders; direct single-command output copy uses `selection::extract_range`
+so even 1-cell outputs copy cleanly, and existing helpers must use the same
+projected history semantics.
 
 Application mouse modes coexist with local operations: Shift forces local
 selection/scrolling, link activation precedes mouse reporting, and the matching
@@ -490,11 +502,18 @@ labels index-aligned; only the strip's label projection filters the suffix out
   reorder source, so its click is not suppressed just because parked tabs exist.
 - **Closing** the last foreground tab promotes a parked tab instead of
   quitting; closing the peeked tab returns to the foreground tab.
-- **State dot:** `Tab::refresh_title` derives running/idle from
-  `tcgetpgrp` versus the shell pid (no timer). A running→idle transition on a
-  parked tab that is not displayed sets `bg_attention`, cleared on peek or
-  unpark. A `blocked` OSC 7501 record also counts as attention and a `working`
-  one as running. The badge prefers the attention color over the running color.
+- **State dot:** `Tab::refresh_title` derives running/idle from `OSC 133`
+  prompt lifecycle combined with `tcgetpgrp` versus the shell pid (no timer):
+  `Executing` is always running (covering builtins, loops, and integrated remote
+  `ssh` commands), `Prompt` is always idle (ignoring async prompt workers),
+  `Input`/`AfterCommand` are idle once `C`/`D` lifecycle has been observed (or
+  fall back to `tcgetpgrp` for partial `A`/`B`-only prompts), and `Unknown`
+  falls back completely to `tcgetpgrp`. A running→idle transition—or an
+  `OSC 133` command completion inside a single drain burst—on a parked tab that
+  is not displayed sets `bg_attention`, cleared on peek or unpark. A `blocked`
+  OSC 7501 record also counts as attention and a `working` one as running. The
+  badge prefers the attention color over the running color. Ordinary `OSC 133`
+  command completions do not trigger foreground tab glow.
 - **Geometry:** `background_tray_width`/`tray_rect` reserve one `plus_gap` plus
   a pill to the right of `+`; the tab container loses exactly that width.
   Painted tray rects are `StripTarget::BackgroundTray`, so they beat the macOS
@@ -576,8 +595,10 @@ An empty render or no filled referenced variable falls back to `Tab N`.
 - `$command` is the foreground **process-group leader**, not an arbitrary child.
   Pipelines therefore report their first command; a prompt reports its shell.
 - `$cwd` uses the **shell's** kernel cwd, not a walking foreground job's cwd.
-  At the prompt, the kernel value beats stale OSC 7. While a job owns the TTY,
-  a live OSC 7 from that job/integrated remote shell wins, else shell cwd.
+  At the local prompt (`pgid == shell_pid`), the kernel value beats stale OSC 7.
+  While a job owns the TTY (including an integrated remote `ssh` shell emitting
+  both `OSC 7` and `OSC 133`), a live OSC 7 from that job/remote shell wins and
+  remote `OSC 7` still suppresses `local_cwd`, else shell cwd.
 - `osc7_is_live` compares report generation with the last prompt baseline;
   a finished job's leftover path must not resurface during the next job.
 - **Live title** (`[tabbar] live_title`, default on): while a job owns the

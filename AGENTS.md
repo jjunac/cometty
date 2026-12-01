@@ -36,7 +36,7 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 | Area | Entry points | Design reference |
 | --- | --- | --- |
 | Event loop / settings / logging / session | `src/main.rs`, `src/app/{mod,scheduling,persistence,session}.rs`, `src/{logbuf,logging,session}.rs` | [Architecture](docs/architecture.md) |
-| Parser / grid / history | `src/term.rs`, `src/term/parser.rs`, `src/grid/`, `src/progstatus.rs` (OSC 7501) | [Terminal model](docs/terminal.md) |
+| Parser / grid / history | `src/term.rs`, `src/term/parser.rs`, `src/grid/`, `src/progstatus.rs` (OSC 7501), `src/prompt.rs` (OSC 133) | [Terminal model](docs/terminal.md) |
 | Transport / shutdown | `src/pty.rs`, `src/pty/`, `src/app/pty_io.rs` | [PTY lifecycle](docs/pty.md) |
 | Text / GPU / chrome | `src/renderer/`, `src/theme.rs`, `src/scrollbar.rs`, `src/tabbar.rs` | [Rendering](docs/rendering.md) |
 | Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml` | [Development](docs/development.md#releasing) |
@@ -57,6 +57,10 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   preflights, final-UTF-8 clipboard cap, redaction, and split/allocation regressions.
   OSC 7501 checks length before copying and validates a whole report before any
   record changes; its `?` reply never echoes report data; RIS/replay clear records.
+  OSC 133 parses borrowed fields with zero allocations (bounded param scan),
+  ignores alt-screen marks, caps retained `CommandMark`s at 4,096, bumps view
+  (not content) versions, expires OSC 7501 job-scoped records on primary `A`/
+  post-`C` `D`, and clears on RIS/replay.
 - **Attention:** only unseen tabs (`index != active || !focused`) glow; every
   view path goes through `App::tab_seen`. A settled glow schedules no frames.
 - **History:** never eagerly rewrite sealed payloads on resize/theme switch or decode
@@ -105,8 +109,8 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   egui uses the pointer, on any move over the find bar, popover, tab context menu,
   scrollable confirmation job list, or an open panel, when the hovered
   tab/×/↓/+/background tray/visible scrollbar changes, when the hovered
-  update-notice or confirmation-modal target changes, and once on leaving
-  chrome.
+  update-notice, confirmation-modal, or left prompt-gutter mark target changes,
+  and once on leaving chrome.
   Coalesce unpainted motion in egui's pending input; selection drags, link cursors
   and mouse reports keep their own paths.
 - **Search/links:** search opens/re-focuses after the settings guard; navigation

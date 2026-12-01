@@ -85,6 +85,7 @@ impl Renderer {
             input_notice,
             update_notice,
             confirm_close,
+            prompt_hover,
         } = scroll;
         let scale = self.scale_factor.max(1.0);
         let screen_w_pts = self.width as f32 / scale;
@@ -108,7 +109,7 @@ impl Renderer {
             settings.open,
             logs.open,
             confirm_close.is_some(),
-            input_notice.is_some() || update_notice.is_some(),
+            input_notice.is_some() || update_notice.is_some() || prompt_hover.is_some(),
             is_alt,
             opacity,
             scrollbar.is_dragging(),
@@ -160,6 +161,38 @@ impl Renderer {
         let ctx = self.egui_ctx.clone();
         crate::perf::add(crate::perf::Metric::EguiPass, 1);
         ctx.begin_pass(egui_input);
+        if let Some(hover) = prompt_hover {
+            let gutter_pts = self.prompt_gutter_px() / scale;
+            let row_h_pts = (self.line_height / scale).max(1.0);
+            let x = (gutter_pts + 6.0).min((screen_w_pts - 24.0).max(0.0));
+            let y = (tab_h + hover.view_row as f32 * row_h_pts)
+                .clamp(tab_h, (screen_h_pts - 28.0).max(tab_h));
+            let dot_color = match hover.status {
+                crate::prompt::CommandStatus::Finished(Some(0)) => theme.palette[2],
+                crate::prompt::CommandStatus::Finished(Some(_)) => theme.palette[1],
+                crate::prompt::CommandStatus::Running => theme.palette[4],
+                _ => theme.tab_border,
+            }
+            .as_egui_color();
+            egui::Area::new(egui::Id::new("prompt-gutter-tooltip"))
+                .fixed_pos(egui::pos2(x, y))
+                .interactable(false)
+                .order(egui::Order::Tooltip)
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::vec2(8.0, 12.0), egui::Sense::hover());
+                            ui.painter().circle_filled(rect.center(), 3.0, dot_color);
+                            ui.label(
+                                egui::RichText::new(hover.tooltip_text())
+                                    .small()
+                                    .color(theme.foreground.as_egui_color()),
+                            );
+                        });
+                    });
+                });
+        }
         if let Some(notice) = input_notice {
             // Passive status, not a focusable control: terminal-owned Tab
             // and IME keep their normal route while input is backpressured.

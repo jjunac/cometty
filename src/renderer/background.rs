@@ -102,16 +102,18 @@ pub(crate) fn outline_rects(
 }
 
 /// Snap a column span to device pixels: both edges are rounded from the
-/// grid origin so adjacent cells share the exact same edge value.
-/// Returns `(x0, x1)` with `x1 > x0` (at least 1px).
-pub(crate) fn snap_col_edges(col: usize, span: usize, cell_width: f32) -> (f32, f32) {
+/// grid origin (`x_off`, including any left prompt gutter) so adjacent cells
+/// share the exact same edge value. Returns `(x0, x1)` with `x1 > x0` (at
+/// least 1px).
+pub(crate) fn snap_col_edges(col: usize, span: usize, x_off: f32, cell_width: f32) -> (f32, f32) {
     let cw = if cell_width.is_finite() && cell_width > 0.0 {
         cell_width
     } else {
         1.0
     };
-    let x0 = (col as f32 * cw).round();
-    let mut x1 = ((col + span.max(1)) as f32 * cw).round();
+    let off = if x_off.is_finite() { x_off } else { 0.0 };
+    let x0 = (off + col as f32 * cw).round();
+    let mut x1 = (off + (col + span.max(1)) as f32 * cw).round();
     if x1 <= x0 {
         x1 = x0 + 1.0;
     }
@@ -173,6 +175,8 @@ pub(crate) struct BgLayout {
     /// Surface size in device pixels, for the NDC conversion.
     pub(crate) width: f32,
     pub(crate) height: f32,
+    /// Left prompt-indicator gutter width in device pixels (`0.0` when off).
+    pub(crate) x_off: f32,
     /// Tab-bar height in device pixels; it may be fractional.
     pub(crate) y_off: f32,
     pub(crate) cell_width: f32,
@@ -238,7 +242,7 @@ pub(crate) fn cell_quads(
                 continue;
             }
             let span = if cell.width == 2 { 2 } else { 1 };
-            let (px, cell_right) = snap_col_edges(x, span, layout.cell_width);
+            let (px, cell_right) = snap_col_edges(x, span, layout.x_off, layout.cell_width);
             let w_px = cell_right - px;
             // A wide cluster is selected when either half is selected.
             let is_selected = (0..span).any(|d| in_view_selection(highlights.selection, x + d, y));
@@ -320,6 +324,34 @@ pub(crate) fn cell_quads(
             x += span;
         }
     }
+    // Left-gutter OSC 133 exit-status accent bars. Drawn inside `[0..x_off]`
+    // (disjoint from every cell and cursor quad), snapped to device pixels.
+    if layout.x_off > 0.0
+        && let Some(prompts) = highlights.prompts
+    {
+        let bx0 = layout.pad.round().min((layout.x_off - 1.0).max(0.0));
+        let bw = (layout.pad * 2.5)
+            .round()
+            .max(1.0)
+            .min((layout.x_off - bx0).max(1.0));
+        for &(view_row, status) in &prompts.rows {
+            if view_row >= rows.len() {
+                continue;
+            }
+            let color = match status {
+                crate::prompt::CommandStatus::Finished(Some(0)) => theme.palette[2],
+                crate::prompt::CommandStatus::Finished(Some(_)) => theme.palette[1],
+                crate::prompt::CommandStatus::Running => theme.palette[4],
+                _ => continue,
+            }
+            .as_linear_f32_array();
+            let (py, row_bottom) = snap_row_edges(view_row, layout.y_off, layout.line_height);
+            let row_h = row_bottom - py;
+            let v_inset = (layout.pad * 2.0).round().min((row_h - 2.0).max(0.0) * 0.5);
+            let bh = (row_h - 2.0 * v_inset).max(1.0);
+            quads.push(bx0, py + v_inset, bw, bh, color);
+        }
+    }
 }
 
 /// The lead column and span a cursor at `col` covers, visiting cells like
@@ -358,7 +390,7 @@ pub(crate) fn cursor_quads(
     let Some((lead, span)) = rows.get(y).and_then(|row| cursor_cell(row, col)) else {
         return;
     };
-    let (px, cell_right) = snap_col_edges(lead, span, layout.cell_width);
+    let (px, cell_right) = snap_col_edges(lead, span, layout.x_off, layout.cell_width);
     let (py, row_bottom) = snap_row_edges(y, layout.y_off, layout.line_height);
     let (w_px, row_h) = (cell_right - px, row_bottom - py);
     let color = layout.theme.foreground.as_linear_f32_array();
@@ -399,6 +431,7 @@ struct CellsKey {
     selection: Option<((usize, usize), (usize, usize))>,
     search: Option<crate::search::SearchView>,
     links: Option<crate::links::HintView>,
+    prompts: Option<crate::prompt::PromptMarksView>,
 }
 
 impl CellsKey {
@@ -413,6 +446,7 @@ impl CellsKey {
             && self.selection == highlights.selection
             && self.search.as_ref() == highlights.search
             && self.links.as_ref() == highlights.links
+            && self.prompts.as_ref() == highlights.prompts
     }
 }
 
@@ -475,6 +509,7 @@ impl BgGeometry {
                 selection: highlights.selection,
                 search: highlights.search.cloned(),
                 links: highlights.links.cloned(),
+                prompts: highlights.prompts.cloned(),
             });
         }
         self.verts.truncate(self.cells);
@@ -506,6 +541,7 @@ impl super::Renderer {
         let layout = BgLayout {
             width: self.width as f32,
             height: self.height as f32,
+            x_off: self.prompt_gutter_px(),
             y_off: self.tab_bar_px(tab_count),
             cell_width: self.cell_width,
             line_height: self.line_height,
@@ -566,6 +602,7 @@ mod tests {
         BgLayout {
             width: 1000.0,
             height: 700.0,
+            x_off: 12.0,
             y_off: 76.0,
             cell_width: 16.856,
             line_height: 35.0,
@@ -669,7 +706,7 @@ mod tests {
         for (y, row) in rows.iter().enumerate() {
             for x in 0..row.len() {
                 let (lead, span) = cursor_cell(row, x).unwrap_or((x, 1));
-                let (x0, x1) = snap_col_edges(lead, span, layout.cell_width);
+                let (x0, x1) = snap_col_edges(lead, span, layout.x_off, layout.cell_width);
                 let (y0, y1) = snap_row_edges(y, layout.y_off, layout.line_height);
                 for shape in [CursorShape::Block, CursorShape::Underline, CursorShape::Bar] {
                     for focused in [true, false] {
@@ -746,6 +783,7 @@ mod tests {
             selection: None,
             search: None,
             links: None,
+            prompts: None,
         };
         let block = cursor((0, 0), CursorShape::Block, true);
         assert!(frame(&mut gpu, &mut bg, &layout, version, &rows, &none, &block) > 6);
@@ -770,6 +808,7 @@ mod tests {
             selection: Some(((1, 0), (2, 1))),
             search: None,
             links: None,
+            prompts: None,
         };
         frame(
             &mut gpu, &mut bg, &layout, version, &rows, &selected, &block,
@@ -827,6 +866,40 @@ mod tests {
         bg.invalidate();
         frame(&mut gpu, &mut bg, &layout, version, &rows, &hinted, &block);
         assert_eq!(bg.rebuilds, 8);
+        // Prompt gutter indicators rebuild cells once when changed, then retain
+        // across cursor blinks.
+        let prompts = crate::prompt::PromptMarksView {
+            rows: vec![
+                (0, crate::prompt::CommandStatus::Finished(Some(0))),
+                (1, crate::prompt::CommandStatus::Finished(Some(1))),
+                (2, crate::prompt::CommandStatus::Running),
+            ],
+        };
+        let with_prompts = HighlightCtx {
+            prompts: Some(&prompts),
+            ..hinted
+        };
+        frame(
+            &mut gpu,
+            &mut bg,
+            &layout,
+            version,
+            &rows,
+            &with_prompts,
+            &block,
+        );
+        assert_eq!(bg.rebuilds, 9);
+        let blink_uploaded = frame(
+            &mut gpu,
+            &mut bg,
+            &layout,
+            version,
+            &rows,
+            &with_prompts,
+            &hidden,
+        );
+        assert_eq!(blink_uploaded, 0);
+        assert_eq!(bg.rebuilds, 9);
     }
 
     #[test]
@@ -906,6 +979,7 @@ mod tests {
             selection: None,
             search: None,
             links: None,
+            prompts: None,
         };
 
         let mut layout = layout();
@@ -932,5 +1006,47 @@ mod tests {
             Theme::vscode().ansi(1).as_linear_f32_array()
         );
         assert_eq!(verts_b[6].color, Rgb::new(10, 20, 30).as_linear_f32_array());
+    }
+
+    #[test]
+    fn prompt_gutter_bars_stay_inside_gutter_and_follow_theme() {
+        let layout = layout();
+        let rows = vec![vec![Cell::default(); 4]; 3];
+        let prompts = crate::prompt::PromptMarksView {
+            rows: vec![
+                (0, crate::prompt::CommandStatus::Finished(Some(0))),
+                (1, crate::prompt::CommandStatus::Finished(Some(2))),
+                (2, crate::prompt::CommandStatus::Running),
+            ],
+        };
+        let hl = HighlightCtx {
+            selection: None,
+            search: None,
+            links: None,
+            prompts: Some(&prompts),
+        };
+        let mut verts = Vec::new();
+        cell_quads(&layout, &rows, &hl, &mut verts);
+        assert_eq!(verts.len(), 18, "three prompt bars = 3 * 6 verts");
+        assert_eq!(
+            verts[0].color,
+            layout.theme.palette[2].as_linear_f32_array()
+        );
+        assert_eq!(
+            verts[6].color,
+            layout.theme.palette[1].as_linear_f32_array()
+        );
+        assert_eq!(
+            verts[12].color,
+            layout.theme.palette[4].as_linear_f32_array()
+        );
+        for v in &verts {
+            let px = (v.pos[0] + 1.0) / 2.0 * layout.width;
+            assert!(
+                px >= 0.0 && px <= layout.x_off + 1e-3,
+                "gutter bar vertex x={px} leaked past x_off={}",
+                layout.x_off
+            );
+        }
     }
 }

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{AboutMetadata, CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::app::menu::{MenuAction, MenuShortcut, MenuShortcuts, MenuState};
+use crate::app::menu::{MenuAction, MenuKey, MenuShortcut, MenuShortcuts, MenuState};
 use crate::theme::Theme;
 
 /// Owned native menu bar. Must stay alive for the app lifetime: dropping it
@@ -43,6 +43,8 @@ pub struct NativeMenu {
     copy: MenuItem,
     paste: MenuItem,
     select_all: MenuItem,
+    select_command_output: MenuItem,
+    copy_command_output: MenuItem,
     copy_path: MenuItem,
     find: MenuItem,
     find_next: MenuItem,
@@ -52,6 +54,8 @@ pub struct NativeMenu {
     zoom_in: MenuItem,
     zoom_out: MenuItem,
     zoom_reset: MenuItem,
+    prev_prompt: MenuItem,
+    next_prompt: MenuItem,
     scroll_to_top: MenuItem,
     scroll_to_bottom: MenuItem,
     prev_tab: MenuItem,
@@ -231,6 +235,22 @@ impl NativeMenu {
             shortcuts.select_all,
             MenuAction::SelectAll,
         );
+        let select_command_output = menu_item(
+            &mut actions,
+            "cometty-select-command-output",
+            "Select Command Output",
+            false,
+            shortcuts.select_command_output,
+            MenuAction::SelectCommandOutput,
+        );
+        let copy_command_output = menu_item(
+            &mut actions,
+            "cometty-copy-command-output",
+            "Copy Command Output",
+            false,
+            shortcuts.copy_command_output,
+            MenuAction::CopyCommandOutput,
+        );
         let copy_path = menu_item(
             &mut actions,
             "cometty-copy-path",
@@ -280,6 +300,8 @@ impl NativeMenu {
             &paste,
             &select_all,
             &PredefinedMenuItem::separator(),
+            &select_command_output,
+            &copy_command_output,
             &copy_path,
             &PredefinedMenuItem::separator(),
             &find_submenu,
@@ -327,6 +349,22 @@ impl NativeMenu {
             shortcuts.zoom_reset,
             MenuAction::ZoomReset,
         );
+        let prev_prompt = menu_item(
+            &mut actions,
+            "cometty-prev-prompt",
+            "Previous Prompt",
+            false,
+            shortcuts.prev_prompt,
+            MenuAction::PreviousPrompt,
+        );
+        let next_prompt = menu_item(
+            &mut actions,
+            "cometty-next-prompt",
+            "Next Prompt",
+            false,
+            shortcuts.next_prompt,
+            MenuAction::NextPrompt,
+        );
         let scroll_to_top = menu_item(
             &mut actions,
             "cometty-scroll-top",
@@ -352,6 +390,8 @@ impl NativeMenu {
             &zoom_out,
             &zoom_reset,
             &PredefinedMenuItem::separator(),
+            &prev_prompt,
+            &next_prompt,
             &scroll_to_top,
             &scroll_to_bottom,
             &PredefinedMenuItem::separator(),
@@ -481,6 +521,8 @@ impl NativeMenu {
             copy,
             paste,
             select_all,
+            select_command_output,
+            copy_command_output,
             copy_path,
             find,
             find_next,
@@ -490,6 +532,8 @@ impl NativeMenu {
             zoom_in,
             zoom_out,
             zoom_reset,
+            prev_prompt,
+            next_prompt,
             scroll_to_top,
             scroll_to_bottom,
             prev_tab,
@@ -590,6 +634,16 @@ impl NativeMenu {
             next.select_all_enabled,
         );
         sync_enabled(
+            &self.select_command_output,
+            prev.map(|p| p.command_output_enabled),
+            next.command_output_enabled,
+        );
+        sync_enabled(
+            &self.copy_command_output,
+            prev.map(|p| p.command_output_enabled),
+            next.command_output_enabled,
+        );
+        sync_enabled(
             &self.copy_path,
             prev.map(|p| p.copy_path_enabled),
             next.copy_path_enabled,
@@ -636,6 +690,16 @@ impl NativeMenu {
             &self.zoom_reset,
             prev.map(|p| p.zoom_reset_enabled),
             next.zoom_reset_enabled,
+        );
+        sync_enabled(
+            &self.prev_prompt,
+            prev.map(|p| p.prev_prompt_enabled),
+            next.prev_prompt_enabled,
+        );
+        sync_enabled(
+            &self.next_prompt,
+            prev.map(|p| p.next_prompt_enabled),
+            next.next_prompt_enabled,
         );
         sync_enabled(
             &self.scroll_to_top,
@@ -705,7 +769,11 @@ fn sync_enabled(item: &MenuItem, prev: Option<bool>, next: bool) {
 
 fn to_accelerator(shortcut: Option<MenuShortcut>) -> Option<Accelerator> {
     let shortcut = shortcut?;
-    let code = code_for_char(shortcut.key)?;
+    let code = match shortcut.key {
+        MenuKey::Char(ch) => code_for_char(ch)?,
+        MenuKey::ArrowUp => Code::ArrowUp,
+        MenuKey::ArrowDown => Code::ArrowDown,
+    };
     let mods = if shortcut.shift {
         Modifiers::SUPER | Modifiers::SHIFT
     } else {
@@ -775,21 +843,28 @@ mod tests {
 
     #[test]
     fn to_accelerator_encodes_super_and_shift() {
-        let plain = to_accelerator(Some(MenuShortcut {
-            shift: false,
-            key: 'k',
-        }))
-        .unwrap();
+        let plain = to_accelerator(Some(MenuShortcut::char(false, 'k'))).unwrap();
         assert_eq!(plain, Accelerator::new(Some(Modifiers::SUPER), Code::KeyK));
 
-        let shifted = to_accelerator(Some(MenuShortcut {
-            shift: true,
-            key: 'w',
-        }))
-        .unwrap();
+        let shifted = to_accelerator(Some(MenuShortcut::char(true, 'w'))).unwrap();
         assert_eq!(
             shifted,
             Accelerator::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyW)
+        );
+        let up = to_accelerator(Some(MenuShortcut {
+            shift: false,
+            key: MenuKey::ArrowUp,
+        }))
+        .unwrap();
+        assert_eq!(up, Accelerator::new(Some(Modifiers::SUPER), Code::ArrowUp));
+        let down = to_accelerator(Some(MenuShortcut {
+            shift: false,
+            key: MenuKey::ArrowDown,
+        }))
+        .unwrap();
+        assert_eq!(
+            down,
+            Accelerator::new(Some(Modifiers::SUPER), Code::ArrowDown)
         );
         assert_eq!(to_accelerator(None), None);
     }

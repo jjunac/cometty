@@ -136,9 +136,10 @@ that you want to keep alive without taking up a slot in the tab strip:
 ### Selection, scrollback, and mouse input
 
 - Drag to select text, double-click to select a word, triple-click to select
-  a full line, or press `Cmd+A` (macOS, or **Edit → Select All**) / `Super+A`
-  (Linux) to select the whole buffer (or the visible screen while a fullscreen
-  TUI is active).
+  a full line, quadruple-click (with `OSC 133` shell integration) to select a
+  command's output, or press `Cmd+A` (macOS, or **Edit → Select All**) /
+  `Super+A` (Linux) to select the whole buffer (or the visible screen while a
+  fullscreen TUI is active).
 - Press `Cmd+K` (macOS, or **Edit → Clear Scrollback**) / `Super+K` (Linux) to
   clear scrollback history and return to the live bottom (no-op while a
   fullscreen TUI owns the alternate screen).
@@ -147,6 +148,76 @@ that you want to keep alive without taking up a slot in the tab strip:
   / `Shift+End`.
 - Hold **Shift** to select or scroll locally when a terminal application (such
   as `vim` or `tmux`) is capturing mouse input.
+
+### Shell integration (`OSC 133`)
+
+When your shell emits standard FinalTerm / `OSC 133` semantic prompt marks
+(`A` prompt start, `B` command input start, `C` command executed, `D;code`
+command finished), Cometty enables:
+
+- **Prompt-to-prompt jumping:** Press `Cmd+Up` / `Cmd+Down` on macOS
+  (`Super+Up` / `Super+Down` or `Ctrl+Shift+Up` / `Ctrl+Shift+Down` on Linux,
+  or **View → Previous Prompt / Next Prompt**) to jump cleanly between prompts
+  in scrollback.
+- **Single-command output selection and copy:**
+  - Press `Cmd+Shift+A` (`Super+Shift+A` on Linux, or **Edit → Select Command
+    Output**) to select the output of the latest command (or the command at the
+    top of the viewport when scrolled up).
+  - Press `Cmd+Shift+C` (`Super+Shift+C` on Linux, or **Edit → Copy Command
+    Output**) to copy that output directly to your clipboard.
+  - Click a command's left-gutter indicator bar, or quadruple-click anywhere
+    inside a command or its output, to select that command's output.
+- **Exit-status indicators:** Marked prompt rows display a slim colored bar in
+  the left margin—green for exit `0`, red for non-zero exits, and blue while a
+  command is running. Hover a bar to inspect the exact exit code (for example
+  `Exit 127 · Click to select output`). Configure with
+  `[terminal] prompt_indicators` (`"all"`, `"errors"`, or `"off"`).
+- **Cleaner prompt-vs-job tracking:** Shell builtins, functions, async prompt
+  helpers, and integrated remote `ssh` shells track running vs. at-prompt state
+  accurately, expiring stale `OSC 7501` working/blocked records and updating
+  background-tab completion indicators when commands finish.
+
+**Shell setup:** Fish 3.4+ and prompt frameworks such as Starship emit
+`OSC 133` out of the box. For stock **zsh**, add to `~/.zshrc`:
+
+```zsh
+_cometty_precmd() {
+  local rc=$?
+  if (( _cometty_cmd_ran )); then
+    printf '\e]133;D;%d\a' "$rc"
+    _cometty_cmd_ran=0
+  fi
+  printf '\e]133;A\a'
+}
+_cometty_preexec() {
+  _cometty_cmd_ran=1
+  printf '\e]133;C\a'
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _cometty_precmd
+add-zsh-hook preexec _cometty_preexec
+PS1="${PS1}%{\e]133;B\a%}"
+```
+
+For **bash** (4.4+ with `PS0`), add to `~/.bashrc`:
+
+```bash
+_cometty_prompt_cmd() {
+  local rc=$?
+  if [[ -n "$_cometty_cmd_ran" ]]; then
+    printf '\e]133;D;%d\a' "$rc"
+    _cometty_cmd_ran=
+  fi
+  printf '\e]133;A\a'
+}
+PS0='\[\e]133;C\a\]'
+PROMPT_COMMAND="_cometty_prompt_cmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+PS1="${PS1}\[\e]133;B\a\]"
+```
+
+*(In bash, set `_cometty_cmd_ran=1` via a `DEBUG` trap if you want `D;code`
+emitted only after executed commands rather than empty Enters; Cometty ignores
+`133;D` without a preceding `133;C` either way.)*
 
 ### Clickable URLs and local paths
 
@@ -181,9 +252,9 @@ file opening completely, set `[links] open_files = false`.
 - On macOS, the menu bar exposes **Cometty** (About, Check for Updates…,
   Settings…, Services, Hide, Quit), **Shell** (New/Duplicate/Close Tab,
   Background/Peek tab actions, bulk foreground closes, Close Window `Cmd+Shift+W`),
-  **Edit** (Cut/Copy/Paste/Select All, Copy Path, Find submenu, Clear
-  Scrollback), **View** (Theme quick-switcher, Zoom In/Out/Actual Size, Scroll
-  to Top/Bottom, Full Screen), **Window** (Minimize, Zoom, tab switching and
+  **Edit** (Cut/Copy/Paste/Select All, Select/Copy Command Output, Copy Path,
+  Find submenu, Clear Scrollback), **View** (Theme quick-switcher, Zoom
+  In/Out/Actual Size, Previous/Next Prompt, Scroll to Top/Bottom, Full Screen), **Window** (Minimize, Zoom, tab switching and
   reordering, macOS window management), and **Help** (Help search, Logs…, User
   Guide, Releases, Report an Issue…). Menu shortcuts follow your `[input]`
   settings live.

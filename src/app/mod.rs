@@ -496,7 +496,9 @@ impl App {
                 }
             }
         }
-        if actions.theme || actions.font || actions.chrome {
+        let prompt_indicators_changed =
+            old.terminal.prompt_indicators != self.config.terminal.prompt_indicators;
+        if actions.theme || actions.font || actions.chrome || prompt_indicators_changed {
             let effective_font_size = self.effective_font_size();
             if let Some(r) = self.renderer.as_mut() {
                 if live_theme {

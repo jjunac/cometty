@@ -82,8 +82,12 @@ pub struct Tab {
     /// reachable through the tray popover and in-place peek.
     pub(crate) background: bool,
     /// A foreground job (not the shell prompt) owns the terminal, tracked
-    /// by [`Tab::refresh_title`] from the kernel. Never polled at idle.
+    /// by [`Tab::refresh_title`] from `OSC 133` prompt marks and the kernel.
+    /// Never polled at idle.
     pub(crate) running: bool,
+    /// Last observed `PromptTracker::finished_version`, so commands that start
+    /// and finish inside one drain burst still trigger job-end handling.
+    pub(crate) last_finished_version: u64,
     /// The foreground job finished while this tab was parked and unseen:
     /// the tray badge keeps an accent dot until the user peeks/unparks.
     pub(crate) bg_attention: bool,
@@ -174,6 +178,7 @@ impl Tab {
             pty,
             background: false,
             running: false,
+            last_finished_version: 0,
             bg_attention: false,
             selection: None,
             selecting: false,
@@ -264,10 +269,19 @@ impl Tab {
                 self.foreground.command = Some(command);
             }
         }
-        // A shell prompt is idle; any other foreground process group is a
-        // running job. This transition marks a parked, unseen tab as
-        // "finished" without any timer of its own.
-        let running = job_is_running(pgid, shell_pid);
+        // Combine OSC 133 prompt marks (when present) with kernel `tcgetpgrp`.
+        // This tracks builtins, shell loops, async prompt helpers, and remote
+        // SSH shells cleanly without any idle polling timer.
+        let prompts = self.terminal.prompts();
+        let running = job_is_running_with_prompt(
+            pgid,
+            shell_pid,
+            prompts.phase(),
+            prompts.has_command_lifecycle(),
+        );
+        let finished_version = prompts.finished_version();
+        let command_finished = finished_version != self.last_finished_version;
+        self.last_finished_version = finished_version;
         let mut chrome_changed = false;
         if running != self.running {
             self.running = running;
@@ -280,6 +294,12 @@ impl Tab {
             if !running {
                 self.terminal.end_job();
             }
+        } else if command_finished && !running {
+            if self.background && !displayed && !self.bg_attention {
+                self.bg_attention = true;
+                chrome_changed = true;
+            }
+            self.terminal.end_job();
         }
         let mut cwd_changed = false;
         if let Some(cwd) = shell_pid.or(pgid).and_then(procinfo::cwd)
@@ -288,13 +308,17 @@ impl Tab {
             self.foreground.cwd = Some(cwd);
             cwd_changed = true;
         }
-        // Every OSC 7 seen while the shell owns the terminal is accounted
-        // for; a later report (from the next job) is the only one allowed
-        // to move `$cwd` away from the shell's own directory.
-        if shell_pid.is_some_and(|pid| pgid == Some(pid)) {
+        // Every OSC 7 seen while the *local* shell owns the terminal is
+        // accounted for; keep this strictly tied to `pgid == shell_pid` so a
+        // remote SSH shell emitting OSC 133 + OSC 7 never clears its live
+        // remote OSC 7 status or leaks local_cwd.
+        let shell_foreground = shell_pid.is_some_and(|pid| pgid == Some(pid));
+        if shell_foreground {
             self.foreground.cwd_baseline = self.terminal.cwd_version();
-            // Likewise titles: the prompt's own title never counts as a
-            // job's, nor does one a finished job left behind.
+        }
+        // Likewise titles: a prompt's own title (local or integrated remote)
+        // never counts as a running job's, nor does a leftover from a finished job.
+        if shell_foreground || !self.running {
             self.foreground.title_baseline = self.terminal.title_version();
         }
         let elapsed = start.elapsed();
@@ -442,6 +466,24 @@ pub fn tab_bar_px(scale: f32, tab_count: usize, config: &TabbarConfig) -> f32 {
 /// the full height; macOS keeps the titlebar strip visible.
 pub fn term_height_px(window_h: u32, scale: f32, tab_count: usize, config: &TabbarConfig) -> u32 {
     (window_h as f32 - tab_bar_px(scale, tab_count, config)).max(1.0) as u32
+}
+
+/// Left prompt-indicator gutter width in physical pixels (snapped to whole
+/// device pixels; `0.0` when `[terminal] prompt_indicators = "off"`).
+pub fn prompt_gutter_px(scale: f32, config: &crate::config::TerminalConfig) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let pts =
+        crate::prompt::PromptIndicatorMode::from_config(&config.prompt_indicators).gutter_points();
+    (pts * scale).round()
+}
+
+/// Terminal-area width: window width minus the left prompt gutter, at least 1px.
+pub fn term_width_px(window_w: u32, scale: f32, config: &crate::config::TerminalConfig) -> u32 {
+    (window_w as f32 - prompt_gutter_px(scale, config)).max(1.0) as u32
 }
 
 /// Label inputs for one tab, resolved from the terminal and the kernel.
@@ -651,6 +693,35 @@ pub(crate) fn job_is_running(pgid: Option<i32>, shell_pid: Option<i32>) -> bool 
         (Some(pgid), Some(shell)) => pgid != shell,
         (Some(_), None) => true,
         (None, _) => false,
+    }
+}
+
+/// Combine `OSC 133` prompt lifecycle with kernel `tcgetpgrp`.
+///
+/// - `Unknown`: no `OSC 133` observed yet — falls back completely to `tcgetpgrp`.
+/// - `Executing`: always running (covers shell builtins, loops, remote SSH
+///   commands, and platforms without Unix `tcgetpgrp`).
+/// - `Prompt`: always idle at prompt (async prompt workers never flash running).
+/// - `Input` / `AfterCommand`: idle once `C`/`D` lifecycle has been observed
+///   (including integrated remote SSH prompts); partial `A`/`B`-only shells
+///   still fall back to `tcgetpgrp`.
+pub(crate) fn job_is_running_with_prompt(
+    pgid: Option<i32>,
+    shell_pid: Option<i32>,
+    phase: crate::prompt::PromptPhase,
+    has_command_lifecycle: bool,
+) -> bool {
+    match phase {
+        crate::prompt::PromptPhase::Unknown => job_is_running(pgid, shell_pid),
+        crate::prompt::PromptPhase::Executing => true,
+        crate::prompt::PromptPhase::Prompt => false,
+        crate::prompt::PromptPhase::Input | crate::prompt::PromptPhase::AfterCommand => {
+            if has_command_lifecycle {
+                false
+            } else {
+                job_is_running(pgid, shell_pid)
+            }
+        }
     }
 }
 
@@ -1027,9 +1098,10 @@ impl App {
             }
             _ => return,
         };
+        let term_w = term_width_px(w, scale, &self.config.terminal);
         let term_h = term_height_px(h, scale, self.tabs.len(), &self.config.tabbar);
         let (cols, rows) =
-            super::compute_grid_size(w, term_h, cell_w, line_h, &self.config.terminal);
+            super::compute_grid_size(term_w, term_h, cell_w, line_h, &self.config.terminal);
         let mut changed = false;
         for tab in &mut self.tabs {
             changed |= tab.resize(cols, rows);
@@ -1131,7 +1203,11 @@ impl App {
             return false;
         };
         let size = window.inner_size();
-        let w = size.width.max(1);
+        let w = term_width_px(
+            size.width.max(1),
+            renderer.scale_factor(),
+            &self.config.terminal,
+        );
         // The new tab makes `len + 1` tabs, which decides whether the bar
         // (and its height) is visible.
         let future = self.tabs.len() + 1;
@@ -2143,6 +2219,66 @@ mod tests {
         assert!(!title_is_live(1, 1, false, "left behind"));
         assert!(!title_is_live(2, 1, true, "prompt title"));
         assert!(!title_is_live(2, 1, false, ""));
+    }
+
+    #[test]
+    fn job_is_running_with_prompt_combines_osc133_and_kernel_pgid() {
+        use crate::prompt::PromptPhase::*;
+        // No OSC 133: 100% kernel fallback.
+        assert!(!job_is_running_with_prompt(
+            Some(10),
+            Some(10),
+            Unknown,
+            false
+        ));
+        assert!(job_is_running_with_prompt(
+            Some(20),
+            Some(10),
+            Unknown,
+            false
+        ));
+        assert!(!job_is_running_with_prompt(None, Some(10), Unknown, false));
+
+        // Executing: always running, even for builtins (pgid == shell_pid) or non-Unix (None).
+        assert!(job_is_running_with_prompt(
+            Some(10),
+            Some(10),
+            Executing,
+            true
+        ));
+        assert!(job_is_running_with_prompt(None, None, Executing, true));
+
+        // Prompt drawing (A..B): always idle, even if an async prompt helper owns pgid.
+        assert!(!job_is_running_with_prompt(
+            Some(20),
+            Some(10),
+            Prompt,
+            false
+        ));
+        assert!(!job_is_running_with_prompt(
+            Some(20),
+            Some(10),
+            Prompt,
+            true
+        ));
+
+        // Input / AfterCommand with full C/D lifecycle: idle even inside integrated SSH.
+        assert!(!job_is_running_with_prompt(Some(20), Some(10), Input, true));
+        assert!(!job_is_running_with_prompt(
+            Some(20),
+            Some(10),
+            AfterCommand,
+            true
+        ));
+
+        // Partial A/B-only shell (no C/D seen): still falls back to kernel pgid at Input.
+        assert!(job_is_running_with_prompt(Some(20), Some(10), Input, false));
+        assert!(!job_is_running_with_prompt(
+            Some(10),
+            Some(10),
+            Input,
+            false
+        ));
     }
 
     #[test]

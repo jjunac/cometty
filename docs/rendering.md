@@ -25,8 +25,8 @@ inputs and resource-lifetime requirements:
 | Shaped rows | Per-position hashes of cluster text, width, bold/italic, effective foreground; clear on metrics/theme/viewport changes |
 | Natural advances | Cluster text + weight/style within a font/metrics generation |
 | Final advanced shaping runs | Text + full attributes (including spacing/features/color) + direction, within the shared font database generation; 512 entries / 2 MiB accounted capacities |
-| Prepared glyph instances | Shared text-buffer revision + surface width/height + tab-bar offset + default text color |
-| Background cell quads | Grid version + layout (surface size, tab-bar offset, cell metrics, underline thickness, scale inset, theme) + selection + search and link-hint views; a tab switch invalidates, because equal versions can hold different rows |
+| Prepared glyph instances | Shared text-buffer revision + surface width/height + left prompt-gutter offset + tab-bar offset + default text color |
+| Background cell quads | Grid version + layout (surface size, left prompt-gutter offset, tab-bar offset, cell metrics, underline thickness, scale inset, theme) + selection + search, link-hint, and prompt-mark views; a tab switch invalidates, because equal versions can hold different rows |
 | Cursor quads | Rebuilt every frame and drawn after the cells; a cell-cache hit uploads only these |
 | Chrome | Repaint from current UI state; no retained egui output |
 
@@ -127,8 +127,14 @@ which follow the cells in the same buffer, and a buffer reallocation re-uploads
 the retained cells. `renderer::background` keeps the geometry pure, and a
 headless test checks the retained buffer against a fresh build frame by frame.
 
-- Snap both cell edges from the grid origin to device pixels. Shared adjacent
-  edges avoid seams; include fractional tab-bar/DPI offsets in row snapping.
+- Snap both cell edges from the grid origin (`x_off`, the 6-point device-snapped
+  left prompt-indicator gutter when `[terminal] prompt_indicators` is not
+  `"off"`, else `0.0`) to device pixels. Shared adjacent edges avoid seams;
+  include fractional tab-bar/DPI offsets in row snapping. Left-gutter `OSC 133`
+  exit-status bars (green exit `0`, red non-zero, static blue running) paint
+  inside `[0..x_off]` as retained WGSL quads alongside cells, with zero egui
+  pass or animation wakeups; hovering a marked gutter row renders a passive
+  non-focusable tooltip via egui only while hovered.
 - Wide leads cover both columns for selection, search, and block cursors.
 - Background priority is **active search > selection > other search > cell
   background**. Blocks/decorations/hints follow, then cursor geometry; text and

@@ -546,6 +546,7 @@ pub fn is_copy_shortcut(
     }
     if config.copy_super
         && modifiers.super_key()
+        && !modifiers.shift_key()
         && !modifiers.control_key()
         && !modifiers.alt_key()
     {
@@ -741,6 +742,39 @@ pub fn tab_direct_index(
         None
     }
     digit_index(key_without_modifiers).or_else(|| digit_index(logical_key))
+}
+
+/// Prompt-to-prompt navigation direction (`OSC 133`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptJump {
+    Prev,
+    Next,
+}
+
+/// Prompt jump shortcut (`Cmd/Super+Up/Down` and optionally
+/// `Ctrl+Shift+Up/Down`), gated by [`crate::config::InputConfig`].
+pub fn prompt_jump_shortcut(
+    logical_key: &Key,
+    modifiers: &ModifiersState,
+    config: &crate::config::InputConfig,
+) -> Option<PromptJump> {
+    let dir = match logical_key {
+        Key::Named(NamedKey::ArrowUp) => PromptJump::Prev,
+        Key::Named(NamedKey::ArrowDown) => PromptJump::Next,
+        _ => return None,
+    };
+    if modifiers.alt_key() {
+        return None;
+    }
+    let sup = config.prompt_jump_super
+        && modifiers.super_key()
+        && !modifiers.control_key()
+        && !modifiers.shift_key();
+    let ctrl_shift = config.prompt_jump_ctrl_shift
+        && modifiers.control_key()
+        && modifiers.shift_key()
+        && !modifiers.super_key();
+    (sup != ctrl_shift).then_some(dir)
 }
 
 /// Font zoom shortcut action.
@@ -1433,6 +1467,49 @@ mod tests {
     fn super_is_ignored() {
         let a: Key = Key::Character("a".into());
         assert_eq!(plain(&a, Some("a"), &ModifiersState::SUPER), None);
+    }
+
+    #[test]
+    fn prompt_jump_shortcuts_and_cmd_shift_copy_separation() {
+        let mut cfg = cfg();
+        let up = Key::Named(NamedKey::ArrowUp);
+        let down = Key::Named(NamedKey::ArrowDown);
+        let sup = ModifiersState::SUPER;
+        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        let sup_shift = ModifiersState::SUPER | ModifiersState::SHIFT;
+
+        assert_eq!(
+            prompt_jump_shortcut(&up, &sup, &cfg),
+            Some(PromptJump::Prev)
+        );
+        assert_eq!(
+            prompt_jump_shortcut(&down, &sup, &cfg),
+            Some(PromptJump::Next)
+        );
+        assert_eq!(prompt_jump_shortcut(&up, &sup_shift, &cfg), None);
+        assert_eq!(
+            prompt_jump_shortcut(&up, &(sup | ModifiersState::ALT), &cfg),
+            None
+        );
+
+        cfg.prompt_jump_ctrl_shift = true;
+        assert_eq!(
+            prompt_jump_shortcut(&up, &ctrl_shift, &cfg),
+            Some(PromptJump::Prev)
+        );
+        assert_eq!(
+            prompt_jump_shortcut(&down, &ctrl_shift, &cfg),
+            Some(PromptJump::Next)
+        );
+        cfg.prompt_jump_super = false;
+        assert_eq!(prompt_jump_shortcut(&up, &sup, &cfg), None);
+
+        // `Cmd+Shift+C` stays free for Copy Command Output while `Cmd+C` and
+        // `Ctrl+Shift+C` keep ordinary Copy.
+        let c: Key = Key::Character("c".into());
+        assert!(is_copy_shortcut(&c, &sup, &cfg));
+        assert!(is_copy_shortcut(&c, &ctrl_shift, &cfg));
+        assert!(!is_copy_shortcut(&c, &sup_shift, &cfg));
     }
 
     #[test]

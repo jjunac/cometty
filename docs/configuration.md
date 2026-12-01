@@ -123,6 +123,7 @@ If no referenced variable has a value, the label is `Tab N`.
 | `terminal.min_dim`, `terminal.max_dim` | `1`, `1024` | Requested minimum/maximum rows or columns, also subject to total-cell limits |
 | `terminal.tab_stop` | `8` | Tab-stop interval |
 | `terminal.max_title_chars` | `256` | Maximum application title/cwd-label characters |
+| `terminal.prompt_indicators` | `"all"` | Left-gutter `OSC 133` command exit-status bars: `"all"` (green exit `0`, red error, blue running), `"errors"` (failed commands only), or `"off"` (hide bars and remove the 6 pt left gutter) |
 | `shell.shell` | `""` | Empty chooses `$SHELL` or `/bin/bash` on Unix; `$COMSPEC` or `cmd.exe` on Windows. The macOS app adds `-l` to this default; explicit values are verbatim |
 | `shell.term` | `"xterm-256color"` | TERM advertised to programs |
 | `shell.cwd` | `""` | Empty starts in `$HOME`, or `/` if unset |
@@ -159,6 +160,8 @@ Super/Windows key elsewhere. The default shortcuts are listed in the
 | `input.background_super`, `input.background_ctrl_shift` | `true`, `true` | Enable Super / Ctrl+Shift park/unpark shortcuts |
 | `input.peek_super_shift`, `input.peek_ctrl_shift_alt` | `true`, `false` | Enable Super+Shift / opt-in Ctrl+Shift+Alt peek-background shortcuts |
 | `input.shift_page_scroll` | `true` | Enable Shift+PageUp/PageDown/Home/End history navigation |
+| `input.prompt_jump_super` | `true` | Enable `Cmd+Up/Down` (macOS) / `Super+Up/Down` (Linux) `OSC 133` prompt-to-prompt jumping |
+| `input.prompt_jump_ctrl_shift` | `false` on macOS; `true` elsewhere | Enable `Ctrl+Shift+Up/Down` `OSC 133` prompt-to-prompt jumping (passes through to TUIs on the alternate screen) |
 | `input.lines_per_tick` | `7.0` | Mouse-wheel scroll distance |
 | `input.pixel_fallback_line_height` | `20.0` | Fallback conversion for pixel-based wheel input |
 | `selection.double_click_ms` | `400` | Multi-click timing window |

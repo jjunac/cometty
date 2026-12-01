@@ -343,6 +343,27 @@ impl App {
                 self.switch_relative(crate::input::tab_switch_delta(&self.modifiers));
                 return KeyOutcome::Continue;
             }
+            // Prompt-to-prompt jumping (`OSC 133`, primary screen only; on alt
+            // screen `Ctrl+Shift+Up/Down` passes through to the TUI).
+            if !self
+                .active_tab()
+                .is_some_and(|t| t.terminal.grid().is_alt())
+                && let Some(dir) = crate::input::prompt_jump_shortcut(
+                    &event.logical_key,
+                    &self.modifiers,
+                    &self.config.input,
+                )
+            {
+                match dir {
+                    crate::input::PromptJump::Prev => {
+                        self.jump_prev_prompt();
+                    }
+                    crate::input::PromptJump::Next => {
+                        self.jump_next_prompt();
+                    }
+                }
+                return KeyOutcome::Continue;
+            }
             // Secondary Super-only menu fallbacks (checked after `[input]` so
             // user-configured shortcuts always win). `Ctrl+K` / `Ctrl+A` stay
             // free for shell readline.
@@ -358,6 +379,25 @@ impl App {
                 }
                 if s.eq_ignore_ascii_case("a") {
                     self.select_all();
+                    return KeyOutcome::Continue;
+                }
+            }
+            // Secondary Super+Shift menu fallbacks for OSC 133 command output
+            // (`Cmd+Shift+A` / `Cmd+Shift+C` on macOS, `Super+Shift+A/C` on
+            // Linux), yielding to any colliding user `[input]` shortcut.
+            if self.modifiers.super_key()
+                && self.modifiers.shift_key()
+                && !self.modifiers.control_key()
+                && !self.modifiers.alt_key()
+                && let Key::Character(s) = &event.logical_key
+            {
+                let shortcuts = super::menu::MenuShortcuts::from_input(&self.config.input);
+                if s.eq_ignore_ascii_case("a") && shortcuts.select_command_output.is_some() {
+                    self.select_command_output();
+                    return KeyOutcome::Continue;
+                }
+                if s.eq_ignore_ascii_case("c") && shortcuts.copy_command_output.is_some() {
+                    self.copy_command_output();
                     return KeyOutcome::Continue;
                 }
             }

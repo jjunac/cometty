@@ -27,6 +27,89 @@ impl App {
         self.renderer.as_ref()?.cell_at_pos_clamped(x, y, tab_count)
     }
 
+    pub(crate) fn prompt_indicator_mode(&self) -> crate::prompt::PromptIndicatorMode {
+        crate::prompt::PromptIndicatorMode::from_config(&self.config.terminal.prompt_indicators)
+    }
+
+    /// Visible view row under the cursor inside the left prompt gutter, if any.
+    pub(crate) fn prompt_gutter_row_under_cursor(&self) -> Option<usize> {
+        let (x, y) = self.cursor_pos?;
+        self.renderer
+            .as_ref()?
+            .prompt_gutter_row_at(x, y, self.tabs.len())
+    }
+
+    /// Scroll the active tab up to the previous `OSC 133` prompt mark.
+    pub(crate) fn jump_prev_prompt(&mut self) -> bool {
+        let changed = self
+            .active_tab_mut()
+            .is_some_and(|t| t.terminal.jump_prev_prompt());
+        if changed && let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        changed
+    }
+
+    /// Scroll the active tab down to the next `OSC 133` prompt mark (or live bottom).
+    pub(crate) fn jump_next_prompt(&mut self) -> bool {
+        let changed = self
+            .active_tab_mut()
+            .is_some_and(|t| t.terminal.jump_next_prompt());
+        if changed && let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        changed
+    }
+
+    fn apply_output_selection(&mut self, range: crate::prompt::OutputRange) -> bool {
+        let Some(tab) = self.active_tab_mut() else {
+            return false;
+        };
+        tab.selecting = false;
+        tab.select_mode = crate::selection::SelectMode::Char;
+        tab.select_anchor = None;
+        tab.selection = Some(range.into_selection());
+        if let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+        true
+    }
+
+    /// Select the target `OSC 133` command's output (latest command at live
+    /// bottom, or command covering viewport top while scrolled).
+    pub(crate) fn select_command_output(&mut self) -> bool {
+        let Some(range) = self
+            .active_tab()
+            .and_then(|t| t.terminal.target_command_output())
+        else {
+            return false;
+        };
+        self.apply_output_selection(range)
+    }
+
+    /// Select the `OSC 133` command output whose indicator sits on `view_row`.
+    pub(crate) fn select_command_output_for_gutter_row(&mut self, view_row: usize) -> bool {
+        let mode = self.prompt_indicator_mode();
+        let Some(range) = self
+            .active_tab()
+            .and_then(|t| t.terminal.command_output_for_gutter_row(view_row, mode))
+        else {
+            return false;
+        };
+        self.apply_output_selection(range)
+    }
+
+    /// Select the `OSC 133` command output covering global row `global` (quad-click).
+    pub(crate) fn select_command_output_at_global(&mut self, global: usize) -> bool {
+        let Some(range) = self
+            .active_tab()
+            .and_then(|t| t.terminal.command_output_at_global(global))
+        else {
+            return false;
+        };
+        self.apply_output_selection(range)
+    }
+
     /// Whether the overlay scrollbar is currently painted.
     pub(crate) fn scrollbar_visible(&self) -> bool {
         let Some(t) = self.active_tab() else {

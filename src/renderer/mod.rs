@@ -192,16 +192,20 @@ pub struct ScrollCtx<'a> {
     pub update_notice: Option<&'a crate::update::state::UpdateNotice>,
     /// Active close-confirmation modal (drawn by `confirm_ui`); `None` hides it.
     pub confirm_close: Option<&'a crate::app::confirm::ConfirmClose>,
+    /// Hovered prompt indicator in the left gutter (passive tooltip); `None` hides it.
+    pub prompt_hover: Option<crate::prompt::PromptGutterHover>,
 }
 
 /// Highlight inputs for [`Renderer::render`]: text selection + find
-/// matches + link hint underlines. Grouped so `render` stays under the
-/// clippy arg limit.
+/// matches + link hint underlines + prompt gutter indicators. Grouped so
+/// `render` stays under the clippy arg limit.
 pub struct HighlightCtx<'a> {
     pub selection: Option<((usize, usize), (usize, usize))>,
     pub search: Option<&'a crate::search::SearchView>,
     /// Link/URL underline runs while the hint modifier is held.
     pub links: Option<&'a crate::links::HintView>,
+    /// Visible `OSC 133` prompt exit-status indicators in the left gutter.
+    pub prompts: Option<&'a crate::prompt::PromptMarksView>,
 }
 
 /// Cursor input for [`Renderer::render`]: position + visibility + shape.
@@ -256,6 +260,7 @@ struct PreparedTextKey {
     revision: u64,
     width: u32,
     height: u32,
+    left: u32,
     top: u32,
     default_color: glyphon::Color,
 }
@@ -755,7 +760,8 @@ impl Renderer {
     }
 
     pub fn cols_for_width(&self, width: u32) -> usize {
-        ((width as f32 / self.cell_width).floor() as usize).max(1)
+        let term_w = (width as f32 - self.prompt_gutter_px()).max(1.0);
+        ((term_w / self.cell_width).floor() as usize).max(1)
     }
 
     pub fn rows_for_height(&self, height: u32) -> usize {
@@ -773,6 +779,11 @@ impl Renderer {
         crate::app::tab::tab_bar_px(self.scale_factor, tab_count, &self.user_config.tabbar)
     }
 
+    /// Left prompt-indicator gutter width in physical pixels (`0.0` when off).
+    pub fn prompt_gutter_px(&self) -> f32 {
+        crate::app::tab::prompt_gutter_px(self.scale_factor, &self.user_config.terminal)
+    }
+
     /// Forget the cached grid version so the next `render` reshapes text.
     /// Required on tab switch: two tabs can share a version counter while
     /// holding different content.
@@ -787,17 +798,33 @@ impl Renderer {
         self.rows_for_height(h)
     }
 
+    /// Visible view row under physical `(x, y)` inside the left prompt gutter,
+    /// or `None` when outside the gutter or when the gutter is disabled.
+    pub fn prompt_gutter_row_at(&self, x: f32, y: f32, tab_count: usize) -> Option<usize> {
+        let gutter = self.prompt_gutter_px();
+        if gutter <= 0.0 || !x.is_finite() || !y.is_finite() || x < 0.0 || x >= gutter {
+            return None;
+        }
+        let tab_bar = self.tab_bar_px(tab_count);
+        if y < tab_bar || !self.line_height.is_finite() || self.line_height <= 0.0 {
+            return None;
+        }
+        let row = ((y - tab_bar) / self.line_height).floor() as usize;
+        (row < self.term_rows(tab_count)).then_some(row)
+    }
+
     /// Map physical pixels to a visible `(col, row)` cell in the terminal
-    /// area. Returns `None` on the tab bar or outside the grid.
+    /// area. Returns `None` on the tab bar, left gutter, or outside the grid.
     pub fn cell_at_pos(&self, x: f32, y: f32, tab_count: usize) -> Option<(usize, usize)> {
         let tab_bar = self.tab_bar_px(tab_count);
-        if y < tab_bar {
+        let gutter = self.prompt_gutter_px();
+        if y < tab_bar || x < gutter {
             return None;
         }
         let cols = self.cols_for_width(self.width);
         let rows = self.term_rows(tab_count);
         crate::selection::cell_at_pos(
-            x,
+            x - gutter,
             y - tab_bar,
             self.cell_width,
             self.line_height,
@@ -807,13 +834,14 @@ impl Renderer {
     }
 
     /// Like [`Self::cell_at_pos`], clamping out-of-bounds positions (tab bar,
-    /// margins) to the nearest grid edge.
+    /// gutter, margins) to the nearest grid edge.
     pub fn cell_at_pos_clamped(&self, x: f32, y: f32, tab_count: usize) -> Option<(usize, usize)> {
         let tab_bar = self.tab_bar_px(tab_count);
+        let gutter = self.prompt_gutter_px();
         let cols = self.cols_for_width(self.width);
         let rows = self.term_rows(tab_count);
         crate::selection::cell_at_pos_clamped(
-            x,
+            x - gutter,
             y - tab_bar,
             self.cell_width,
             self.line_height,
@@ -1095,11 +1123,13 @@ impl Renderer {
         drop(bg_timing);
         let bg_elapsed = bg_start.elapsed();
 
+        let left = self.prompt_gutter_px();
         let top = self.tab_bar_px(tab_count);
         let key = PreparedTextKey {
             revision: self.text_revision,
             width: self.width,
             height: self.height,
+            left: left.to_bits(),
             top: top.to_bits(),
             default_color: self.theme.foreground.as_glyphon_color(),
         };
@@ -1124,11 +1154,11 @@ impl Renderer {
                     &renderer.viewport,
                     [TextArea {
                         buffer: &renderer.buffer,
-                        left: 0.0,
+                        left,
                         top,
                         scale: 1.0,
                         bounds: TextBounds {
-                            left: 0,
+                            left: left as i32,
                             top: 0,
                             right: renderer.width as i32,
                             bottom: renderer.height as i32,
@@ -1245,6 +1275,7 @@ mod tests {
             revision: 1,
             width: 800,
             height: 600,
+            left: 6.0_f32.to_bits(),
             top: 38.0_f32.to_bits(),
             default_color: glyphon::Color::rgb(255, 255, 255),
         };
@@ -1266,6 +1297,10 @@ mod tests {
             PreparedTextKey { revision: 2, ..key },
             PreparedTextKey { width: 801, ..key },
             PreparedTextKey { height: 601, ..key },
+            PreparedTextKey {
+                left: 0.0_f32.to_bits(),
+                ..key
+            },
             PreparedTextKey {
                 top: 0.0_f32.to_bits(),
                 ..key

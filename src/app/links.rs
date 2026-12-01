@@ -116,15 +116,21 @@ impl App {
         true
     }
 
-    /// Pointer cursor over a clickable link, default everywhere else.
-    /// Cheap no-op while the icon is unchanged (called on every move).
+    /// Pointer cursor over a clickable link or a marked prompt indicator in
+    /// the left gutter; default everywhere else. Cheap no-op while unchanged.
     pub(crate) fn update_link_cursor(&mut self) {
-        let cell = (self.hints_active()
+        let gutter_pointer = matches!(
+            self.chrome_hover,
+            super::mouse::ChromeHover::PromptGutter(_)
+        ) && !self.tab_drag.captures_pointer()
+            && !self.cursor_over_tab_menu();
+        let cell = (!gutter_pointer
+            && self.hints_active()
             && !self.tab_drag.captures_pointer()
             && !self.cursor_over_tab_menu())
         .then(|| self.cell_under_cursor())
         .flatten();
-        let pointer = cell.is_some_and(|(col, row)| {
+        let link_pointer = cell.is_some_and(|(col, row)| {
             let generation = self.link_hint_generation;
             let config = &self.config.links;
             let home = self.home_dir.as_deref();
@@ -134,7 +140,7 @@ impl App {
                     .hit(row, col, 1)
             })
         });
-        let desired = if pointer {
+        let desired = if gutter_pointer || link_pointer {
             CursorIcon::Pointer
         } else {
             CursorIcon::Default

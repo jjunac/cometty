@@ -135,6 +135,34 @@ impl App {
         }
     }
 
+    /// Copy the target `OSC 133` command's output directly to the clipboard
+    /// without altering the user's current visual selection.
+    pub(crate) fn copy_command_output(&mut self) -> bool {
+        let text = {
+            let Some(tab) = self.active_tab() else {
+                return false;
+            };
+            let Some(range) = tab.terminal.target_command_output() else {
+                return false;
+            };
+            let grid = tab.terminal.grid();
+            crate::selection::extract_range(range.start, range.end, |g| {
+                grid.global_line_cells(g).map(|row| {
+                    row.into_iter()
+                        .map(|c| crate::selection::SelCell {
+                            text: c.cluster(),
+                            width: c.width,
+                        })
+                        .collect()
+                })
+            })
+        };
+        if text.is_empty() {
+            return false;
+        }
+        self.set_clipboard_text(&text)
+    }
+
     pub(crate) fn copy_selection(&mut self) {
         let text = {
             let Some(tab) = self.active_tab() else {

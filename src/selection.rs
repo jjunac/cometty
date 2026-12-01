@@ -278,21 +278,24 @@ pub fn expand_word_chars(row_text: &[char], x: usize) -> (usize, usize) {
     expand_word(&cells, x, &crate::config::SelectionConfig::default())
 }
 
-/// Extract selected text from lines resolved by `line_at`.
+/// Extract text across an inclusive global cell range (`start..=end`),
+/// even when `start == end` (e.g. a 1-character command output).
 ///
 /// `line_at(global)` returns the row's per-column cells (lead text +
 /// continuation markers); missing lines are blank. Wide leads emit their
-/// cluster once, continuations emit nothing (but a selection starting on a
+/// cluster once, continuations emit nothing (but a range starting on a
 /// continuation still includes its lead). Each line is trimmed of trailing
 /// spaces and lines are joined with `\n`.
-pub fn extract_text(
-    sel: &Selection,
+pub fn extract_range(
+    start: CellPos,
+    end: CellPos,
     line_at: impl Fn(usize) -> Option<Vec<SelCell>>,
-) -> Option<String> {
-    if sel.is_empty() {
-        return None;
-    }
-    let (s, e) = sel.normalized();
+) -> String {
+    let (s, e) = if (end.y, end.x) < (start.y, start.x) {
+        (end, start)
+    } else {
+        (start, end)
+    };
     let mut out = String::new();
     for y in s.y..=e.y {
         let line = line_at(y).unwrap_or_default();
@@ -349,7 +352,20 @@ pub fn extract_text(
             out.truncate(trimmed_len);
         }
     }
-    Some(out)
+    out
+}
+
+/// Extract selected text from lines resolved by `line_at`. Returns `None`
+/// for an empty point selection (`anchor == active`).
+pub fn extract_text(
+    sel: &Selection,
+    line_at: impl Fn(usize) -> Option<Vec<SelCell>>,
+) -> Option<String> {
+    if sel.is_empty() {
+        return None;
+    }
+    let (s, e) = sel.normalized();
+    Some(extract_range(s, e, line_at))
 }
 
 /// Legacy `Vec<char>` extraction (kept for tests): treats each char as a
@@ -585,6 +601,14 @@ mod tests {
         let s2 = sel(1, 0, 2, 0);
         let text2 = extract_text(&s2, |_| Some(row.clone())).unwrap();
         assert_eq!(text2, "中a");
+        // `extract_range` also handles 1-cell ranges (e.g. single-char command output).
+        let single = vec![SelCell::narrow("0"), SelCell::narrow(" ")];
+        assert_eq!(
+            extract_range(CellPos { x: 0, y: 0 }, CellPos { x: 0, y: 0 }, |_| {
+                Some(single.clone())
+            }),
+            "0"
+        );
     }
 
     #[test]

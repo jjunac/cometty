@@ -154,6 +154,20 @@ impl App {
         // Highlight snapshot for the find bar (owned, so the tab can be
         // borrowed mutably for the overlay below).
         let search_view = self.search_view();
+        // Visible OSC 133 prompt exit-status indicators and gutter hover tooltip.
+        let prompt_mode = self.prompt_indicator_mode();
+        let prompt_marks = self
+            .tabs
+            .get(active)
+            .map(|tab| tab.terminal.prompt_marks_view(prompt_mode))
+            .filter(|view| !view.is_empty());
+        let prompt_hover = match self.chrome_hover {
+            super::mouse::ChromeHover::PromptGutter(view_row) => self
+                .tabs
+                .get(active)
+                .and_then(|tab| tab.terminal.prompt_hover_at(view_row, prompt_mode)),
+            _ => None,
+        };
         // Keep the OS chrome in sync with the active tab's OSC title.
         self.sync_window_title();
         // Owned: the overlay borrows titles while also taking
@@ -218,6 +232,7 @@ impl App {
                     selection: selection_view,
                     search: search_view.as_deref(),
                     links: link_hints.as_ref(),
+                    prompts: prompt_marks.as_ref(),
                 },
                 renderer::ScrollCtx {
                     window,
@@ -246,6 +261,9 @@ impl App {
                     input_notice: tab.input_notice.as_deref(),
                     update_notice: update_notice.as_ref(),
                     confirm_close: self.confirm_close.as_ref(),
+                    prompt_hover: (self.confirm_close.is_none())
+                        .then_some(prompt_hover)
+                        .flatten(),
                 },
             );
             self.output_presentation

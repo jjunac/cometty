@@ -77,6 +77,12 @@ pub struct Terminal {
     // OSC 7501 Program Status records. Terminal-owned (not per screen);
     // RIS and replay clear them, the app drops job-scoped ones on exit.
     status: crate::progstatus::ProgramStatus,
+    // OSC 133 semantic prompt marks and command blocks (primary screen only;
+    // alt-screen marks are ignored, RIS and replay clear them).
+    prompts: crate::prompt::PromptTracker,
+    // Primary screen reflowed while the alt screen was active; remap prompt
+    // mark visual lines as soon as we exit the alt screen.
+    prompts_need_remap: bool,
     // Set by BEL, OSC 9 / 777 notifications and OSC 7501 attention
     // transitions; drained by `take_attention` after each feed.
     pending_attention: bool,
@@ -94,7 +100,9 @@ pub struct Terminal {
 /// OSC numbers that set the terminal's window/icon title (`OSC 0/1/2`).
 const TITLE_OSC: [&[u8]; 3] = [b"0", b"1", b"2"];
 /// Every OSC number cometty acts on; the rest are marked unhandled in logs.
-const HANDLED_OSC: [&[u8]; 9] = [b"0", b"1", b"2", b"7", b"8", b"9", b"52", b"777", b"7501"];
+const HANDLED_OSC: [&[u8]; 10] = [
+    b"0", b"1", b"2", b"7", b"8", b"9", b"52", b"133", b"777", b"7501",
+];
 /// Payload characters shown in an OSC debug line before truncating: OSC 52
 /// base64 blobs and OSC 8 URLs can be kilobytes long.
 const OSC_SUMMARY_CHARS: usize = 120;
@@ -161,6 +169,13 @@ impl<'a> OscPayload<'a> {
         }
         let (first, rest) = self.rest.split_first()?;
         Some((self.first, Self { first, rest }))
+    }
+
+    /// Stream `;`-separated fields across borrowed fragments without copying.
+    fn fields(self) -> impl Iterator<Item = &'a [u8]> {
+        std::iter::once(self.first)
+            .chain(self.rest.iter().copied())
+            .flat_map(|piece| piece.split(|&b| b == b';'))
     }
 
     fn chars(&self) -> impl Iterator<Item = char> + '_ {
@@ -423,7 +438,7 @@ fn osc_name(num: &[u8]) -> Option<&'static str> {
 }
 
 /// One-line rendering of a detected OSC sequence for the log panel, e.g.
-/// `2 (title): nvim | ~/dev` or `133 (prompt marks, unhandled): A`.
+/// `2 (title): nvim | ~/dev` or `133 (prompt marks): A`.
 /// Long payloads are truncated and control bytes escaped so a record stays
 /// a single, readable line.
 fn decoded_osc_summary(osc: &Osc<'_>) -> String {
@@ -492,6 +507,8 @@ impl Terminal {
             title_version: 0,
             max_title_chars: config.terminal.max_title_chars.max(1),
             status: crate::progstatus::ProgramStatus::default(),
+            prompts: crate::prompt::PromptTracker::default(),
+            prompts_need_remap: false,
             pending_attention: false,
             last_graphic: None,
             pending_response: Vec::new(),
@@ -530,6 +547,79 @@ impl Terminal {
     /// `OSC 7501` records reported by programs in this terminal.
     pub fn status(&self) -> &crate::progstatus::ProgramStatus {
         &self.status
+    }
+
+    /// `OSC 133` semantic prompt marks and command lifecycle for this terminal.
+    pub fn prompts(&self) -> &crate::prompt::PromptTracker {
+        &self.prompts
+    }
+
+    /// Visible `OSC 133` exit-status indicators projected onto viewport rows.
+    pub fn prompt_marks_view(
+        &self,
+        mode: crate::prompt::PromptIndicatorMode,
+    ) -> crate::prompt::PromptMarksView {
+        self.prompts.view(&self.grid, mode)
+    }
+
+    /// Hovered gutter indicator on visible `view_row`, if any.
+    pub fn prompt_hover_at(
+        &self,
+        view_row: usize,
+        mode: crate::prompt::PromptIndicatorMode,
+    ) -> Option<crate::prompt::PromptGutterHover> {
+        let mark = self.prompts.mark_at_view_row(&self.grid, view_row, mode)?;
+        let has_output = self.prompts.output_range_for(&mark, &self.grid).is_some();
+        Some(crate::prompt::PromptGutterHover {
+            view_row,
+            status: mark.status,
+            has_output,
+        })
+    }
+
+    /// Scroll up to the previous `OSC 133` prompt mark above the viewport top.
+    pub fn jump_prev_prompt(&mut self) -> bool {
+        let Some(offset) = self.prompts.prev_prompt_offset(&self.grid) else {
+            return false;
+        };
+        self.scroll_to_offset(offset)
+    }
+
+    /// Scroll down to the next `OSC 133` prompt mark (or live bottom).
+    pub fn jump_next_prompt(&mut self) -> bool {
+        let Some(offset) = self.prompts.next_prompt_offset(&self.grid) else {
+            return false;
+        };
+        self.scroll_to_offset(offset)
+    }
+
+    pub fn can_jump_prev_prompt(&self) -> bool {
+        self.prompts.prev_prompt_offset(&self.grid).is_some()
+    }
+
+    pub fn can_jump_next_prompt(&self) -> bool {
+        self.prompts.next_prompt_offset(&self.grid).is_some()
+    }
+
+    /// Global range for the target command's output (keyboard/menu actions).
+    pub fn target_command_output(&self) -> Option<crate::prompt::OutputRange> {
+        self.prompts.target_output_range(&self.grid)
+    }
+
+    /// Global range for the command whose indicator sits on visible `view_row`.
+    pub fn command_output_for_gutter_row(
+        &self,
+        view_row: usize,
+        mode: crate::prompt::PromptIndicatorMode,
+    ) -> Option<crate::prompt::OutputRange> {
+        let mark = self.prompts.mark_at_view_row(&self.grid, view_row, mode)?;
+        self.prompts.output_range_for(&mark, &self.grid)
+    }
+
+    /// Global range for the command covering global line `global` (quad-click).
+    pub fn command_output_at_global(&self, global: usize) -> Option<crate::prompt::OutputRange> {
+        let abs_line = self.grid.history_dropped() + global as u64;
+        self.prompts.output_range_at(&self.grid, abs_line)
     }
 
     /// The foreground job exited: drop its job-scoped status records.
@@ -609,9 +699,22 @@ impl Terminal {
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
+        let old_cols = self.grid.cols();
         self.pending_wrap = self
             .grid
             .resize_with_pending_wrap(cols, rows, self.pending_wrap);
+        self.prompts.prune(self.grid.history_dropped());
+        if self.grid.is_alt() {
+            if old_cols != self.grid.cols() {
+                self.prompts_need_remap = true;
+            }
+        } else if old_cols != self.grid.cols() {
+            self.prompts.remap_after_reflow(&self.grid);
+            self.prompts_need_remap = false;
+        } else {
+            let abs_end = self.grid.history_dropped() + self.grid.total_lines() as u64;
+            self.prompts.truncate_after(abs_end);
+        }
         self.last_graphic = None;
     }
 
@@ -645,9 +748,11 @@ impl Terminal {
         self.feed(b"\x1b\\\x1b[0m\x1b]8;;\x1b\\");
         self.pending_response = Vec::new();
         self.pending_clipboard = Vec::new();
-        // Restored history is not a live program: no status, no alerts.
+        // Restored history is not a live program: no status, no alerts, no prompt state.
         self.pending_attention = false;
         self.status.clear();
+        self.prompts.clear();
+        self.prompts_need_remap = false;
         result
     }
 
@@ -694,6 +799,7 @@ impl Terminal {
     pub fn apply_config(&mut self, theme: Theme, config: &crate::config::Config) {
         self.grid.set_theme(theme);
         self.grid.apply_terminal_config(&config.terminal);
+        self.prompts.prune(self.grid.history_dropped());
         self.max_title_chars = config.terminal.max_title_chars.max(1);
         let keep = self.title.chars().count().min(self.max_title_chars);
         if keep < self.title.chars().count() {
@@ -743,6 +849,7 @@ impl Terminal {
             return false;
         }
         self.grid.clear_scrollback();
+        self.prompts.prune(self.grid.history_dropped());
         true
     }
 
@@ -752,6 +859,7 @@ impl Terminal {
         let mut parser = std::mem::replace(&mut self.parser, BoundedParser::new());
         parser.advance(self, bytes);
         self.parser = parser;
+        self.prompts.prune(self.grid.history_dropped());
     }
 
     fn param_at(params: &Params, idx: usize, default: u16) -> u16 {
@@ -806,6 +914,10 @@ impl Terminal {
                     self.grid.enter_alt(false);
                 } else {
                     self.grid.exit_alt();
+                    if self.prompts_need_remap {
+                        self.prompts.remap_after_reflow(&self.grid);
+                        self.prompts_need_remap = false;
+                    }
                 }
                 self.pending_wrap = false;
             }
@@ -823,6 +935,10 @@ impl Terminal {
                 } else {
                     self.grid.exit_alt();
                     self.grid.restore_cursor();
+                    if self.prompts_need_remap {
+                        self.prompts.remap_after_reflow(&self.grid);
+                        self.prompts_need_remap = false;
+                    }
                 }
                 self.pending_wrap = false;
             }
@@ -1055,6 +1171,13 @@ impl vte::Perform for Terminal {
             'J' => {
                 let mode = Self::param_at(params, 0, 0);
                 self.grid.erase_in_display(mode);
+                if !self.grid.is_alt() && (mode == 2 || mode == 3) {
+                    let live_base = self.grid.history_dropped() + self.grid.scrollback_len() as u64;
+                    self.prompts.clear_from(live_base);
+                    if mode == 3 {
+                        self.prompts.prune(self.grid.history_dropped());
+                    }
+                }
             }
             'K' => {
                 let mode = Self::param_at(params, 0, 0);
@@ -1113,18 +1236,26 @@ impl vte::Perform for Terminal {
             }
             'L' => {
                 let n = Self::param_at(params, 0, 1) as usize;
+                self.invalidate_primary_line_edit_marks();
                 self.grid.insert_lines(n);
             }
             'M' => {
                 let n = Self::param_at(params, 0, 1) as usize;
+                self.invalidate_primary_line_edit_marks();
                 self.grid.delete_lines(n);
             }
             'S' => {
                 let n = Self::param_at(params, 0, 1) as usize;
+                if !self.grid.is_alt() && !self.grid.is_full_region() {
+                    self.invalidate_primary_region_marks();
+                }
                 self.grid.scroll_up(n);
             }
             'T' => {
                 let n = Self::param_at(params, 0, 1) as usize;
+                if !self.grid.is_alt() {
+                    self.invalidate_primary_region_marks();
+                }
                 self.grid.scroll_down(n);
             }
             _ => {}
@@ -1135,7 +1266,18 @@ impl vte::Perform for Terminal {
         self.pending_wrap = false;
         if intermediates.is_empty() {
             match byte {
-                b'M' => self.grid.reverse_index(),
+                b'M' => {
+                    if !self.grid.is_alt() && self.grid.rows() > 0 {
+                        let (top, bottom) = self.grid.scroll_region();
+                        let max = self.grid.rows() - 1;
+                        let top = top.min(max);
+                        let bottom = bottom.min(max);
+                        if self.grid.cursor().y == top && top < bottom {
+                            self.invalidate_primary_region_marks();
+                        }
+                    }
+                    self.grid.reverse_index();
+                }
                 b'7' => self.grid.save_cursor(),
                 b'8' => self.grid.restore_cursor(),
                 b'=' => self.grid.set_keypad_app_mode(true),
@@ -1160,6 +1302,8 @@ impl vte::Perform for Terminal {
                     self.cwd = None;
                     self.cwd_host = CwdHost::Empty;
                     self.status.clear();
+                    self.prompts.clear();
+                    self.prompts_need_remap = false;
                     self.last_graphic = None;
                 }
                 _ => {}
@@ -1214,6 +1358,7 @@ impl vte::Perform for Terminal {
                 }
             }
             b"9" if is_notification_9(payload) => self.pending_attention = true,
+            b"133" => self.prompt_mark(payload),
             b"777" if payload.split_once().map_or(payload.first, |(op, _)| op) == b"notify" => {
                 self.pending_attention = true
             }
@@ -1235,6 +1380,71 @@ fn is_notification_9(payload: OscPayload<'_>) -> bool {
 }
 
 impl Terminal {
+    /// Drop primary-screen prompt marks in the live rows rotated by `IL` / `DL`.
+    fn invalidate_primary_line_edit_marks(&mut self) {
+        if self.grid.is_alt() || self.grid.rows() == 0 {
+            return;
+        }
+        let max = self.grid.rows() - 1;
+        let (top, bottom) = self.grid.scroll_region();
+        let top = top.min(max);
+        let bottom = bottom.min(max);
+        let y = self.grid.cursor().y.min(max);
+        if y < top || y > bottom {
+            return;
+        }
+        let live_base = self.grid.history_dropped() + self.grid.scrollback_len() as u64;
+        self.prompts
+            .clear_range(live_base + y as u64, live_base + bottom as u64);
+    }
+
+    /// Drop primary-screen prompt marks inside the active scroll margins.
+    fn invalidate_primary_region_marks(&mut self) {
+        if self.grid.is_alt() || self.grid.rows() == 0 {
+            return;
+        }
+        let max = self.grid.rows() - 1;
+        let (top, bottom) = self.grid.scroll_region();
+        let top = top.min(max);
+        let bottom = bottom.min(max);
+        if top > bottom {
+            return;
+        }
+        let live_base = self.grid.history_dropped() + self.grid.scrollback_len() as u64;
+        self.prompts
+            .clear_range(live_base + top as u64, live_base + bottom as u64);
+    }
+
+    /// `OSC 133`: interpret semantic prompt marks on the primary screen only.
+    fn prompt_mark(&mut self, payload: OscPayload<'_>) {
+        if self.grid.is_alt() {
+            return;
+        }
+        let Some(event) = crate::prompt::parse(payload.fields()) else {
+            return;
+        };
+        let cursor = self.grid.cursor();
+        let Some(row_id) = self.grid.live_row_id(cursor.y) else {
+            return;
+        };
+        let abs_line = self.grid.history_dropped() + (self.grid.scrollback_len() + cursor.y) as u64;
+        // If the previous command filled the exact right margin without a
+        // trailing newline (`pending_wrap`), its output includes the last col.
+        let col = if matches!(event, crate::prompt::Osc133::CommandEnd(_)) && self.pending_wrap {
+            self.grid.cols()
+        } else {
+            cursor.x
+        };
+        let result = self
+            .prompts
+            .apply(event, crate::prompt::AbsPos { abs_line, col }, row_id);
+        if result.job_ended {
+            self.status.end_job();
+        }
+        if result.visual_changed {
+            self.grid.bump_view();
+        }
+    }
     /// `OSC 7501`: validate one Program Status report and apply it, or
     /// answer the support query. Oversized reports are dropped before any
     /// byte is copied.
@@ -2264,10 +2474,7 @@ mod tests {
             osc_summary(&[b"4", b"1", b"index"]),
             "4 (palette, unhandled): 1;index"
         );
-        assert_eq!(
-            osc_summary(&[b"133", b"A"]),
-            "133 (prompt marks, unhandled): A"
-        );
+        assert_eq!(osc_summary(&[b"133", b"A"]), "133 (prompt marks): A");
         assert_eq!(
             osc_summary(&[b"9999", b"x"]),
             "9999 (unknown, unhandled): x"
@@ -2988,5 +3195,148 @@ mod tests {
         assert_eq!(t.scroll_offset(), 0);
         assert_eq!(t.grid().history_dropped(), dropped_before + 2);
         assert!(!t.clear_scrollback(), "second clear is a no-op");
+    }
+
+    #[test]
+    fn osc133_marks_split_safe_and_expire_osc7501_records() {
+        let mut t = Terminal::new(20, 4, Theme::default());
+        let stream = concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07cmd1\r\n",
+            "\x1b]133;C\x07\x1b]7501;state=working:id=s1\x1b\\line1\r\nline2\r\n",
+            "\x1b]7501;state=done:id=s2\x1b\\",
+            "\x1b]133;D;0\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07fail\r\n",
+            "\x1b]133;C\x07boom\r\n",
+            "\x1b]133;D;127\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07",
+        );
+        // Feed 1 byte at a time to verify arbitrary chunk splitting.
+        for b in stream.as_bytes() {
+            t.feed(std::slice::from_ref(b));
+        }
+        // OSC 133;D/A expired the `working` record while preserving unread `done`.
+        assert_eq!(t.status().state("s1"), None);
+        assert_eq!(t.status().state("s2"), Some(crate::progstatus::State::Done));
+        assert_eq!(t.prompts().phase(), crate::prompt::PromptPhase::Input);
+        assert_eq!(t.prompts().len(), 3);
+        assert_eq!(
+            t.prompts().marks()[0].status,
+            crate::prompt::CommandStatus::Finished(Some(0))
+        );
+        assert_eq!(
+            t.prompts().marks()[1].status,
+            crate::prompt::CommandStatus::Finished(Some(127))
+        );
+        assert_eq!(
+            t.prompts().marks()[2].status,
+            crate::prompt::CommandStatus::Prompt
+        );
+        // Pure OSC 133 mark changes bump grid.version without invalidating
+        // content_version (preserving search match caches).
+        let ver_before = t.grid().version;
+        let content_before = t.grid().content_version;
+        feed_str(&mut t, "\x1b]133;C\x1b\\");
+        assert_ne!(t.grid().version, ver_before);
+        assert_eq!(t.grid().content_version, content_before);
+    }
+
+    #[test]
+    fn osc133_isolated_from_alt_screen_and_cleared_on_ed2_resize_ris_and_replay() {
+        let mut t = Terminal::new(10, 3, Theme::default());
+        feed_str(
+            &mut t,
+            "\x1b]133;A\x07$ a\r\n\x1b]133;C\x07out1\r\n\x1b]133;D;0\x07\
+             \x1b]133;A\x07$ b\r\n\x1b]133;C\x07out2\r\n\x1b]133;D;1\x07\
+             \x1b]133;A\x07$ ",
+        );
+        assert_eq!(t.prompts().len(), 3);
+
+        // Alt screen ignores incoming OSC 133 and preserves primary marks.
+        feed_str(
+            &mut t,
+            "\x1b[?1049h\x1b]133;A\x07alt\x1b]133;C\x07\x1b]133;D;9\x07",
+        );
+        assert!(t.is_alt());
+        assert_eq!(t.prompts().len(), 3);
+        assert!(
+            t.prompt_marks_view(crate::prompt::PromptIndicatorMode::All)
+                .is_empty()
+        );
+        assert!(!t.can_jump_prev_prompt());
+        assert!(t.target_command_output().is_none());
+        feed_str(&mut t, "\x1b[?1049l");
+        assert!(!t.is_alt());
+        assert!(t.can_jump_prev_prompt());
+        assert!(t.target_command_output().is_some());
+
+        // `CSI 2 J` drops live-screen marks while keeping scrollback marks.
+        let sb_marks = t
+            .prompts()
+            .marks()
+            .iter()
+            .filter(|m| {
+                m.prompt_line < t.grid().history_dropped() + t.grid().scrollback_len() as u64
+            })
+            .count();
+        feed_str(&mut t, "\x1b[2J");
+        assert_eq!(t.prompts().len(), sb_marks);
+
+        // `clear_scrollback` prunes scrollback marks.
+        assert!(t.clear_scrollback());
+        assert_eq!(t.prompts().len(), 0);
+
+        // Exact-width output without trailing newline (`pending_wrap = true`)
+        // retains the last column when `133;D` arrives.
+        feed_str(
+            &mut t,
+            "\x1b[H\x1b]133;A\x07$ \r\n\x1b]133;C\x070123456789\x1b]133;D;0\x07",
+        );
+        let range = t.target_command_output().expect("output range");
+        let extracted = crate::selection::extract_range(range.start, range.end, |g| {
+            t.grid().global_line_cells(g).map(|row| {
+                row.into_iter()
+                    .map(|c| crate::selection::SelCell {
+                        text: c.cluster(),
+                        width: c.width,
+                    })
+                    .collect()
+            })
+        });
+        assert_eq!(extracted, "0123456789");
+
+        // Height shrink pushes the top prompt into scrollback non-destructively,
+        // keeping both prompts alive and jumpable.
+        feed_str(&mut t, "\r\n\x1b]133;A\x07bottom");
+        assert_eq!(t.prompts().len(), 2);
+        t.resize(10, 2);
+        assert_eq!(t.prompts().len(), 2);
+        assert!(t.can_jump_prev_prompt());
+
+        // Width shrink reflows "0123456789" onto two visual rows and remaps the
+        // second prompt and first command's output range accordingly; widening
+        // back restores them.
+        t.resize(5, 4);
+        assert_eq!(t.prompts().len(), 2);
+        let reflowed_range = t.target_command_output().expect("reflowed output range");
+        assert_eq!(
+            reflowed_range.end.y - reflowed_range.start.y,
+            1,
+            "10-char line wraps onto 2 visual rows at width 5"
+        );
+        t.resize(10, 4);
+        let widened_range = t.target_command_output().expect("widened output range");
+        assert_eq!(widened_range.start.y, widened_range.end.y);
+
+        // RIS clears all prompt marks and resets phase to Unknown.
+        feed_str(&mut t, "\x1bc");
+        assert!(t.prompts().is_empty());
+        assert_eq!(t.prompts().phase(), crate::prompt::PromptPhase::Unknown);
+        assert!(!t.prompts().has_command_lifecycle());
+
+        // Replay clears any OSC 133 embedded in a dump file.
+        let dump = b"\x1b]133;A\x07$ hi\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07";
+        t.replay(dump.as_slice()).unwrap();
+        assert!(t.prompts().is_empty());
+        assert_eq!(t.prompts().phase(), crate::prompt::PromptPhase::Unknown);
     }
 }

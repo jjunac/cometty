@@ -40,6 +40,8 @@ pub(crate) enum MenuAction {
     Copy,
     Paste,
     SelectAll,
+    SelectCommandOutput,
+    CopyCommandOutput,
     CopyPath,
     Find,
     FindNext,
@@ -49,6 +51,8 @@ pub(crate) enum MenuAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    PreviousPrompt,
+    NextPrompt,
     ScrollToTop,
     ScrollToBottom,
     PreviousTab,
@@ -71,21 +75,40 @@ pub(crate) enum MenuOutcome {
     Exit,
 }
 
+/// Key component of a macOS menu accelerator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum MenuKey {
+    Char(char),
+    ArrowUp,
+    ArrowDown,
+}
+
 /// A `Cmd` (Super) menu accelerator, optionally with `Shift`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct MenuShortcut {
     pub(crate) shift: bool,
-    pub(crate) key: char,
+    pub(crate) key: MenuKey,
+}
+
+impl MenuShortcut {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) const fn char(shift: bool, key: char) -> Self {
+        Self {
+            shift,
+            key: MenuKey::Char(key),
+        }
+    }
 }
 
 /// Resolved macOS menu bar accelerators derived from [`InputConfig`].
 ///
 /// Reserved macOS/app combos (`⌘H`, `⌘Q`, `⌘M`, `⌘,`, `⇧⌘L`) are never
 /// shadowed; user-configured `[input]` shortcuts come next, and fixed secondary
-/// menu shortcuts (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘+`, `⌘-`, `⌘0`)
-/// claim their slots only when unused so duplicate menu equivalents can never
-/// occur.
+/// menu shortcuts (`⇧⌘W`, `⌘X`, `⌘A`, `⇧⌘A`, `⇧⌘C`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘+`,
+/// `⌘-`, `⌘0`, `⌘↑`, `⌘↓`) claim their slots only when unused so duplicate menu
+/// equivalents can never occur.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct MenuShortcuts {
@@ -98,6 +121,8 @@ pub(crate) struct MenuShortcuts {
     pub(crate) copy: Option<MenuShortcut>,
     pub(crate) paste: Option<MenuShortcut>,
     pub(crate) select_all: Option<MenuShortcut>,
+    pub(crate) select_command_output: Option<MenuShortcut>,
+    pub(crate) copy_command_output: Option<MenuShortcut>,
     pub(crate) find: Option<MenuShortcut>,
     pub(crate) find_next: Option<MenuShortcut>,
     pub(crate) find_prev: Option<MenuShortcut>,
@@ -105,6 +130,8 @@ pub(crate) struct MenuShortcuts {
     pub(crate) zoom_in: Option<MenuShortcut>,
     pub(crate) zoom_out: Option<MenuShortcut>,
     pub(crate) zoom_reset: Option<MenuShortcut>,
+    pub(crate) prev_prompt: Option<MenuShortcut>,
+    pub(crate) next_prompt: Option<MenuShortcut>,
 }
 
 impl MenuShortcuts {
@@ -112,26 +139,11 @@ impl MenuShortcuts {
     pub(crate) fn from_input(input: &InputConfig) -> Self {
         let mut used = vec![
             // Fixed OS / top-level app menu accelerators (Cmd-only / Shift+Cmd).
-            MenuShortcut {
-                shift: false,
-                key: 'h',
-            },
-            MenuShortcut {
-                shift: false,
-                key: 'q',
-            },
-            MenuShortcut {
-                shift: false,
-                key: 'm',
-            },
-            MenuShortcut {
-                shift: false,
-                key: ',',
-            },
-            MenuShortcut {
-                shift: true,
-                key: 'l',
-            },
+            MenuShortcut::char(false, 'h'),
+            MenuShortcut::char(false, 'q'),
+            MenuShortcut::char(false, 'm'),
+            MenuShortcut::char(false, ','),
+            MenuShortcut::char(true, 'l'),
         ];
         // User-configurable [input] shortcuts take priority over secondary
         // defaults so remapping e.g. `new_tab_key = "k"` never collides.
@@ -161,12 +173,21 @@ impl MenuShortcuts {
         let close_window = claim(&mut used, true, true, "w");
         let cut = claim(&mut used, true, false, "x");
         let select_all = claim(&mut used, true, false, "a");
+        let select_command_output = claim(&mut used, true, true, "a");
+        let copy_command_output = claim(&mut used, true, true, "c");
         let find_next = claim(&mut used, true, false, "g");
         let find_prev = claim(&mut used, true, true, "g");
         let clear_scrollback = claim(&mut used, true, false, "k");
         let zoom_in = claim_fixed(&mut used, input.zoom_super, false, '+');
         let zoom_out = claim_fixed(&mut used, input.zoom_super, false, '-');
         let zoom_reset = claim(&mut used, input.zoom_super, false, "0");
+        let prev_prompt = claim_key(&mut used, input.prompt_jump_super, false, MenuKey::ArrowUp);
+        let next_prompt = claim_key(
+            &mut used,
+            input.prompt_jump_super,
+            false,
+            MenuKey::ArrowDown,
+        );
 
         Self {
             new_tab,
@@ -178,6 +199,8 @@ impl MenuShortcuts {
             copy,
             paste,
             select_all,
+            select_command_output,
+            copy_command_output,
             find,
             find_next,
             find_prev,
@@ -185,6 +208,8 @@ impl MenuShortcuts {
             zoom_in,
             zoom_out,
             zoom_reset,
+            prev_prompt,
+            next_prompt,
         }
     }
 }
@@ -198,11 +223,11 @@ fn single_shortcut_char(raw: &str) -> Option<char> {
     Some(ch.to_ascii_lowercase())
 }
 
-fn claim_fixed(
+fn claim_key(
     used: &mut Vec<MenuShortcut>,
     enabled: bool,
     shift: bool,
-    key: char,
+    key: MenuKey,
 ) -> Option<MenuShortcut> {
     if !enabled {
         return None;
@@ -213,6 +238,15 @@ fn claim_fixed(
     }
     used.push(shortcut);
     Some(shortcut)
+}
+
+fn claim_fixed(
+    used: &mut Vec<MenuShortcut>,
+    enabled: bool,
+    shift: bool,
+    key: char,
+) -> Option<MenuShortcut> {
+    claim_key(used, enabled, shift, MenuKey::Char(key))
 }
 
 fn claim(
@@ -248,6 +282,7 @@ pub(crate) struct MenuState {
     pub(crate) copy_enabled: bool,
     pub(crate) paste_enabled: bool,
     pub(crate) select_all_enabled: bool,
+    pub(crate) command_output_enabled: bool,
     pub(crate) copy_path_enabled: bool,
     pub(crate) find_enabled: bool,
     pub(crate) find_step_enabled: bool,
@@ -257,6 +292,8 @@ pub(crate) struct MenuState {
     pub(crate) zoom_in_enabled: bool,
     pub(crate) zoom_out_enabled: bool,
     pub(crate) zoom_reset_enabled: bool,
+    pub(crate) prev_prompt_enabled: bool,
+    pub(crate) next_prompt_enabled: bool,
     pub(crate) scroll_to_top_enabled: bool,
     pub(crate) scroll_to_bottom_enabled: bool,
     pub(crate) switch_tab_enabled: bool,
@@ -348,6 +385,14 @@ impl App {
                 let g = t.terminal.grid();
                 (g.is_alt(), g.scrollback_len(), g.scroll_offset())
             });
+        let (has_command_output, can_prev_prompt, can_next_prompt) =
+            self.active_tab().map_or((false, false, false), |t| {
+                (
+                    t.terminal.target_command_output().is_some(),
+                    t.terminal.can_jump_prev_prompt(),
+                    t.terminal.can_jump_next_prompt(),
+                )
+            });
 
         MenuState {
             check_updates_enabled: !confirm_open
@@ -377,6 +422,10 @@ impl App {
                 || (target == EditTarget::Terminal && has_tab),
             select_all_enabled: target == EditTarget::Egui
                 || (target == EditTarget::Terminal && has_tab),
+            command_output_enabled: target == EditTarget::Terminal
+                && has_tab
+                && !active_is_alt
+                && has_command_output,
             copy_path_enabled: !modal_open && active_has_cwd,
             find_enabled: !modal_open && has_tab,
             find_step_enabled: !modal_open && search_has_matches,
@@ -389,6 +438,14 @@ impl App {
             zoom_in_enabled: !modal_open && self.can_zoom_in(),
             zoom_out_enabled: !modal_open && self.can_zoom_out(),
             zoom_reset_enabled: !modal_open && self.is_zoomed(),
+            prev_prompt_enabled: target == EditTarget::Terminal
+                && has_tab
+                && !active_is_alt
+                && can_prev_prompt,
+            next_prompt_enabled: target == EditTarget::Terminal
+                && has_tab
+                && !active_is_alt
+                && can_next_prompt,
             scroll_to_top_enabled: !modal_open
                 && has_tab
                 && !active_is_alt
@@ -737,6 +794,16 @@ impl App {
                 }
                 EditTarget::None => {}
             },
+            MenuAction::SelectCommandOutput => {
+                if self.edit_target() == EditTarget::Terminal {
+                    self.select_command_output();
+                }
+            }
+            MenuAction::CopyCommandOutput => {
+                if self.edit_target() == EditTarget::Terminal {
+                    self.copy_command_output();
+                }
+            }
             MenuAction::CopyPath => {
                 if !self.settings.open
                     && let Some(id) = self.active_tab().map(|t| t.id)
@@ -780,6 +847,16 @@ impl App {
             MenuAction::ZoomReset => {
                 if !self.settings.open {
                     self.zoom_reset();
+                }
+            }
+            MenuAction::PreviousPrompt => {
+                if self.edit_target() == EditTarget::Terminal {
+                    self.jump_prev_prompt();
+                }
+            }
+            MenuAction::NextPrompt => {
+                if self.edit_target() == EditTarget::Terminal {
+                    self.jump_next_prompt();
                 }
             }
             MenuAction::ScrollToTop => {
@@ -865,116 +942,51 @@ mod tests {
     #[test]
     fn shortcuts_follow_input_config_and_avoid_collisions() {
         let defaults = MenuShortcuts::from_input(&InputConfig::default());
-        assert_eq!(
-            defaults.new_tab,
-            Some(MenuShortcut {
-                shift: false,
-                key: 't'
-            })
-        );
-        assert_eq!(
-            defaults.close_tab,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'w'
-            })
-        );
-        assert_eq!(
-            defaults.close_window,
-            Some(MenuShortcut {
-                shift: true,
-                key: 'w'
-            })
-        );
+        assert_eq!(defaults.new_tab, Some(MenuShortcut::char(false, 't')));
+        assert_eq!(defaults.close_tab, Some(MenuShortcut::char(false, 'w')));
+        assert_eq!(defaults.close_window, Some(MenuShortcut::char(true, 'w')));
         assert_eq!(
             defaults.toggle_background,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'b'
-            })
+            Some(MenuShortcut::char(false, 'b'))
         );
         assert_eq!(
             defaults.peek_background,
-            Some(MenuShortcut {
-                shift: true,
-                key: 'b'
-            })
+            Some(MenuShortcut::char(true, 'b'))
+        );
+        assert_eq!(defaults.cut, Some(MenuShortcut::char(false, 'x')));
+        assert_eq!(defaults.copy, Some(MenuShortcut::char(false, 'c')));
+        assert_eq!(defaults.paste, Some(MenuShortcut::char(false, 'v')));
+        assert_eq!(defaults.select_all, Some(MenuShortcut::char(false, 'a')));
+        assert_eq!(
+            defaults.select_command_output,
+            Some(MenuShortcut::char(true, 'a'))
         );
         assert_eq!(
-            defaults.cut,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'x'
-            })
+            defaults.copy_command_output,
+            Some(MenuShortcut::char(true, 'c'))
         );
-        assert_eq!(
-            defaults.copy,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'c'
-            })
-        );
-        assert_eq!(
-            defaults.paste,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'v'
-            })
-        );
-        assert_eq!(
-            defaults.select_all,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'a'
-            })
-        );
-        assert_eq!(
-            defaults.find,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'f'
-            })
-        );
-        assert_eq!(
-            defaults.find_next,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'g'
-            })
-        );
-        assert_eq!(
-            defaults.find_prev,
-            Some(MenuShortcut {
-                shift: true,
-                key: 'g'
-            })
-        );
+        assert_eq!(defaults.find, Some(MenuShortcut::char(false, 'f')));
+        assert_eq!(defaults.find_next, Some(MenuShortcut::char(false, 'g')));
+        assert_eq!(defaults.find_prev, Some(MenuShortcut::char(true, 'g')));
         assert_eq!(
             defaults.clear_scrollback,
+            Some(MenuShortcut::char(false, 'k'))
+        );
+        assert_eq!(defaults.zoom_in, Some(MenuShortcut::char(false, '+')));
+        assert_eq!(defaults.zoom_out, Some(MenuShortcut::char(false, '-')));
+        assert_eq!(defaults.zoom_reset, Some(MenuShortcut::char(false, '0')));
+        assert_eq!(
+            defaults.prev_prompt,
             Some(MenuShortcut {
                 shift: false,
-                key: 'k'
+                key: MenuKey::ArrowUp
             })
         );
         assert_eq!(
-            defaults.zoom_in,
+            defaults.next_prompt,
             Some(MenuShortcut {
                 shift: false,
-                key: '+'
-            })
-        );
-        assert_eq!(
-            defaults.zoom_out,
-            Some(MenuShortcut {
-                shift: false,
-                key: '-'
-            })
-        );
-        assert_eq!(
-            defaults.zoom_reset,
-            Some(MenuShortcut {
-                shift: false,
-                key: '0'
+                key: MenuKey::ArrowDown
             })
         );
 
@@ -985,17 +997,13 @@ mod tests {
             new_tab_key: "k".to_string(), // collides with default Cmd+K
             close_tab_key: "q".to_string(), // collides with reserved Cmd+Q
             search_key: "0".to_string(),  // collides with default Cmd+0
+            background_key: "a".to_string(), // peek_super_shift collides with Cmd+Shift+A
+            prompt_jump_super: false,
             ..InputConfig::default()
         };
         let resolved = MenuShortcuts::from_input(&custom);
         assert_eq!(resolved.copy, None);
-        assert_eq!(
-            resolved.new_tab,
-            Some(MenuShortcut {
-                shift: false,
-                key: 'k'
-            })
-        );
+        assert_eq!(resolved.new_tab, Some(MenuShortcut::char(false, 'k')));
         assert_eq!(
             resolved.clear_scrollback, None,
             "user-configured [input] shortcut wins over secondary Cmd+K"
@@ -1008,6 +1016,12 @@ mod tests {
             resolved.zoom_reset, None,
             "user-configured [input] shortcut wins over Cmd+0"
         );
+        assert_eq!(
+            resolved.select_command_output, None,
+            "user-configured peek Cmd+Shift+A wins over Select Command Output"
+        );
+        assert_eq!(resolved.prev_prompt, None);
+        assert_eq!(resolved.next_prompt, None);
 
         let no_zoom = InputConfig {
             zoom_super: false,
@@ -1436,5 +1450,62 @@ mod tests {
         app.apply_settings_changes(&before);
         assert_eq!(app.effective_font_size(), 18.0);
         assert!(!app.is_zoomed());
+    }
+
+    #[test]
+    fn menu_state_and_actions_cover_osc133_prompt_jump_and_command_output() {
+        let mut app = test_app(1, None);
+        // No OSC 133 marks yet: prompt jump and command output are disabled.
+        let s0 = app.menu_state_with_text_edit(false);
+        assert!(!s0.command_output_enabled);
+        assert!(!s0.prev_prompt_enabled);
+        assert!(!s0.next_prompt_enabled);
+
+        app.tabs[0].terminal.feed(
+            b"\x1b]133;A\x07$ c1\r\n\x1b]133;C\x07out1\r\n\x1b]133;D;0\x07\
+              \x1b]133;A\x07$ c2\r\n\x1b]133;C\x07out2a\r\nout2b\r\n\x1b]133;D;2\x07\
+              \x1b]133;A\x07$ ",
+        );
+        let s1 = app.menu_state_with_text_edit(false);
+        assert!(s1.command_output_enabled);
+        assert!(s1.prev_prompt_enabled);
+        assert!(!s1.next_prompt_enabled, "at live bottom");
+
+        // Focused egui text field disables all three so Cmd+Up/Down stay with text editing.
+        let s_text = app.menu_state_with_text_edit(true);
+        assert!(!s_text.command_output_enabled);
+        assert!(!s_text.prev_prompt_enabled);
+        assert!(!s_text.next_prompt_enabled);
+
+        // Previous Prompt scrolls up; Next Prompt returns to live bottom.
+        app.handle_menu_action(MenuAction::PreviousPrompt, false);
+        assert!(app.tabs[0].terminal.scroll_offset() > 0);
+        assert!(app.menu_state_with_text_edit(false).next_prompt_enabled);
+        app.handle_menu_action(MenuAction::NextPrompt, false);
+        assert_eq!(app.tabs[0].terminal.scroll_offset(), 0);
+
+        // Select Command Output selects c2's two output lines.
+        app.handle_menu_action(MenuAction::SelectCommandOutput, false);
+        let sel = app.tabs[0].selection.expect("command output selected");
+        let grid = app.tabs[0].terminal.grid();
+        let text = crate::selection::extract_text(&sel, |g| {
+            grid.global_line_cells(g).map(|row| {
+                row.into_iter()
+                    .map(|c| crate::selection::SelCell {
+                        text: c.cluster(),
+                        width: c.width,
+                    })
+                    .collect()
+            })
+        })
+        .unwrap();
+        assert_eq!(text, "out2a\nout2b");
+
+        // Alt screen disables OSC 133 actions.
+        app.tabs[0].terminal.feed(b"\x1b[?1049h");
+        let s_alt = app.menu_state_with_text_edit(false);
+        assert!(!s_alt.command_output_enabled);
+        assert!(!s_alt.prev_prompt_enabled);
+        assert!(!s_alt.next_prompt_enabled);
     }
 }

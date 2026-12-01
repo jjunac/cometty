@@ -29,6 +29,14 @@ pub(crate) struct ReportedMouse {
     last_cell: (usize, usize),
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct PointerHit {
+    notice: Option<crate::renderer::update_ui::NoticeTarget>,
+    cell: Option<(usize, usize)>,
+    clamped_cell: Option<(usize, usize)>,
+    gutter_row: Option<usize>,
+}
+
 /// What the pointer is over in egui chrome, judged from the last painted
 /// frame. Only these can change appearance under a moving pointer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +61,8 @@ pub(crate) enum ChromeHover {
     UpdateNotice(crate::renderer::update_ui::NoticeTarget),
     /// The close-confirmation modal: its backdrop, card, scrollable list, or buttons.
     ConfirmClose(crate::renderer::confirm_ui::ConfirmTarget),
+    /// A marked `OSC 133` prompt row in the left exit-status gutter.
+    PromptGutter(usize),
 }
 
 /// Pointer motion (`CursorMoved`/`CursorLeft`) repaints only when chrome under
@@ -90,8 +100,8 @@ pub(crate) fn is_titlebar_double_click(
 }
 
 /// Multi-click chain: last grid press time, view cell, and count
-/// (1 single, 2 word, 3 line). The 3rd press matches anywhere on the same
-/// view row (browsers do this); the 2nd needs the exact cell.
+/// (1 single, 2 word, 3 line, 4 command output). The 3rd and 4th presses match
+/// anywhere on the same view row; the 2nd needs the exact cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ClickState {
     pub time: Instant,
@@ -100,7 +110,7 @@ pub(crate) struct ClickState {
 }
 
 /// Next click count for a press at `pos`/`now`. Pure for headless testing:
-/// outside the threshold or after a triple the chain restarts at 1.
+/// outside the threshold or after a quadruple-click the chain restarts at 1.
 pub(crate) fn next_click_count(
     now: Instant,
     last: Option<ClickState>,
@@ -113,13 +123,13 @@ pub(crate) fn next_click_count(
     if now.duration_since(last.time).as_millis() > u128::from(threshold_ms) {
         return 1;
     }
-    if last.count >= 3 {
+    if last.count >= 4 {
         return 1;
     }
-    if last.count == 2 {
-        // Triple-click: same view row is enough.
+    if last.count == 2 || last.count == 3 {
+        // Triple/quadruple-click: same view row is enough.
         if last.pos.1 == pos.1 {
-            return 3;
+            return last.count + 1;
         }
         return 1;
     }
@@ -360,10 +370,11 @@ impl App {
                 self.switch_tab(index);
             }
         }
-        // Hovering a link (modifier held) switches to the pointer cursor; no
-        // frame is needed for that.
-        self.update_link_cursor();
         self.update_chrome_hover(Some((x, y)));
+        // Hovering a link (modifier held) or marked prompt gutter switches to
+        // the pointer cursor; no frame is needed for links, and gutter hover
+        // already requested a frame above on target transitions.
+        self.update_link_cursor();
         // A tab-strip press owns the whole gesture, including motion over the
         // grid. Never turn its held primary button into a TUI drag/hover report.
         // Motion over an open tab context menu stays in chrome too.
@@ -511,6 +522,15 @@ impl App {
         {
             return ChromeHover::Scrollbar;
         }
+        if let Some(view_row) = renderer.prompt_gutter_row_at(x, y, self.tabs.len()) {
+            let mode = self.prompt_indicator_mode();
+            if self
+                .active_tab()
+                .is_some_and(|tab| tab.terminal.prompt_hover_at(view_row, mode).is_some())
+            {
+                return ChromeHover::PromptGutter(view_row);
+            }
+        }
         ChromeHover::None
     }
 
@@ -585,10 +605,15 @@ impl App {
         state: ElementState,
         egui_consumed: bool,
     ) {
-        let notice = self.update_notice_under_cursor();
-        let cell = self.cell_under_cursor();
-        let clamped_cell = cell.or_else(|| self.clamped_cell_under_cursor());
-        self.route_mouse_input_at(button, state, egui_consumed, notice, cell, clamped_cell);
+        let hit = PointerHit {
+            notice: self.update_notice_under_cursor(),
+            cell: self.cell_under_cursor(),
+            clamped_cell: self
+                .cell_under_cursor()
+                .or_else(|| self.clamped_cell_under_cursor()),
+            gutter_row: self.prompt_gutter_row_under_cursor(),
+        };
+        self.route_mouse_input(button, state, egui_consumed, hit);
     }
 
     /// Open the tab context menu for foreground `tab_id` at logical `pos`.
@@ -636,6 +661,7 @@ impl App {
     /// resolved, so routing is testable without a renderer. egui has already
     /// seen the event (its buttons click there); here a press on the notice is
     /// chrome.
+    #[cfg(test)]
     fn route_mouse_input_at(
         &mut self,
         button: MouseButton,
@@ -645,11 +671,37 @@ impl App {
         cell: Option<(usize, usize)>,
         clamped_cell: Option<(usize, usize)>,
     ) {
+        self.route_mouse_input(
+            button,
+            state,
+            egui_consumed,
+            PointerHit {
+                notice,
+                cell,
+                clamped_cell,
+                gutter_row: None,
+            },
+        );
+    }
+
+    fn route_mouse_input(
+        &mut self,
+        button: MouseButton,
+        state: ElementState,
+        egui_consumed: bool,
+        hit: PointerHit,
+    ) {
         // Any mouse press dismisses the tab hover tooltip cleanly and keeps it
         // suppressed on the clicked tab until the pointer moves away.
         if state == ElementState::Pressed {
             self.dismiss_tab_hover(true);
         }
+        let PointerHit {
+            notice,
+            cell,
+            clamped_cell,
+            gutter_row,
+        } = hit;
         // Tab context menu owns presses over its own rect (before tab-bar drag
         // or titlebar drag can inspect the same coordinates). Outside presses
         // re-open on another right-clicked tab, let left-clicks on interactive
@@ -793,6 +845,21 @@ impl App {
                         && let Some(r) = self.renderer.as_mut()
                     {
                         r.surrender_egui_focus();
+                    }
+                    // Left-clicking an OSC 133 prompt indicator in the left
+                    // gutter selects that command's output (never reaches mouse
+                    // reporting or starts a cell drag).
+                    if button == MouseButton::Left
+                        && let Some(view_row) = gutter_row
+                    {
+                        let mode = self.prompt_indicator_mode();
+                        if self
+                            .active_tab()
+                            .is_some_and(|t| t.terminal.prompt_hover_at(view_row, mode).is_some())
+                        {
+                            self.select_command_output_for_gutter_row(view_row);
+                            return;
+                        }
                     }
                     // Cmd/Ctrl+click on a link opens it and never reaches
                     // the app or the selection (checked before mouse
@@ -999,6 +1066,19 @@ impl App {
                             w.request_redraw();
                         }
                         return;
+                    }
+                    4 => {
+                        // Quadruple-click: select the enclosing OSC 133 command
+                        // output block; falls back cleanly to a fresh single
+                        // click when no marked command covers this row.
+                        if self.select_command_output_at_global(global) {
+                            return;
+                        }
+                        self.last_click = Some(ClickState {
+                            time: now,
+                            pos: (col, view_row),
+                            count: 1,
+                        });
                     }
                     _ => {}
                 }
@@ -1850,10 +1930,16 @@ mod tests {
             next_click_count(t2, Some(click_at(t1, (5, 2), 2)), (9, 2), 400),
             3
         );
-        // Fourth press restarts the chain.
+        // Fourth press on the same row counts as quadruple-click (command output).
         let t3 = t2 + Duration::from_millis(100);
         assert_eq!(
-            next_click_count(t3, Some(click_at(t2, (9, 2), 3)), (9, 2), 400),
+            next_click_count(t3, Some(click_at(t2, (9, 2), 3)), (4, 2), 400),
+            4
+        );
+        // Fifth press restarts the chain.
+        let t4 = t3 + Duration::from_millis(100);
+        assert_eq!(
+            next_click_count(t4, Some(click_at(t3, (4, 2), 4)), (4, 2), 400),
             1
         );
     }
@@ -1943,5 +2029,87 @@ mod tests {
         assert!(app.open_tab_menu_at(37, [120.0, 20.0]));
         app.on_wheel(MouseScrollDelta::LineDelta(0.0, 1.0), false);
         assert_eq!(app.tab_menu, None);
+    }
+
+    #[test]
+    fn prompt_gutter_hover_repaints_only_on_transitions() {
+        use ChromeHover::*;
+        assert!(!pointer_repaint(PromptGutter(1), PromptGutter(1), false));
+        assert!(pointer_repaint(None, PromptGutter(1), false));
+        assert!(pointer_repaint(PromptGutter(1), PromptGutter(2), false));
+        assert!(pointer_repaint(PromptGutter(2), None, false));
+        assert!(!pointer_repaint(None, None, false));
+    }
+
+    #[test]
+    fn gutter_click_and_quad_click_select_command_output_and_fallback_without_marks() {
+        use winit::event::{ElementState, MouseButton};
+        let (mut app, inputs) = mouse_app();
+        app.tabs[0].terminal.resize(20, 5);
+        app.tabs[0].terminal.clear_scrollback();
+        app.tabs[0].terminal.feed(
+            b"\x1bc\x1b]133;A\x07$ ls\r\n\x1b]133;C\x07alpha\r\nbeta\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+        );
+        // Even with mouse reporting on, clicking the gutter selects output locally.
+        app.tabs[0].terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        app.route_mouse_input(
+            MouseButton::Left,
+            ElementState::Pressed,
+            false,
+            super::PointerHit {
+                notice: None,
+                cell: None,
+                clamped_cell: None,
+                gutter_row: Some(0),
+            },
+        );
+        assert!(
+            inputs[0].try_recv().is_err(),
+            "gutter click never reports to PTY"
+        );
+        let sel = app.tabs[0].selection.expect("gutter click selected output");
+        assert_eq!(sel.anchor.y, 1);
+        assert_eq!(sel.active.y, 2);
+
+        // Disable mouse reporting and test quadruple-click on output row 1.
+        app.tabs[0].terminal.feed(b"\x1b[?1000l\x1b[?1006l");
+        app.tabs[0].selection = None;
+        app.last_click = None;
+        for _ in 0..4 {
+            app.route_mouse_input_at(
+                MouseButton::Left,
+                ElementState::Pressed,
+                false,
+                None,
+                Some((1, 1)),
+                Some((1, 1)),
+            );
+            app.route_mouse_input_at(
+                MouseButton::Left,
+                ElementState::Released,
+                false,
+                None,
+                Some((1, 1)),
+                Some((1, 1)),
+            );
+        }
+        let quad = app.tabs[0].selection.expect("quad-click selected output");
+        assert_eq!(quad.anchor.y, 1);
+        assert_eq!(quad.active.y, 2);
+
+        // Quad-clicking an unmarked idle prompt falls back to a fresh single click.
+        app.tabs[0].selection = None;
+        app.last_click = None;
+        for _ in 0..4 {
+            app.route_mouse_input_at(
+                MouseButton::Left,
+                ElementState::Pressed,
+                false,
+                None,
+                Some((1, 3)),
+                Some((1, 3)),
+            );
+        }
+        assert_eq!(app.last_click.unwrap().count, 1);
     }
 }

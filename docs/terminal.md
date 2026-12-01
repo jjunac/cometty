@@ -31,6 +31,7 @@ every handler:
 | 8 | Start/end an interned hyperlink; cells carry an ID |
 | 9 | iTerm2 notification raises attention; empty payloads and payloads whose first `;`-delimited field is ASCII digits (such as ConEmu `9;4` progress, `9;9` cwd, …) are ignored |
 | 52 | Decode a bounded clipboard request; the app applies access policy |
+| 133 | Semantic prompt marks (`A`/`B`/`C`/`D`) on the primary screen (below) |
 | 777 | `notify` raises attention; other subcommands are ignored |
 | 7501 | Program Status record, or the fixed reply to `7501;?` (below) |
 | Other | Bounded debug summary marked unhandled; no application effect |
@@ -77,10 +78,10 @@ is not UTF-8, or decodes to any control character discards the report.
   through the ordinary response queue; nothing from a report is ever echoed.
 - **Attention:** a record *entering* `blocked`, `done` or `error` raises the
   same flag as BEL; repeating a state does not.
-- **Lifetime:** when `Tab::refresh_title` sees the foreground job end,
-  `end_job` drops `working`, `blocked` and `idle` records; `done`/`error`
-  stay until the tab is seen (`acknowledge_status`). OSC 133 prompt marks are
-  not interpreted, so a new prompt alone does not expire records.
+- **Lifetime:** when `Tab::refresh_title` sees the foreground job end, or when
+  an `OSC 133` command finishes (`D` after `C`) or a primary prompt starts
+  (`A`), `end_job` drops `working`, `blocked` and `idle` records; `done`/`error`
+  stay until the tab is seen (`acknowledge_status`).
 - **Summary:** `ProgramStatus::summary` counts child records when any exist
   (the root is then the program's own summary of them) and otherwise the root,
   except a lone `idle` root: that is "nothing pending" (opencode at rest), not
@@ -89,6 +90,42 @@ is not UTF-8, or decodes to any control character discards the report.
 Parser tests include OpenTUI's own byte-exact encoder fixtures and opencode's
 per-session record shapes; a drain test replays opencode's working → blocked →
 working → clear lifecycle.
+
+## Shell integration (OSC 133)
+
+[`prompt.rs`](../src/prompt.rs) interprets FinalTerm / `OSC 133` semantic prompt
+marks (`A` prompt start, `B` prompt end / input start, `C` command executed /
+output start, `D[;code]` command finished) without allocating or copying
+payloads: optional parameters after `A`/`D` are scanned within bounded field
+and byte budgets (`32` fields / `4 KiB`), and `cmdline=` payloads are ignored.
+
+- **Primary screen only:** marks arriving while `grid.is_alt()` is active are
+  ignored so fullscreen TUIs or nested multiplexers never corrupt primary
+  scrollback marks or outer prompt-vs-job state; existing primary marks survive
+  alt-screen round-trips untouched.
+- **Addressing & bounds:** marks are stored separately from `Cell`/`Row`/`PackedChunk`
+  in a strictly ascending `VecDeque<CommandMark>` capped at **4,096 marks** per
+  terminal. Each mark records monotonic `abs_line = history_dropped + global_line`
+  plus `Row::id`, so marks survive history compaction and eviction without
+  rewriting rows or rebasing. Visible queries verify `Row::id`.
+- **Lifecycle & deduplication:** `PromptPhase` tracks `Unknown`, `Prompt`
+  (`A..B`), `Input` (`B..C`), `Executing` (`C..D`), and `AfterCommand`, plus
+  `has_command_lifecycle` (true once `C` or `D` is seen). Continuation/right
+  prompts (`k=c`/`s`/`r`) are ignored; same-line `A` redraws (`SIGWINCH`, ZLE,
+  `Ctrl+L`) replace in place; `D` without a preceding `C` transitions to
+  `AfterCommand` without attaching stale `$?` to an unexecuted prompt; exact
+  margin output without a trailing newline (`pending_wrap`) keeps its final
+  column on `D`.
+- **Invalidation & view bump:** mark mutations call `grid.bump_view()` (not
+  `bump()`), repainting gutter indicators without invalidating search caches.
+  Eviction/`clear_scrollback` prune expired marks (keeping a running command
+  until it finishes so surviving output stays selectable); width-changing
+  primary reflows remap surviving marks' visual line indices by `Row::id`
+  (deferred until alt-screen exit if resized while on the alternate screen);
+  primary `ED 2`/`3`, `IL`/`DL`, non-full-region `SU`/`SD`/`RI`, and truncated
+  trailing rows drop invalidated live marks while preserving `PromptPhase`; RIS
+  and `replay` clear all marks and reset `PromptPhase` to `Unknown`. Primary
+  `A` and post-`C` `D` synchronously call `ProgramStatus::end_job`.
 
 ## Decision: bound OSC before accumulation
 

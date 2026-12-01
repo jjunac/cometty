@@ -72,6 +72,10 @@ package prerequisites and build instructions.
   return on next launch.
 - **Searchable scrollback** — Find text across your screen and history
   (`Cmd+F` / `Ctrl+F`) with smart-case matching and wrap-around navigation.
+- **Shell integration (`OSC 133`)** — Jump prompt-to-prompt (`Cmd+Up/Down`),
+  select or copy a single command's output (`Cmd+Shift+A` / `Cmd+Shift+C`,
+  gutter click, or quadruple-click), see per-command exit-status bars in the
+  left margin, and get cleaner prompt-vs-job tracking.
 - **Clickable links & file paths** — Hold `Cmd` (macOS) or `Ctrl` (Linux) and
   click web URLs, `file://` links, or local paths (including `path:line:col`
   compiler output) to open them in your browser or editor.
@@ -95,6 +99,8 @@ package prerequisites and build instructions.
 | Close window | `Cmd+Shift+W` | — |
 | Copy / paste | `Cmd+C` / `Cmd+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
 | Select all | `Cmd+A` | `Super+A` |
+| Select command output | `Cmd+Shift+A` | `Super+Shift+A` |
+| Copy command output | `Cmd+Shift+C` | `Super+Shift+C` |
 | Clear scrollback | `Cmd+K` | `Super+K` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Jump to tab 1–9 | `Cmd+1–9` | `Super+1–9` |
@@ -102,14 +108,17 @@ package prerequisites and build instructions.
 | Peek background tab | `Cmd+Shift+B` | `Super+Shift+B` (or click tray badge) |
 | Find / re-focus search | `Cmd+F` | `Ctrl+F` |
 | Find next / previous | `Cmd+G` / `Cmd+Shift+G` | `Enter` / `Shift+Enter` |
+| Previous / next prompt (`OSC 133`) | `Cmd+Up` / `Cmd+Down` | `Super+Up` / `Super+Down`, `Ctrl+Shift+Up` / `Ctrl+Shift+Down` |
 | Zoom in / out / reset | `Cmd++` / `Cmd+-` / `Cmd+0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | Settings | `Cmd+,` | `Ctrl+,` |
 | Logs | `Cmd+Shift+L` (`Help → Logs…`) | `Ctrl+Shift+L` |
 | Page through history | `Shift+PageUp` / `Shift+PageDown` | `Shift+PageUp` / `Shift+PageDown` |
 | History top / live bottom | `Shift+Home` / `Shift+End` | `Shift+Home` / `Shift+End` |
 
-- **Mouse:** Drag to select, double-click a word, or triple-click a line. Hold
-  `Shift` to select or scroll locally when a terminal app is capturing the mouse.
+- **Mouse:** Drag to select, double-click a word, triple-click a line, or
+  quadruple-click (or click a left-gutter exit bar) to select a command's
+  output. Hold `Shift` to select or scroll locally when a terminal app is
+  capturing the mouse.
 - **Links:** Hold `Cmd` (macOS) or `Ctrl` (Linux) and click any URL or existing
   local path to open it.
 - **Tabs:** Click `+` for a new tab, `×` to close, `↓` to park, or drag tabs to

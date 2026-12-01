@@ -251,6 +251,12 @@ impl Grid {
         &self.cells
     }
 
+    /// Logical row identity of live row `y`, for correlating external marks
+    /// (`OSC 133`) with surviving rows across scrollback and compaction.
+    pub fn live_row_id(&self, y: usize) -> Option<u64> {
+        self.cells.get(y).map(|row| row.id)
+    }
+
     #[allow(dead_code)]
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let _ = self.resize_with_pending_wrap(cols, rows, false);

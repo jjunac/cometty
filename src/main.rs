@@ -14,6 +14,7 @@ mod perf_bench;
 mod platform;
 mod procinfo;
 mod progstatus;
+mod prompt;
 mod pty;
 mod renderer;
 mod scrollbar;
@@ -230,9 +231,10 @@ impl ApplicationHandler<UserEvent> for App {
         // Size shells for the final tab count (a single tab has no bar),
         // so restored tabs don't each start with a resize.
         let tab_count = restored.as_ref().map_or(1, |s| s.tabs.len());
+        let term_w = app::tab::term_width_px(w, scale, &self.config.terminal);
         let term_h = app::tab::term_height_px(h, scale, tab_count, &self.config.tabbar);
         let (cols, rows) = app::compute_grid_size(
-            w,
+            term_w,
             term_h,
             renderer.cell_width,
             renderer.line_height,

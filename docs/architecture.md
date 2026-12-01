@@ -125,7 +125,8 @@ when chrome under the pointer can look different (`app::mouse::pointer_repaint`)
   scrollable close-confirmation job list, or while a settings or log panel is
   open (their widgets, popups, and tooltips have their own hover states);
 - when the hovered element changes among a tab, its close `×` / park `↓`, the
-  `+` button, the background-tray badge, the visible scrollbar track, an
+  `+` button, the background-tray badge, the visible scrollbar track, a marked
+  prompt row in the left exit-status gutter (`ChromeHover::PromptGutter`), an
   update-notice target (its body or one of its buttons), a close-confirmation
   modal target, and nothing, which includes one frame on leaving chrome to clear
   its hover.

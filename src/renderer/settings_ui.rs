@@ -775,6 +775,39 @@ fn show_section(
                 1,
                 d.terminal.max_title_chars,
             );
+            ui.horizontal(|ui| {
+                let slot = begin_reset_slot(ui);
+                ui.label("Prompt exit indicators");
+                egui::ComboBox::from_id_salt("terminal-prompt-indicators")
+                    .selected_text(config.terminal.prompt_indicators.as_str())
+                    .show_ui(ui, |ui| {
+                        for mode in crate::prompt::PROMPT_INDICATOR_MODES {
+                            if ui
+                                .selectable_value(
+                                    &mut config.terminal.prompt_indicators,
+                                    (*mode).to_string(),
+                                    *mode,
+                                )
+                                .changed()
+                            {
+                                ed.mark();
+                            }
+                        }
+                    });
+                if end_reset_slot(
+                    ui,
+                    slot,
+                    "prompt exit indicators",
+                    config.terminal.prompt_indicators != d.terminal.prompt_indicators,
+                ) {
+                    config.terminal.prompt_indicators = d.terminal.prompt_indicators.clone();
+                    ed.mark();
+                }
+            });
+            ui.weak(
+                "Show left-gutter bars for OSC 133 command status (green = 0, red = error, \
+                 blue = running). Hover for exit code or click to select output.",
+            );
         }
         SettingsSection::Shell => {
             ui.label("Applies to new tabs; running sessions keep their shell.");
@@ -946,7 +979,10 @@ fn show_section(
                     ),
                 );
             }
-            ui.weak("Match-words pattern for double-click (triple-click selects the line).");
+            ui.weak(
+                "Match-words pattern for double-click (triple-click selects the line; \
+                 quadruple-click selects OSC 133 command output).",
+            );
         }
         SettingsSection::Scrollbar => {
             ed.f32(
@@ -1279,6 +1315,18 @@ fn show_section(
                 "Shift+PgUp/Dn scrolls",
                 &mut config.input.shift_page_scroll,
                 true,
+            );
+            ed.flag(
+                ui,
+                "Prompt jump on Cmd/Super+Up/Down",
+                &mut config.input.prompt_jump_super,
+                d.input.prompt_jump_super,
+            );
+            ed.flag(
+                ui,
+                "Prompt jump on Ctrl+Shift+Up/Down",
+                &mut config.input.prompt_jump_ctrl_shift,
+                d.input.prompt_jump_ctrl_shift,
             );
             ed.f64(
                 ui,

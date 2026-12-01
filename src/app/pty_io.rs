@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::App;
-use crate::app::tab::term_height_px;
+use crate::app::tab::{term_height_px, term_width_px};
 use crate::pty::PtyEvent;
 
 use super::scheduling::MAX_DRAIN_TIME;
@@ -313,9 +313,10 @@ impl App {
         };
         renderer.set_scale_factor(scale);
         renderer.resize(width, height, fullscreen);
+        let term_w = term_width_px(width, scale, &self.config.terminal);
         let term_h = term_height_px(height, scale, self.tabs.len(), &self.config.tabbar);
         let (cols, rows) = super::compute_grid_size(
-            width,
+            term_w,
             term_h,
             renderer.cell_width,
             renderer.line_height,
@@ -582,5 +583,36 @@ mod tests {
         assert!(!super::super::selection_view::should_clear_selection_for(
             true
         ));
+    }
+
+    #[test]
+    fn osc133_command_completion_sets_bg_attention_and_expires_osc7501_in_one_burst() {
+        let mut app = app();
+        let (parked_out, _) = add_tab(&mut app);
+        let (_fg_out, _) = add_tab(&mut app);
+        app.active = 1;
+        app.focused = true;
+        app.park_tab(app.tabs[0].id);
+        let parked_idx = app.tabs.iter().position(|t| t.background).unwrap();
+
+        // A command starting and finishing inside one drain burst (e.g. a fast
+        // builtin or remote SSH command) still marks the unseen parked tab as
+        // needing attention and drops stale OSC 7501 working records.
+        parked_out(PtyEvent::Data(
+            b"\x1b]133;A\x07$ work\r\n\x1b]133;C\x07\x1b]7501;state=working:id=t1\x1b\\\
+              done\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ "
+                .to_vec(),
+        ));
+        finish_draining(&mut app);
+        assert!(!app.tabs[parked_idx].running);
+        assert!(
+            app.tabs[parked_idx].bg_attention,
+            "unseen parked tab should flag completion"
+        );
+        assert_eq!(app.tabs[parked_idx].terminal.status().len(), 0);
+        assert!(
+            app.tabs[parked_idx].attention.is_none(),
+            "ordinary OSC 133 completion must not trigger foreground tab glow"
+        );
     }
 }

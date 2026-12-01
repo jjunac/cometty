@@ -61,6 +61,9 @@ fn d_tab_stop() -> usize {
 fn d_max_title_chars() -> usize {
     256
 }
+fn d_prompt_indicators() -> String {
+    "all".to_string()
+}
 fn d_shell() -> String {
     String::new()
 }
@@ -189,6 +192,11 @@ fn d_search_ctrl() -> bool {
 /// Ctrl++ / Ctrl+- / Ctrl+0 zoom only off macOS by default; on macOS Cmd is
 /// the app modifier and Ctrl stays free for the shell/TUI.
 fn d_zoom_ctrl() -> bool {
+    !cfg!(target_os = "macos")
+}
+/// `Ctrl+Shift+Up/Down` prompt jumping only off macOS by default; on macOS
+/// `Cmd+Up/Down` is the convention and `Ctrl+Shift+Arrows` stay free for TUIs.
+fn d_prompt_jump_ctrl_shift() -> bool {
     !cfg!(target_os = "macos")
 }
 fn d_lines_per_tick() -> f64 {
@@ -344,6 +352,11 @@ pub struct TerminalConfig {
     pub tab_stop: usize,
     #[serde(default = "d_max_title_chars")]
     pub max_title_chars: usize,
+    /// Left-gutter `OSC 133` prompt exit-status indicators: `"all"` (succeeded,
+    /// failed, and running), `"errors"` (failed commands only), or `"off"`
+    /// (hide indicators and remove the gutter).
+    #[serde(default = "d_prompt_indicators")]
+    pub prompt_indicators: String,
 }
 
 impl Default for TerminalConfig {
@@ -356,6 +369,7 @@ impl Default for TerminalConfig {
             max_dim: d_max_dim(),
             tab_stop: d_tab_stop(),
             max_title_chars: d_max_title_chars(),
+            prompt_indicators: d_prompt_indicators(),
         }
     }
 }
@@ -713,6 +727,12 @@ pub struct InputConfig {
     pub peek_ctrl_shift_alt: bool,
     #[serde(default = "d_true")]
     pub shift_page_scroll: bool,
+    /// `Cmd+Up/Down` (macOS) / `Super+Up/Down` (Linux) jump between `OSC 133` prompts.
+    #[serde(default = "d_true")]
+    pub prompt_jump_super: bool,
+    /// `Ctrl+Shift+Up/Down` jump between `OSC 133` prompts (off by default on macOS).
+    #[serde(default = "d_prompt_jump_ctrl_shift")]
+    pub prompt_jump_ctrl_shift: bool,
     #[serde(default = "d_lines_per_tick")]
     pub lines_per_tick: f64,
     #[serde(default = "d_pixel_fallback")]
@@ -747,6 +767,8 @@ impl Default for InputConfig {
             peek_super_shift: true,
             peek_ctrl_shift_alt: false,
             shift_page_scroll: true,
+            prompt_jump_super: true,
+            prompt_jump_ctrl_shift: d_prompt_jump_ctrl_shift(),
             lines_per_tick: d_lines_per_tick(),
             pixel_fallback_line_height: d_pixel_fallback(),
         }
@@ -966,6 +988,14 @@ impl Config {
         if self.terminal.tab_stop == 0 {
             self.terminal.tab_stop = d_tab_stop();
         }
+        self.terminal.prompt_indicators = {
+            let normalized = self.terminal.prompt_indicators.trim().to_ascii_lowercase();
+            if crate::prompt::PROMPT_INDICATOR_MODES.contains(&normalized.as_str()) {
+                normalized
+            } else {
+                d_prompt_indicators()
+            }
+        };
         if self.window.width == 0 {
             self.window.width = d_window_width();
         }
@@ -1240,6 +1270,12 @@ mod tests {
         // Unknown osc52 mode falls back to write-only.
         let bad: Config = toml::from_str("[clipboard]\nosc52=\"loud\"\n").unwrap();
         assert_eq!(bad.sanitized().clipboard.osc52, "write");
+        let err_mode: Config =
+            toml::from_str("[terminal]\nprompt_indicators=\" ERRORS \"\n").unwrap();
+        assert_eq!(err_mode.sanitized().terminal.prompt_indicators, "errors");
+        let bad_mode: Config =
+            toml::from_str("[terminal]\nprompt_indicators=\"rainbow\"\n").unwrap();
+        assert_eq!(bad_mode.sanitized().terminal.prompt_indicators, "all");
         let off: Config = toml::from_str("[session]\nrestore=\"OFF\"\n").unwrap();
         assert!(!off.sanitized().session.restores_tabs());
         let tabs: Config = toml::from_str("[session]\nrestore=\"Tabs\"\n").unwrap();
