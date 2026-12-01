@@ -115,19 +115,23 @@ if [[ -n "$NOTARY_PROFILE" ]]; then
     command -v xcrun >/dev/null 2>&1 || die "xcrun not found (install the Xcode command line tools)"
 fi
 
-for target in "${TARGETS[@]}"; do
-    if [[ "$NO_BUILD" -eq 1 ]]; then
+if [[ "$NO_BUILD" -eq 1 ]]; then
+    for target in "${TARGETS[@]}"; do
         bin="$TARGET_DIR/$target/release/cometty"
         [[ -f "$bin" ]] || die "missing prebuilt binary: $bin (run without --no-build first)"
-    else
+    done
+else
+    TARGET_FLAGS=()
+    for target in "${TARGETS[@]}"; do
         if ! rustup target list --installed | grep -qx "$target"; then
             info "installing Rust target $target"
             rustup target add "$target"
         fi
-        info "building $target"
-        cargo build --release --locked --target "$target"
-    fi
-done
+        TARGET_FLAGS+=(--target "$target")
+    done
+    info "building ${TARGETS[*]}"
+    cargo build --release --locked "${TARGET_FLAGS[@]}"
+fi
 
 info "assembling $APP"
 rm -rf "$APP"

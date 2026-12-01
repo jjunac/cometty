@@ -1,0 +1,30 @@
+name: Verify
+description: Run format, script, Clippy, and test checks on a single runner
+
+runs:
+  using: composite
+  steps:
+    - name: Format check
+      shell: bash
+      run: cargo fmt --check
+
+    - name: Script tests
+      shell: bash
+      run: |
+        sh -n install.sh
+        python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
+    - name: Clippy
+      shell: bash
+      env:
+        # Keep file:line backtraces for test failures without full DWARF, and
+        # match the test step's dev-profile env so build scripts/proc-macros
+        # keep identical fingerprints across Clippy and tests.
+        CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      run: cargo clippy --locked --all-targets -- -D warnings
+
+    - name: Test
+      shell: bash
+      env:
+        CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      run: cargo test --locked

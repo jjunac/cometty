@@ -18,56 +18,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    uses: ./.github/workflows/verify.yml
-    with:
-      # Tag refs cannot share GitHub Actions caches across future tags; only
-      # restore main's caches without uploading dead tag-scoped entries.
-      save-cache: false
-
-  build:
+  release:
     runs-on: macos-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: true
-      matrix:
-        target:
-          - aarch64-apple-darwin
-          - x86_64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Verify tag matches Cargo.toml
-        run: |
-          if [[ ! "${GITHUB_REF_NAME}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::tag ${GITHUB_REF_NAME} must be canonical vX.Y.Z (no leading zeros or suffix)"
-            exit 1
-          fi
-          version="$(PYTHONPATH=scripts python3 -B -c 'import pathlib, release; print(release.read_cargo_version(pathlib.Path("Cargo.toml").read_text(encoding="utf-8")) or "")')"
-          if [[ "v${version}" != "${GITHUB_REF_NAME}" ]]; then
-            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
-            exit 1
-          fi
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Build ${{ matrix.target }}
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Upload ${{ matrix.target }} binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: cometty-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/cometty
-          retention-days: 1
-          if-no-files-found: error
-
-  publish:
-    needs: [verify, build]
-    runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     permissions:
       contents: write
     steps:
@@ -89,17 +42,25 @@ jobs:
           fi
           echo "value=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Download aarch64-apple-darwin binary
-        uses: actions/download-artifact@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: cometty-aarch64-apple-darwin
-          path: target/aarch64-apple-darwin/release
+          components: clippy, rustfmt
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
-      - name: Download x86_64-apple-darwin binary
-        uses: actions/download-artifact@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: cometty-x86_64-apple-darwin
-          path: target/x86_64-apple-darwin/release
+          # Tag refs cannot share GitHub Actions caches across future tags; only
+          # restore main's cache without uploading dead tag-scoped entries.
+          shared-key: macos-verify
+          save-if: false
+
+      - uses: ./.github/actions/verify
+
+      - name: Build universal binaries
+        run: |
+          cargo build --release --locked \
+            --target aarch64-apple-darwin \
+            --target x86_64-apple-darwin
 
       - name: Build bundle
         run: ./scripts/bundle-macos.sh --no-build

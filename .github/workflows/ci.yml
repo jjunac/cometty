@@ -25,10 +25,21 @@ permissions:
 
 jobs:
   verify:
-    # Atomic release pushes run the exact same verify workflow inside release.yml.
+    # Atomic release pushes run the exact same verify action inside release.yml.
     if: >-
       github.event_name != 'push' ||
       !startsWith(github.event.head_commit.message, 'chore: release v')
-    uses: ./.github/workflows/verify.yml
-    with:
-      save-cache: true
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-verify
+
+      - uses: ./.github/actions/verify
