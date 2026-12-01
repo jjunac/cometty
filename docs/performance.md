@@ -23,7 +23,7 @@ first argument), refuses to overwrite an existing run, and saves:
 
 - Complete `default.log` and `quiet.log`.
 - Compiler/OS/revision/lockfile checksum and build-environment metadata.
-- `git status`, a binary source diff, exact `src/`/assets/manifest/lockfile copies,
+- `git status`, a binary source diff, exact `src/`/assets/`vendor/`/manifest/lockfile copies,
   and the runner itself, including uncommitted/new Rust files.
 
 Add CPU/GPU/font details yourself. Preserve artifacts outside the source history
@@ -135,8 +135,8 @@ off by default. They aggregate:
 - `process`: the whole process's CPU time over the interval (all threads,
   including Metal/AppKit queues and PTY workers) and, on macOS, its
   package-idle and interrupt wakeups and retired instructions
-  (`proc_pid_rusage`). Elsewhere it reports voluntary/involuntary context
-  switches; macOS does not maintain those. Compare revisions by instructions:
+  (`proc_pid_rusage`). On other Unix systems it reports voluntary/involuntary
+  context switches; macOS does not maintain those (and non-Unix omits `process`). Compare revisions by instructions:
   CPU time and energy swing severalfold with performance/efficiency-core
   placement (see [idle](idle.md#measuring-reliably)).
 
@@ -249,7 +249,8 @@ alone during a run: the harness moves focus and posts key events.
 
 **Control model.** Every window and tab runs `driver.py agent` instead of a shell.
 There are no rc files and no typed commands. The agent blocks on a FIFO, so it adds
-no idle wakeups. It executes JSON ops (`throughput`, `fill`, `flood`, `latency`)
+no idle wakeups. It executes JSON ops (`ping`, `throughput`, `fill`, `flood`,
+`latency`, `tick`)
 and writes their results to files. `termlat` (Swift, built into `target/compare/bin/`)
 waits for windows and places them through AX. It also measures key-to-pixel latency.
 `procstat.py` reads `proc_pid_rusage` for every terminal-owned process: the app and
@@ -283,7 +284,7 @@ Results go to `target/compare/<UTC>/`:
 - `raw/*.jsonl`: every sample.
 - `footprint/`: per-checkpoint breakdowns.
 - `config/`: the exact configs used.
-- `environment.txt`, `source.patch`, and copies of the scripts.
+- `meta.json`, `environment.txt`, `source.patch`, and copies of the scripts.
 
 The summary is also copied to [`BENCHMARK.md`](../BENCHMARK.md) at the repository root.
 Its header records the date, host, power source and cometty revision. A run on
@@ -293,8 +294,9 @@ for smoke or partial runs.
 These are host-specific measurements. They are not CI thresholds. Re-run on the same
 host when you compare revisions.
 
-Validation status: every adapter has run every suite in short smoke runs. A full
-multi-run comparison has not been recorded in this document.
+Validation status: a single-run comparison across all five terminals and suites
+is recorded in [`BENCHMARK.md`](../BENCHMARK.md). A full multi-run comparison
+has not been recorded yet.
 
 ### Diagnosing throughput, rather than ranking terminals
 
@@ -304,7 +306,9 @@ producer is writing. Those operations delay subsequent parsing even though the
 final DA1 reply does not wait for final presentation. See the
 [measured throughput diagnosis](throughput.md) for causal controls and findings.
 
-Two headless ignored tests use the exact generators from `compare/driver.py`:
+Two headless ignored tests (`term::throughput_bench::replay` and
+`term::throughput_bench::layout`) use the exact generators from
+`compare/driver.py`:
 
 ```sh
 python3 scripts/bench-throughput.py target/perf/replay-example
@@ -334,7 +338,8 @@ Both tests run release/locked, with counters off and no installed logger:
   reuse, rendering/GPU/PTY work, and font discovery/startup time.
 
 Filters/settings: `COMETTY_BENCH_CASE` and `COMETTY_BENCH_LANE` take comma-separated
-names; `COMETTY_BENCH_SAMPLES`, `COLS`, `ROWS`, and `CHUNK` have the same prefix.
+names; `COMETTY_BENCH_SAMPLES`, `COLS`, and `ROWS` have the same prefix
+(`COMETTY_BENCH_CHUNK` applies to `replay`; `layout` uses 8 KiB chunks).
 Layout defaults to physical font size 28 (Menlo 14 at 2×); use
 `COMETTY_BENCH_FONT_SIZE` and `COMETTY_BENCH_FONT` (default `Menlo`) on other setups.
 Missing override fonts are explicitly skipped. Both tests use the test allocator
@@ -392,7 +397,8 @@ to `target/perf/idle-<UTC>/`.
 
 Blinking depends on window focus and `cursor.blink_timeout_ms` (default 10 s).
 The default-config `blink*` scenarios therefore stop blinking 10 s after launch;
-settle longer than that to measure the inactive state. `blink-forever*` sets the
+`idle-probe.py` defaults to `--settle 6`, so pass `--settle 12` or longer to
+measure the inactive state. `blink-forever*` sets the
 timeout to `0`, so a focused window keeps blinking, which measures what blink
 frames cost. `blink-forever-unfocused` launches a small second Cometty beside
 the measured window, which takes focus. The summary reports each run's focus

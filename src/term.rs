@@ -91,8 +91,7 @@ pub struct Terminal {
     pending_clipboard: Vec<ClipboardOp>,
 }
 
-/// OSC numbers cometty interprets today (window/icon title + cwd);
-/// everything else is logged and ignored.
+/// OSC numbers that set the terminal's window/icon title (`OSC 0/1/2`).
 const TITLE_OSC: [&[u8]; 3] = [b"0", b"1", b"2"];
 /// Every OSC number cometty acts on; the rest are marked unhandled in logs.
 const HANDLED_OSC: [&[u8]; 9] = [b"0", b"1", b"2", b"7", b"8", b"9", b"52", b"777", b"7501"];
@@ -1178,15 +1177,15 @@ impl vte::Perform for Terminal {
             return;
         };
         // Log every OSC at debug, handled or not: shells emit plenty that
-        // cometty ignores today (hyperlinks, prompt marks, clipboard, …)
+        // cometty ignores today (prompt marks, color queries, …)
         // and the panel should answer "did the app even see it?".
         log::debug!(
             "OSC {} [{}]",
             decoded_osc_summary(&osc),
             if bell_terminated { "BEL" } else { "ST" }
         );
-        // Tracked OSC numbers: titles (0/1/2) feed tab labels, cwd (7) the
-        // `$cwd` fallback, 8 the per-cell hyperlink state, 52 clipboard.
+        // Tracked OSC numbers: titles (0/1/2), cwd (7), hyperlinks (8),
+        // notifications (9, 777), clipboard (52), and program status (7501).
         let Some(payload) = osc.payload else {
             return;
         };

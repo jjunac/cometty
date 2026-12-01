@@ -18,8 +18,12 @@ in this order:
    equivalents, withheld from egui alongside `egui::Options::zoom_with_keyboard
    = false` so egui chrome never rescales out of sync with cell metrics).
 4. Search open/re-focus shortcut, after that settings guard.
-5. Search Esc, Enter/Shift+Enter, F3/Shift+F3, before the egui-consumed check.
-6. egui-consumed keys, then copy/paste/tab/local-scroll shortcuts, then PTY input.
+5. Escape to dismiss an open tab context menu or background-tray popover
+   (withheld from egui).
+6. Search Esc, Enter/Shift+Enter, F3/Shift+F3, and `Super+G`/`Super+Shift+G`
+   (when owned by `MenuShortcuts`), before the egui-consumed check.
+7. egui-consumed keys, then park/peek/copy/paste/tab, secondary `Super+K`/`Super+A`
+   fallbacks, and local-scroll shortcuts, then PTY input.
 
 Search open is not a toggle. Pending search focus swallows printable/edit keys
 until egui grants focus, preventing the opening keystrokes from reaching the
@@ -180,7 +184,8 @@ click targets identical:
 
 - **Soft-wrapped rows:** `RowWrap` (`None` / `Soft` / `WidePad`) joins
   consecutive auto-wrapped rows across live storage, scrollback, and viewport
-  edges (bounded by `MAX_LINK_WRAP_ROWS` and `MAX_URI_CHARS`, and isolated from
+  edges (bounded by `MAX_LINK_WRAP_ROWS` = 128 and `MAX_URI_CHARS` = 4,096
+  bytes, and isolated from
   main scrollback while on the alternate screen). `RowWrap::WidePad` skips the
   synthetic margin padding cell inserted before a wrapped double-width cluster.
 - **TUI / pane continuations:** when `RowWrap::None` (e.g., `tmux`, `opencode`,
@@ -357,9 +362,11 @@ labels index-aligned; only the strip's label projection filters the suffix out
   tab's `shell_cwd`, so a window always keeps one foreground tab; if that
   replacement cannot spawn, the original tab stays foreground.
 - **Strip button:** hovering a foreground tab reveals a painted `↓` with
-  “Send to background” help. Its fixed **24-point** left-hand hit box immediately
-  follows `×`; a lone foreground tab, which has no close button, puts `↓` in its
-  leftmost slot. Titles always reserve both controls' space and stay centered
+  “Send to background” help. Its fixed **14-point** (`TAB_PARK_RESERVE`)
+  left-hand hit box immediately follows `×` (whose own hit box is `4 + close_reserve`,
+  24 points by default); a lone foreground tab, which has no close button, puts
+  `↓` in its leftmost slot. Multi-tab titles reserve both controls' space (a
+  lone foreground tab reserves only `↓`) and stay centered
   in the remaining title region, so hovering never reflows them. Shortcut hints
   stay on the right even during hover; when both left controls leave less title
   width than the measured ellipsis, the hint is omitted to keep the label visible.
@@ -435,7 +442,8 @@ blocked/done/error) are coalesced per drain per tab, then routed by
   periodic bell cannot keep frames running. `[tabbar] attention = "off"` never
   sets it.
 - `App::tab_seen` clears the glow and acknowledges `done`/`error`. It runs on
-  `switch_tab` (activation and peek), `unpark_tab`, `on_focused(true)` for the
+  `switch_tab` (activation and peek), `park_tab` (for the revealed neighbour
+  when parking the focused active tab), `unpark_tab`, `on_focused(true)` for the
   displayed tab, and after removals reconcile a new focused active tab.
 
 Painting: `tabbar::glow(started, now, mode)` returns the intensity and the next
@@ -443,7 +451,8 @@ frame delay. `pulse` breathes twice over `GLOW_PULSE` (1.5 s) from and back to
 `GLOW_STEADY`, requesting at most 16 ms frames through
 `ctx.request_repaint_after`, then returns `Duration::MAX`; `static` is steady
 from the start. A strip tab gets an accent outline plus a soft halo on its
-pill, a parked tab lights the tray badge outline and a 3-point bar on its
+pill, a parked tab lights the tray badge outline plus a soft halo (colored from
+the highest-intensity glowing parked tab) and a 3-point bar on its
 popover row. Red marks a tab with an `error` record, blue otherwise. While
 visuals are suspended no frame runs; the pulse follows wall-clock time, so an
 uncovered window shows the settled glow. On platforms that hide the strip for
@@ -468,7 +477,7 @@ An empty render or no filled referenced variable falls back to `Tab N`.
 - `osc7_is_live` compares report generation with the last prompt baseline;
   a finished job's leftover path must not resurface during the next job.
 - **Live title** (`[tabbar] live_title`, default on): while a job owns the
-  TTY (`Tab::running`) and set a non-empty OSC 0/2 title since the shell last
+  TTY (`Tab::running`) and set a non-empty OSC 0/1/2 title since the shell last
   owned it (`title_is_live` against `Foreground::title_baseline`), the
   trimmed title, truncated to `max_label_chars`, replaces the whole template.
   At the prompt the template always applies, so shells that title every prompt

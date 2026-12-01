@@ -428,7 +428,7 @@ pub struct TabbarConfig {
     /// is empty the label falls back to `Tab N`.
     #[serde(default = "d_title_format")]
     pub title_format: String,
-    /// While a job owns the terminal and has set its own OSC 0/2 title,
+    /// While a job owns the terminal and has set its own OSC 0/1/2 title,
     /// show that title instead of `title_format`. At the prompt (or once
     /// the job exits) the template applies again.
     #[serde(default = "d_live_title")]

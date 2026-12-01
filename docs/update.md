@@ -67,7 +67,7 @@ thread does no filesystem probe. The first failing rule wins, in this order:
 | --- | --- | --- | --- | --- | --- |
 | `NotifyOnly(NotBundled)` | Not a bundle launch, or the executable is not directly in `<Name>.app/Contents/MacOS/`; always off macOS | yes | no | no | Available |
 | `NotifyOnly(Translocated)` | A bundle path component is `AppTranslocation` | yes | no | no | Available + move hint |
-| `NotifyOnly(NoStagingDir)` | No usable `HOME` | yes | no | no | Available |
+| `NotifyOnly(NoStagingDir)` | Neither an absolute `XDG_STATE_HOME` nor `HOME` is usable | yes | no | no | Available |
 | `SelfUpdate { bundle }` | Everything else | yes | yes | yes | Ready / Preparing; Available if the assets were rejected or the download failed |
 | `NotifyOnly(NotWritable)` | Set later by a check job whose `access(parent, W_OK)` failed (including `EROFS`) | yes | no | already ran | Available + move hint |
 
@@ -210,7 +210,10 @@ to `Installing` and keeps the schedule suspended.
      nothing.
 6. Emits `WorkerMsg::Installed { bundle }`.
 
-Steps 3–5 fail with `Failure::Install`, after removing the incoming copy. Every
+Step 1 (lock/staging validation) and steps 3 and 5 fail with `Failure::Install`.
+Step 4 fails with `Failure::Io` (removing a stale incoming sibling or reading
+bundle facts), `Failure::Install` (`ditto` copy), or `Failure::Bundle`
+(revalidation), removing the incoming copy once created. Every
 failure returns the state to `Staged` with the reason, so the notice explains it
 and **Restart to update** retries.
 
@@ -316,7 +319,8 @@ selectable. Clicking never takes egui focus or IME from the terminal.
 - `ChromeHover::UpdateNotice(target)` makes pointer motion repaint only when the
   hovered target (body, Restart, Later, Open) changes.
 - A visible notice prevents `should_skip_overlay` from skipping the egui pass.
-- "Later" hides that version until relaunch.
+- "Later" hides that version until relaunch (or until a manual **Check for
+  updates** for an un-staged release).
 
 ## Staging directory layout
 
@@ -460,8 +464,8 @@ Each of these failures is retried at the next daily check.
   mutating `Config`. Pointer-repaint and chrome-press routing and the overlay
   skip rule are tested too.
 - **Non-macOS builds.** The non-macOS paths (`ditto`/`open` stubs, an empty
-  process list, the rename fallback as the only swap) are exercised only by the
-  Linux CI run.
+  process list, the rename fallback as the only swap) are not exercised by CI,
+  which currently runs on `macos-latest` only.
 
 **Not automated.** These are in the [manual
 checklist](development.md#manual-update-checklist):

@@ -8,7 +8,8 @@ use log::LevelFilter;
 use winit::keyboard::{Key, ModifiersState};
 
 /// Log window state. The level/filter fields are display-only: what gets
-/// recorded is `[log] level` plus `RUST_LOG` ([`crate::logging`]).
+/// recorded is `[log] filter` (or `cometty=<level>,warn` when empty),
+/// independent of stderr's `RUST_LOG` ([`crate::logging`]).
 pub struct LogsPanel {
     pub open: bool,
     /// Most verbose level shown (log-filter semantics, `off` = nothing).

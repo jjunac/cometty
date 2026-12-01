@@ -288,7 +288,7 @@ impl App {
                 &self.modifiers,
                 &self.config.input,
             ) {
-                self.switch_tab(index);
+                self.switch_foreground_tab(index);
                 return true;
             }
             if crate::input::is_tab_switch_shortcut(

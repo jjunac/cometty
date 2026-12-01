@@ -10,7 +10,7 @@ Start with the [architecture](architecture.md); consult
 ## Build requirements
 
 macOS builds use the installed system frameworks and Rust toolchain. On
-Debian/Ubuntu, install the GUI development libraries used by CI:
+Debian/Ubuntu, install the GUI development libraries:
 
 ```sh
 sudo apt-get install -y libx11-dev libxkbcommon-dev libgl1-mesa-dev
@@ -41,12 +41,15 @@ current branch into a published release, in numbered steps:
   only ahead are pushed with the release,
 - builds a Conventional Commits changelog from commits since the last canonical
   `vX.Y.Z` tag (grouping `feat`, `fix`/`revert`, `perf`/`mem`, breaking changes,
+  unmatched/non-conventional commits under Other Changes,
   and a collapsed `<details>` Maintenance section for `refactor`/`docs`/`build`/
   `ci`/`chore`/`test`/`style`), crediting external contributions inline across
-  all sections (`(PR #N by @user)`, or `(<sha> by @user)` when no PR number is
-  known; resolved via GitHub API with offline git fallback, excluding the repo
-  owner, inferred/configured maintainers, and bots; pass `--no-github` to stay
-  offline or `--maintainer` / `RELEASE_MAINTAINERS` for extra maintainers),
+  all sections (`(PR #N by @user)`, `(<sha> by @user)`, or plain author name
+  when no GitHub username is resolved; resolved via GitHub API with offline git
+  fallback, excluding the repo
+  owner, inferred/configured maintainers, and bots; pass `RELEASE_MAINTAINERS`
+  via `make release`, or `--no-github` / `--maintainer` directly to
+  `scripts/release.py`),
   refusing if there are no new commits,
 - renders the release notes in a framed terminal Markdown preview, presents an
   interactive version picker (`1. Major`, `2. Minor`, `3. Patch`, `4. Other:`
@@ -56,7 +59,8 @@ current branch into a published release, in numbered steps:
   `RELEASE_BUMP=patch|minor|major` or `RELEASE_VERSION=X.Y.Z` overrides it, with
   a numbered fallback when `TERM=dumb`), and immediately shows a compact summary
   before asking for confirmation
-  (`[y/N/e]`, where `e` opens the notes in `$EDITOR` and re-renders the preview;
+  (`[y/N/e]`, where `e` opens the notes in `$VISUAL` / `$EDITOR` / `vi` and
+  re-renders the preview;
   non-TTY runs require both `RELEASE_VERSION=X.Y.Z` and `RELEASE_YES=1`),
 - writes the version to `Cargo.toml` and refreshes `Cargo.lock` offline via
   `cargo update --workspace --offline`,
@@ -71,7 +75,8 @@ or on the remote. A failed push leaves the commit and tag local and prints the
 retry and undo commands. `RELEASE_DRY_RUN=1` runs the checks and prints the
 changelog and plan without changing, committing, or pushing anything; refused
 checks become warnings. `make changelog` previews unreleased notes at any time
-(styled on an interactive terminal; pass `--raw` or pipe stdout for raw Markdown).
+(styled on an interactive terminal; pipe stdout or run
+`python3 scripts/release.py changelog --raw` for raw Markdown).
 Pushing the tag triggers [`release.yml`](../.github/workflows/release.yml),
 which runs on a single `macos-latest` runner: it checks the tag against
 `Cargo.toml`, runs the shared [`verify`](../.github/actions/verify/action.yml)
@@ -141,14 +146,17 @@ release; macOS only):
 
 [`scripts/bundle-macos.sh`](../scripts/bundle-macos.sh) builds a universal
 (Apple Silicon + Intel) binary in a single multi-target `cargo build`
-invocation, assembles `dist/Cometty.app` from
+invocation (or `--arch arm64|x86_64`, via `BUNDLE_ARCH`), assembles
+`dist/Cometty.app` from
 [`packaging/macos/Info.plist`](../packaging/macos/Info.plist), signs it ad-hoc
-by default, and writes `Cometty-<version>-macos-universal.zip` plus a SHA-256
+by default, and writes `Cometty-<version>-macos-<arch>.zip` plus a SHA-256
 file. Pass `--no-build` to package already-compiled binaries under
 `CARGO_TARGET_DIR` (used by [`release.yml`](../.github/workflows/release.yml)
 after building `aarch64` and `x86_64` in one multi-target Cargo call). Pass
-`--identity "Developer ID Application: ..."` and `--notary-profile NAME` for a
-hardened, notarized build; create the notary profile once with
+`--identity "Developer ID Application: ..."` and `--notary-profile NAME` (or
+`CODESIGN_IDENTITY` / `NOTARY_PROFILE`, plus `BUNDLE_VERSION` for
+`CFBundleVersion`) for a hardened, notarized build; create the notary profile
+once with
 `xcrun notarytool store-credentials NAME --apple-id ... --team-id ...`. The
 script reads the version from `Cargo.toml`, so run `make release` before
 building a bundle for a tag. [`release.yml`](../.github/workflows/release.yml)
@@ -187,7 +195,8 @@ the commands and limitations documented here and in [performance](performance.md
 
 [CI](../.github/workflows/ci.yml) runs a single `verify` job on `macos-latest`
 for `main` pushes and pull requests (cancelling superseded PR runs, skipping
-docs-only commits via `paths-ignore`, and skipping `chore: release v*` pushes,
+docs/asset-only commits via `paths-ignore` for `**/*.md`, `docs/**`, `logo.svg`,
+and `.gitignore`, and skipping `chore: release v*` pushes,
 which [`release.yml`](../.github/workflows/release.yml) verifies itself).
 Both workflows invoke the shared
 [`verify`](../.github/actions/verify/action.yml) composite action
@@ -250,8 +259,9 @@ headless tests:
   filter, and terminal (primary + alt screen); verify holding `⌘W` does not
   cascade-close tabs, `⇧⌘W` closes the window and saves the session, `⌘K` clears
   scrollback (disabled in `vim`), clicking the active **View → Theme** keeps its
-  checkmark, **Cometty → Check for Updates…** opens Settings → Updates, and
-  editing an `[input]` shortcut updates menu accelerators live.
+  checkmark, **Cometty → Check for Updates…** opens Settings → Updates and
+  starts a check, and editing an `[input]` shortcut updates menu accelerators
+  live.
 - Search: open/re-focus, navigation without losing query focus, smart case,
   Unicode-wide highlights, eviction while streaming, close and resume typing.
 - Mouse/chrome: selection/word/line dragging, scrollbar fade and stationary idle,
@@ -294,7 +304,9 @@ cargo tree --locked -e features -i cosmic-text
 ```
 
 In this configuration vte's `std` raw-OSC vector needs the application guard,
-cosmic-text's optional shape-run cache is not enabled, and glyphon preparation
+cosmic-text's `shape-run-cache` feature is enabled through the local patch in
+[`vendor/cosmic-text`](../vendor/cosmic-text/PATCHES.md) (with explicit
+512-entry / 2 MiB admission), and glyphon preparation
 uses uncached Swash rasterization with its own atlas. Do not diagnose unbounded
 caches merely from a dependency type that the actual call path does not populate.
 Revalidate these assumptions on upgrades, especially atlas `trim`/pinning,

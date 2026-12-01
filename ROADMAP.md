@@ -13,6 +13,5 @@ storage/latency gaps live in [memory](docs/memory.md#remaining-limits-and-follow
 - Vertical tab bar
 
 ## Other features
-- Experiment with a way to have "hidden" tabs for background processes
 - Explore the sub-tab system (rather than pane)
-- Customizable key bindings
+- Full customizable key bindings (arbitrary action/chord remapping beyond `[input]` shortcut letters and modifier toggles)

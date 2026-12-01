@@ -798,7 +798,7 @@ fn show_section(
             });
         }
         SettingsSection::Cursor => {
-            ui.label("Shape defaults apply to new tabs; blink settings are live.");
+            ui.label("Default shape and blinking apply to new tabs; blink timing is live.");
             ed.u64(
                 ui,
                 "Blink ms",
@@ -1386,7 +1386,7 @@ fn show_section(
         SettingsSection::Logs => {
             ui.label(
                 "Recorded in memory for the Logs window (Ctrl/Cmd+Shift+L or \
-                 Cometty > Logs…). The level applies to cometty's own logs; \
+                 Help > Logs…). The level applies to cometty's own logs; \
                  other crates are held to warnings unless the filter below \
                  says otherwise. Terminal output on stderr still follows \
                  RUST_LOG.",

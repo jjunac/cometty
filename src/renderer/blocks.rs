@@ -1,4 +1,4 @@
-//! Cell-perfect geometry for Unicode block elements (U+2580..U+259F).
+//! Cell-perfect geometry for Unicode block elements (U+2580..=U+259F).
 //!
 //! Fonts draw these glyphs to fill their *line box* (ascent + descent), which
 //! is usually shorter than the terminal cell (line height ≥ font size), so

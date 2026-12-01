@@ -37,7 +37,8 @@ description of current hot paths. Implemented fixes, in priority order:
 New baselines and A/Bs use the **same Intel i5 / Iris Plus Mac**, AC power,
 release/locked Rust 1.96.1, 118×37 cells, 14-point font at 2×, 1000×700-point
 window, 10k history and quiet logging. They are not comparisons to the M3 Pro
-rates in `BENCHMARK.md`, which remains unchanged. Unique artifact directories
+rates in `BENCHMARK.md` (which was unchanged at the time of this 2026-10-28
+write-up and later refreshed on 2026-10-29 to revision `a6db46e`). Unique artifact directories
 under `target/perf/fixes-*` preserve dirty source, local dependency, lockfile,
 payloads and binary hashes. Headline GUI runs have profiling/counters **off**.
 
@@ -413,7 +414,8 @@ approach the fastest terminals.
 No other terminals were re-ranked on this Intel host, no GPU execution trace was
 collected, and no fixes were validated on the original M3 Pro. Font-selection
 ablations are headless layout experiments, not screenshot correctness checks.
-The original `BENCHMARK.md` is unchanged.
+The original `BENCHMARK.md` was unchanged at this baseline (later refreshed to
+`a6db46e` on 2026-10-29).
 
 ## Reproduction and artifacts
 

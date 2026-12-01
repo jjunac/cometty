@@ -758,7 +758,7 @@ impl Renderer {
     }
 
     /// Tab-bar height in physical pixels at the current scale.
-    /// Hidden (0.0) for a single tab; callers pass `tab_count`.
+    /// Hidden (0.0) for a single tab off macOS; callers pass `tab_count`.
     pub fn tab_bar_px(&self, tab_count: usize) -> f32 {
         crate::app::tab::tab_bar_px(self.scale_factor, tab_count, &self.user_config.tabbar)
     }
@@ -813,7 +813,7 @@ impl Renderer {
     }
 
     /// True when physical `y` falls on the tab-bar chrome (never when the
-    /// bar is hidden for a single tab).
+    /// bar is hidden, e.g. a single tab off macOS).
     pub fn over_tab_bar(&self, y_phys: f32, tab_count: usize) -> bool {
         y_phys.is_finite() && y_phys < self.tab_bar_px(tab_count)
     }

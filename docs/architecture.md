@@ -37,10 +37,10 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | [`app/keyboard.rs`](../src/app/keyboard.rs), [`app/mouse.rs`](../src/app/mouse.rs) | Input dispatch, local shortcuts/selection, terminal reporting |
 | [`app/pty_io.rs`](../src/app/pty_io.rs), [`app/scheduling.rs`](../src/app/scheduling.rs) | Output drain, fair shared budget, resize, visual wake decisions |
 | [`app/redraw.rs`](../src/app/redraw.rs) | Snapshot/highlight gathering, render call, returned UI actions |
-| [`term.rs`](../src/term.rs), [`grid/`](../src/grid) | Escape interpretation and terminal storage; see [terminal model](terminal.md) |
+| [`term.rs`](../src/term.rs), [`grid/`](../src/grid), [`progstatus.rs`](../src/progstatus.rs) | Escape interpretation, terminal storage, and OSC 7501 program status; see [terminal model](terminal.md) |
 | [`pty.rs`](../src/pty.rs), [`pty/`](../src/pty) | Transport and child/worker lifecycle; see [PTY design](pty.md) |
 | [`renderer/`](../src/renderer) | wgpu submission, glyphon/cosmic-text, egui chrome; see [rendering](rendering.md) |
-| [`search.rs`](../src/search.rs), [`selection.rs`](../src/selection.rs), [`links.rs`](../src/links.rs) | Matching, coordinate mapping, selection extraction, URI validation |
+| [`input.rs`](../src/input.rs), [`search.rs`](../src/search.rs), [`selection.rs`](../src/selection.rs), [`links.rs`](../src/links.rs) | Key/mouse encoding, matching, coordinate mapping, selection extraction, URI validation |
 | [`config.rs`](../src/config.rs), [`theme.rs`](../src/theme.rs) | Typed settings/defaults and resolved colors |
 | [`update.rs`](../src/update.rs), [`update/`](../src/update), [`app/update.rs`](../src/app/update.rs), [`renderer/update_ui.rs`](../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
 | [`logbuf.rs`](../src/logbuf.rs), [`logging.rs`](../src/logging.rs), [`perf.rs`](../src/perf.rs) | Bounded logs and opt-in aggregate diagnostics |
@@ -115,21 +115,24 @@ egui repaint requests have two paths, both required:
 
 egui-winit asks for a repaint on every `CursorMoved`, `CursorEntered`, and
 `CursorLeft`; forwarding those redrew the whole window for each mouse event.
-Pointer motion instead requests a frame only when chrome under the pointer can
-look different (`app::mouse::pointer_repaint`):
+`CursorEntered` therefore suppresses egui's repaint response without invoking
+`pointer_repaint`, while `CursorMoved` and `CursorLeft` request a frame only
+when chrome under the pointer can look different (`app::mouse::pointer_repaint`):
 
 - while a native tab-strip press captures the pointer, or egui uses it (a
   scrollbar-thumb or panel drag);
-- on every move over the find bar, and while a settings or log panel is open
-  (their widgets, popups, and tooltips have their own hover states);
+- on every move over the find bar, background-tray popover, tab context menu, or
+  while a settings or log panel is open (their widgets, popups, and tooltips
+  have their own hover states);
 - when the hovered element changes among a tab, its close `×` / park `↓`, the
-  `+` button, the visible scrollbar track, an update-notice target (its body or
-  one of its buttons), and nothing, which includes one frame on leaving chrome to
-  clear its hover.
+  `+` button, the background-tray badge, the visible scrollbar track, an
+  update-notice target (its body or one of its buttons), and nothing, which
+  includes one frame on leaving chrome to clear its hover.
 
-The hit tests are explicit: tab-strip and update-notice rects recorded by the
-last egui pass (so horizontal strip scrolling is included), the scrollbar strip
-while the track is visible or dragged, and the painted find-bar rect. egui's own area rects cannot
+The hit tests are explicit: tab-strip, background-tray popover, tab context
+menu, and update-notice rects recorded by the last egui pass (so horizontal
+strip scrolling is included), the scrollbar strip while the track is visible or
+dragged, and the painted find-bar rect. egui's own area rects cannot
 tell the grid from chrome, because the scrollbar area spans the window while it
 is shown. Motion that requests no frame is coalesced in egui's pending input to
 the newest pointer event. Keyboard, wheel, button, focus, and other window events
@@ -177,21 +180,23 @@ Sources: [`session.rs`](../src/session.rs),
 
 The snapshot is `${XDG_STATE_HOME:-$HOME/.local/state}/cometty/session.toml`
 (owner-only, versioned TOML), independent of `--config`. It records tab order,
-each shell's working directory, the active tab, the save time, and the last
-windowed logical size and physical position, never commands. A quit snapshot
-with `restore = "scrollback"` also names one dump per tab in the sibling
-owner-only `scrollback/` directory.
+each tab's parked (`background`) flag, each shell's working directory, the active
+tab, the save time, and the last windowed logical size and physical position,
+never commands. A quit snapshot with `restore = "scrollback"` also names one
+dump per tab in the sibling owner-only `scrollback/` directory.
 
 - **Ownership:** startup takes a non-blocking exclusive lock on the sibling
   `session.lock`. Only the holder reads or writes the snapshot; a concurrent
   second instance starts fresh, so it cannot duplicate or clobber the first
-  instance's tabs. Without `HOME` (and in tests) the session is inert.
+  instance's tabs. Without an absolute `XDG_STATE_HOME` or `HOME` (and in tests)
+  the session is inert.
 - **Source of each cwd:** the kernel-reported cwd of the *shell* pid, cached by
   `Tab::refresh_title` (falling back to the restored spawn directory before the
   first query). OSC 7 is not used: it is label-truncated and may name a remote
   host.
-- **Restore:** with `[session] restore = "tabs"`, the first window uses the saved
-  size, and the saved position only if a current monitor contains its title bar.
+- **Restore:** with `[session] restore = "scrollback"` or `"tabs"`, the first
+  window uses the saved size, and the saved position only if a current monitor
+  contains its title bar.
   Shells spawn at the final tab count's grid size with `PtySession`'s cwd
   override. Vanished directories fall back to `[shell] cwd`; at most 64 tabs are
   restored; failed spawns are skipped, and none spawning opens a default tab.
@@ -213,7 +218,8 @@ owner-only `scrollback/` directory.
   restore preserves wrapped links while a narrower restoring window still wraps
   long rows.
   `Terminal::replay` drops any reply or OSC 52 request the dump provokes (a
-  tampered file must not type into the shell) and closes open strings, styles,
+  tampered file must not type into the shell), clears `pending_attention` and
+  OSC 7501 status records, and closes open strings, styles,
   and links. Replay streams the file through `feed` in 64 KiB chunks (no
   whole-dump buffer, so restore holds no dump-sized allocation). Dumps are
   capped at 64 MiB per tab when written and, by file size, before replay; an
@@ -225,7 +231,7 @@ owner-only `scrollback/` directory.
   snapshot is atomically renamed, then every unreferenced dump is deleted. A
   crash leaves either the old pair or the new one. Removal deletes the snapshot
   before the directory.
-- **While running:** tab spawn/close/exit/reorder, active-tab switches, shell cwd changes,
+- **While running:** tab spawn/close/exit/reorder/park/unpark, active-tab switches, shell cwd changes,
   window moves/resizes, and restore-setting edits mark the snapshot dirty.
   `SessionSaver` writes at most once per second, anchored at the first change, so
   a crash restores recent state. These runtime writes are tabs-only (no dumps),
@@ -238,8 +244,8 @@ owner-only `scrollback/` directory.
 
 On macOS, Cmd+Q terminates the process right after `exiting`, so `run_app` never
 returns. Session finalization, PTY shutdown, and the config flush therefore run
-in `exiting`; `main`'s tail repeats them idempotently. Fullscreen state and
-running programs are not restored.
+in `exiting`; `main`'s tail repeats PTY shutdown and the config flush
+idempotently. Fullscreen state and running programs are not restored.
 
 ## Update workers
 

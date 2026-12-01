@@ -3,9 +3,12 @@
 Sources: [`renderer/mod.rs`](../src/renderer/mod.rs),
 [`text.rs`](../src/renderer/text.rs),
 [`background.rs`](../src/renderer/background.rs),
+[`blocks.rs`](../src/renderer/blocks.rs),
 [`overlay.rs`](../src/renderer/overlay.rs),
-[`tabbar_ui.rs`](../src/renderer/tabbar_ui.rs), and
-[`frame.rs`](../src/renderer/frame.rs).
+[`tabbar_ui.rs`](../src/renderer/tabbar_ui.rs),
+[`frame.rs`](../src/renderer/frame.rs), and the panel/notice widgets
+(`search_ui.rs`, `settings_ui.rs`, `theme_preview.rs`, `log_ui.rs`,
+`update_ui.rs`).
 
 One shared renderer uses wgpu for the surface/pipeline, cosmic-text for layout,
 glyphon for glyph preparation/drawing, and egui for chrome. A new surface frame
@@ -36,8 +39,8 @@ shaping/fallback, but layouts and GPU preparation still follow their own keys.
 
 A tab reorder is chrome-only while the active stable identity stays unchanged:
 it must not invalidate terminal snapshots, text/background preparation, or search
-views. `tabbar_ui` caches title widths for the current egui font, retains the
-horizontal strip offset, and records clipped hit rects; app-owned `TabDrag` holds
+views. `tabbar_ui` caches title widths (capped at 512 entries) for the current
+egui font, retains the horizontal strip offset, and records clipped hit rects; app-owned `TabDrag` holds
 the native gesture. Previewing a drop moves only painted rectangles, not tab
 ownership. See [tab ordering](interaction.md#tab-ordering-and-pointer-ownership).
 

@@ -27,9 +27,9 @@ every handler:
 | OSC | Effect |
 | --- | --- |
 | 0 / 1 / 2 | Cleaned, character-limited title; bumps `title_version` |
-| 7 | Bounded percent-decoded `file://host/path` cwd label; never opens a local file |
+| 7 | Bounded percent-decoded `file://host/path` cwd label (capped at `max_title_chars`; authority host capped at 255 bytes, longer or control-containing hosts classify as `CwdHost::Oversized`); never opens a local file |
 | 8 | Start/end an interned hyperlink; cells carry an ID |
-| 9 | iTerm2 notification raises attention; ConEmu numbered subcommands (`9;4` progress, `9;9` cwd, …) are ignored |
+| 9 | iTerm2 notification raises attention; empty payloads and payloads whose first `;`-delimited field is ASCII digits (such as ConEmu `9;4` progress, `9;9` cwd, …) are ignored |
 | 52 | Decode a bounded clipboard request; the app applies access policy |
 | 777 | `notify` raises attention; other subcommands are ignored |
 | 7501 | Program Status record, or the fixed reply to `7501;?` (below) |
@@ -55,10 +55,12 @@ is not UTF-8, or decodes to any control character discards the report.
 
 - **Records** are terminal-owned (alternate-screen switches keep them), at most
   256 with least-recently-updated eviction. Only the id and state are kept:
-  `kind`, `progress`, `app`, `title` and `msg` are validated but not retained,
-  since no surface shows them. `clear` without an id removes everything; RIS
-  and `replay` clear all records too.
-- **Inferred results:** `clear` with an id removes that id and its `/`
+  `title` and `msg` are validated against their protocol rules but not retained
+  (since no surface shows them), while `kind`, `progress`, and `app` receive
+  only the generic key/value syntax check and are ignored like unknown keys.
+  `clear` without an id (or with an empty `id=`) removes everything; RIS and
+  `replay` clear all records too.
+- **Inferred results:** `clear` with a non-empty id removes that id and its `/`
   subtree, except that an addressed child record that was `working` becomes
   `done` and counts as an attention transition. opencode (and OpenTUI apps
   modelled on it) clears a session's record when it stops instead of
@@ -67,7 +69,10 @@ is not UTF-8, or decodes to any control character discards the report.
   clearing the inferred `done` again removes it. Closing or cancelling a
   working session is indistinguishable and also shows as finished.
 - **Rejections** are logged at debug with a reason naming the rule and key
-  (`OSC 7501 report ignored: \`msg\` not base64`), never report text.
+  (`OSC 7501 report ignored: \`msg\` not base64`)—or byte count for oversized
+  reports dropped before copying—never report text (note that the generic debug
+  OSC dispatch summary still logs a bounded escaped preview of non-OSC-52
+  payloads).
 - **Query:** `7501;?` queues `ESC ] 7501 ; ? ST` (default states and kinds)
   through the ordinary response queue; nothing from a report is ever echoed.
 - **Attention:** a record *entering* `blocked`, `done` or `error` raises the
@@ -239,8 +244,8 @@ rows admitted in a width cohort. Resize seals the current batch and updates
 cohort metadata, never rewrites sealed row payloads. The projection records the
 surviving prefix, structural padding, wide-edge repair, and whether the cohort's
 `RowWrap` metadata remains valid (any width change clears wrap on both live rows
-and cohorts without rewriting history, while height-only resizes and theme
-switches preserve it).
+and cohorts without rewriting history, height-only shrinks clear `RowWrap` only
+on the new bottom live row, and height growth and theme switches preserve it).
 
 Shrink is **destructive**: clipped text must never reappear after regrowth.
 Because cells and structural blanks store semantic `Color` values, switching the

@@ -95,8 +95,10 @@ impl Scheduler {
         };
     }
 
-    /// Suspends scheduled checks while Staged or Installing. The
-    /// stored deadline survives, so a failed install resumes the daily cadence.
+    /// Suspends scheduled checks while Staged or Installing. The stored
+    /// deadline survives so unsuspending later (if a state ever transitions
+    /// back) does not lose the cadence; a failed install stays `Staged` and
+    /// therefore remains suspended until relaunch.
     pub(crate) fn set_suspended(&mut self, suspended: bool) {
         self.suspended = suspended;
     }

@@ -34,7 +34,8 @@ Run the full local verification gate before opening a pull request:
 make verify
 ```
 
-`make verify` runs the same checks as CI:
+`make verify` runs the local verification suite (CI runs the same formatting,
+script, Clippy, and Rust test checks on macOS):
 
 ```sh
 cargo test --locked

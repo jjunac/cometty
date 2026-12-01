@@ -33,7 +33,7 @@ git diff --binary > "$OUTPUT/source.patch"
 
 for mode in default quiet; do
   printf 'Headless release benchmarks (%s logging) -> %s/%s.log\n' "$mode" "$OUTPUT" "$mode"
-  RUST_LOG=off COMETTY_PERF=0 COMETTY_BENCH_LOG="$mode" cargo test --release \
+  RUST_LOG=off COMETTY_PERF=0 COMETTY_BENCH_LOG="$mode" cargo test --release --locked \
     perf_bench::headless_release -- --ignored --exact --nocapture --test-threads=1 \
     > "$OUTPUT/$mode.log" 2>&1
 done

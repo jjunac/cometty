@@ -148,7 +148,10 @@ shell = "%s"
 restore = "off"
 
 [log]
-level = "off"
+filter = "off"
+
+[update]
+enabled = false
 """ % (FONT_SIZE, g["w"], g["h"], SCROLLBACK_LINES, self.ctx.agent))
 
     def launch(self):

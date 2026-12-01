@@ -661,7 +661,7 @@ mod tests {
             assert!(crate::search::find_matches(&grid, "missing").is_empty());
         });
         assert!(counts.largest_request < 8192);
-        // One haystack/span workspace, not 5,760 separately boxed tails.
+        // One haystack/span workspace, not 5,760 separately allocated tails.
         assert!(
             crate::perf_bench::allocation_counts(|| {
                 assert!(crate::search::find_matches(&grid, "missing").is_empty());

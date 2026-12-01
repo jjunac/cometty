@@ -24,7 +24,8 @@ login) and logs the failure. TERM defaults to `xterm-256color`; cwd defaults to
 `$HOME` or `/` (a restored tab passes its saved directory). Geometry uses the
 same clamp as the terminal.
 
-Children get `TERM_PROGRAM=cometty` and never inherit the identity of the
+Children get `TERM_PROGRAM=cometty` and `TERM_PROGRAM_VERSION=<crate version>`
+and never inherit the identity of the
 terminal that launched cometty (`TERM_SESSION_ID`, iTerm/kitty/WezTerm/tmux
 variables, …; see `INHERITED_TERMINAL_ENV` in [`pty.rs`](../src/pty.rs)).
 Inherited, macOS zsh would run `/etc/zshrc_Apple_Terminal` and every tab would
@@ -64,7 +65,9 @@ operations or long grapheme appends.
 Remaining work sets `pty_pending`, waking another turn through `about_to_wait`.
 Parsing/replies/exits continue during selection drags, synchronized output,
 occlusion, and disabled blinking. Background output does not dirty the active
-terminal or clear its selection; redraw chrome only if displayed labels change.
+terminal or clear its selection; redraw chrome only if displayed labels,
+foreground running/idle state, OSC 7501 status badges, or tab attention glow
+change.
 Process/title facts refresh once per touched tab/burst, not per chunk or paint.
 
 Only output-driven repaint requests are paced/coalesced (see
@@ -86,10 +89,13 @@ is equally unsafe. Admission in `pty/input.rs` is synchronous but nonblocking:
   limits prevent many tiny messages bypassing byte policy.
 - Oversized/full/closed user input is rejected atomically and shown as a passive
   notice. Never silently discard keyboard bytes or make the notice focusable.
-- Parser response bytes use `reply`: if full, the tab retains one pending parsed
+- Parser response bytes from `Terminal::take_response` (DA/CPR/DSR/DECRQM/OSC
+  7501 `?`) use `reply`: if full, the tab retains one pending parsed
   response and pauses further drain. Writer progress re-arms a wake; admission
   preserves reply headroom while waiting. Do not drop a query reply to keep
-  parsing output or spin the UI while waiting for the child to read.
+  parsing output or spin the UI while waiting for the child to read. (OSC 52 `?`
+  clipboard-read replies instead go through ordinary non-bulk `write` and show
+  an input notice if full rather than pausing output drain.)
 
 [`app/clipboard.rs`](../src/app/clipboard.rs) preflights source size plus framing,
 then normalizes CR/LF and adds bracketed-paste markers in one byte-building pass.
@@ -148,8 +154,9 @@ Unix close policy:
   cached PID after reaping; the OS may already have reused it.
 
 Other backends use their native child termination on the supervisor, not this
-Unix signal protocol. At application exit, `main` drops all tabs before waiting
-on **one shared two-second PTY deadline**, including earlier closed sessions.
+Unix signal protocol. At application exit, `ApplicationHandler::exiting` drops
+all tabs before waiting on **one shared two-second PTY deadline**, including
+earlier closed sessions (`main`'s tail repeats the cleanup idempotently).
 One stuck child must not serialize every other session's cleanup. Configuration
 flush is a separate shutdown step, not covered by that PTY deadline.
 

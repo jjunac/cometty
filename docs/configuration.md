@@ -13,8 +13,9 @@ cometty --list-themes
 `--config` selects the file to read **and save**. `--theme` overrides the theme
 for that session. Open Settings with **Cmd+,** on macOS or **Ctrl+,** elsewhere
 to edit and automatically save preferences. Changes are normally live; shell,
-starting directory, and TERM changes affect new tabs only. A session theme
-override stays active even if you save a different preference.
+starting directory, TERM, and default cursor shape/blinking changes affect new
+tabs only. A session theme override stays active even if you save a different
+preference.
 
 External file edits are read on the next launch, not merged into an open session.
 Settings edits can overwrite them. Use absolute paths for shell/cwd settings;
@@ -66,7 +67,7 @@ restore = "scrollback"
 | `font.cell_width_factor` | `0.602` | Column width relative to font size |
 | `font.underline_factor` | `0.07` | Text underline thickness relative to line height |
 | `window.title` | `"cometty"` | Fallback window title when the shell supplies none |
-| `window.width`, `window.height` | `800`, `600` | Initial logical window size |
+| `window.width`, `window.height` | `800`, `600` | Initial logical window size (overridden by a restored session; editing in Settings resizes the live window) |
 | `cursor.blink_ms` | `530` | Blink interval in milliseconds |
 | `cursor.blink_timeout_ms` | `10000` | Stop blinking this long after the last keyboard, IME, or paste input; `0` blinks forever. Typing or refocusing the window restarts the blink. An unfocused window never blinks and shows a steady cursor (a hollow block for the block shape) |
 | `cursor.default_shape` | `"block"` | `block`, `underline`, or `bar`; applications can change cursor style |
@@ -92,13 +93,13 @@ restore = "scrollback"
 | `tabbar.corner_radius_tab`, `tabbar.corner_radius_bar` | `8`, `10` | Tab/container corner radii |
 | `tabbar.inset_x` | `38.0` | Empty chrome before the tabs (after macOS traffic lights) and after `+`, for window dragging |
 | `tabbar.inset_y` | `5.0` | Vertical strip inset |
-| `tabbar.close_reserve`, `tabbar.shortcut_reserve` | `20.0`, `34.0` | Space for close and shortcut labels |
+| `tabbar.close_reserve`, `tabbar.shortcut_reserve` | `20.0`, `34.0` | Space for close (plus a fixed 4-unit leading margin) and shortcut labels |
 | `tabbar.gap` | `4.0` | Tab spacing |
 | `tabbar.plus_diameter`, `tabbar.plus_gap` | `28.0`, `8.0` | New-tab button size and spacing |
 
 Widths/heights/padding are logical display units. The strip remains visible on
 macOS; on other platforms it hides when only one tab is open (including parked
-tabs in that count). The hover `↓` button has a fixed 24-unit hit area immediately
+tabs in that count). The hover `↓` button has a fixed 14-unit hit area immediately
 to the right of the left-hand `×` (or in the leftmost slot for a lone foreground
 tab). Its space is always reserved, so hovering never moves the title. Shortcut
 hints stay on the right, omitted only when the two controls leave too little
@@ -152,7 +153,7 @@ Super/Windows key elsewhere. The default shortcuts are listed in the
 | `input.search_super` | `true` | Enable Super search shortcut |
 | `input.zoom_ctrl` | `false` on macOS; `true` elsewhere | Enable Ctrl font zoom (`+`/`=`/`-`/`0`, session-only); macOS preserves Ctrl for the shell |
 | `input.zoom_super` | `true` | Enable Super font zoom (`+`/`=`/`-`/`0`, session-only) |
-| `input.tab_switch_ctrl`, `input.tab_switch_super` | `true`, `true` | Enable Ctrl / Super tab switching |
+| `input.tab_switch_ctrl`, `input.tab_switch_super` | `true`, `true` | Enable Ctrl (`Ctrl+Tab`) / Super (`Super+Tab` and `Super+1–9`) tab switching |
 | `input.background_super`, `input.background_ctrl_shift` | `true`, `true` | Enable Super / Ctrl+Shift park/unpark shortcuts |
 | `input.peek_super_shift`, `input.peek_ctrl_shift_alt` | `true`, `false` | Enable Super+Shift / opt-in Ctrl+Shift+Alt peek-background shortcuts |
 | `input.shift_page_scroll` | `true` | Enable Shift+PageUp/PageDown/Home/End history navigation |
@@ -180,9 +181,10 @@ Web links allow `http`, `https`, `ftp`, and `mailto`. Local `file://` links
 must use an empty host, `localhost`, or the local machine's hostname (remote
 hosts are refused) and must exist on disk. Plain-text paths support absolute
 paths, `~/…`, `./…`, `../…`, relative paths with `/` or a file extension,
-quoted same-row paths with spaces, `--flag=path`, `git diff` `a/`/`b/`
-prefixes, and `:line[:col]` / `(line,col)` suffixes. Wrapped plain-text URLs
-and paths are detected separately on each displayed row.
+quoted paths with spaces, `--flag=path`, `git diff` `a/`/`b/`
+prefixes, and `:line[:col]` / `(line,col)` suffixes. Plain-text URLs and local
+paths join across soft-wrapped rows and framed/alt-screen TUI panes (see
+[interaction](interaction.md#hyperlinks-and-clipboard-security)).
 
 With the OS default opener, executable files (`+x` regular files on Unix) and
 dangerous bundles/installers/launchers (`.app`, `.command`, `.pkg`, `.dmg`,
@@ -192,8 +194,8 @@ custom `file_opener`, bundles/installers still reveal while regular files
 (including `+x` scripts) open in the configured command. `file_opener` is split
 into arguments using quotes/backslashes with no shell interpolation, and
 placeholders are substituted inside each argument afterwards; if `{path}` is
-omitted, the resolved path is appended as the final argument. When launched
-from `Cometty.app` on macOS, bare program names in `file_opener` also fall back
+omitted, the resolved path is appended as the final argument. On macOS, bare
+program names in `file_opener` that are not found on `PATH` also fall back
 to `/opt/homebrew/bin`, `/usr/local/bin`, and `$HOME/.local/bin`.
 
 **Clipboard reads are a privacy risk:** `read-write` allows a terminal program

@@ -54,9 +54,9 @@ fn resolve_cli() -> anyhow::Result<Option<(Option<Theme>, Option<String>)>> {
             Ok(None)
         }
         CliParsed::Help => {
-            println!("cometty [--theme NAME] [--config PATH] [--list-themes]");
+            println!("cometty [--theme NAME] [--config PATH] [--list-themes] [-h|--help]");
             println!("Config file: $HOME/.config/cometty/config.toml");
-            println!("Settings panel: Ctrl+, / Cmd+, (or Cometty > Settings in the menu bar)");
+            println!("Settings panel: Ctrl+, / Cmd+, (or Cometty > Settings… in the menu bar)");
             Ok(None)
         }
     }

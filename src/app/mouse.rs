@@ -37,7 +37,7 @@ pub(crate) enum ChromeHover {
     /// outside the window: nothing there paints hover.
     #[default]
     None,
-    /// A tab, its close `×` / park `↓`, or the `+` button.
+    /// A tab, its close `×` / park `↓`, the `+` button, or the background tray.
     Strip(crate::tabbar::StripTarget),
     /// The visible scrollbar track (highlighted while hovered).
     Scrollbar,

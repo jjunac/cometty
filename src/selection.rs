@@ -1,6 +1,6 @@
 //! Text selection model.
 //!
-//! Pure, toolkit-free state so it stays unit-testable: the GUI (`main.rs`)
+//! Pure, toolkit-free state so it stays unit-testable: each `app::Tab`
 //! owns a [`Selection`] in global line space and the renderer only paints
 //! what it is given.
 
@@ -94,7 +94,7 @@ impl Selection {
         }
     }
 
-    /// True when the selection covers more than a single cursor point.
+    /// True when the selection covers a single point (`anchor == active`).
     pub fn is_empty(&self) -> bool {
         self.anchor == self.active
     }

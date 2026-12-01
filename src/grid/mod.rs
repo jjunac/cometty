@@ -1104,7 +1104,7 @@ mod tests {
     fn scrollback_worst_case_stays_within_byte_budget() {
         // The line cap remains the predictable UX bound, and the derived
         // byte budget bounds retained storage even at very wide dimensions.
-        // `Cell` must stay small (inline fields, boxed extras only).
+        // `Cell` must stay small (inline fields, heap `String` tails only).
         let cell = std::mem::size_of::<Cell>();
         assert!(cell <= 64, "Cell grew to {cell} bytes");
         let cfg = crate::config::Config::default();

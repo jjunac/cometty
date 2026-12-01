@@ -31,11 +31,13 @@ code-path descriptions refer to that revision, not to current behavior. Each
    draws a steady cursor, hollow for the block shape.
 3. **Pointer motion repaints only when chrome changes (step 3).** egui's
    `repaint` for `CursorMoved`/`CursorEntered`/`CursorLeft` is no longer
-   forwarded. Motion requests a frame only while egui uses the pointer, on every
-   move over the find bar or an open panel, and when the hovered tab, close `×`,
-   park `↓`, `+`, or visible scrollbar track changes, including one frame on leaving
-   chrome. Tab-strip rects come from the last egui pass. Unpainted motion is
-   coalesced in egui's pending input. See
+   forwarded. Motion (`CursorMoved`/`CursorLeft`) requests a frame only during
+   native tab-strip capture or while egui uses the pointer, on every move over
+   the find bar, background-tray popover, tab context menu, or an open panel,
+   and when the hovered tab, close `×`, park `↓`, `+`, background tray, visible
+   scrollbar track, or update-notice target changes, including one frame on
+   leaving chrome. Chrome hit rects come from the last egui pass. Unpainted
+   motion is coalesced in egui's pending input. See
    [architecture](architecture.md#decisions-that-shape-the-event-loop).
 4. **Cheaper frames (step 4), one measured sub-step at a time.**
    1. *Colors.* `paint_bg` converts the foreground and decoration colors only
@@ -380,8 +382,8 @@ job actually needs time-based steps.
   between its wait predicate and its wait therefore cannot miss either one.
 - A job needs polling only while one of these holds: it is closing (hangup grace
   and escalation), it has a finished worker not yet joined, or a worker has
-  finished and the child is not yet reaped. Otherwise the supervisor blocks with
-  `wait_while`, with no timeout.
+  finished and the child is not yet reaped. Otherwise the supervisor blocks in a
+  `while` loop on `Condvar::wait`, with no timeout.
 - Unchanged: the supervisor owns children until they are reaped, never signals a
   cached PID, never runs a UI-thread wait, and keeps the shared exit deadline.
 - Remaining gap: a shell that exits while a descendant keeps the slave open

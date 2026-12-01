@@ -173,7 +173,8 @@ def launch_thief(args, run):
     write_session(home / "state", 1, size=(320, 200), position=THIEF_POSITION)
     config = run / "thief.toml"
     config.write_text('[shell]\nshell = "/bin/cat"\n[session]\nrestore = "tabs"\n'
-                      '[log]\nfilter = "off"\n[cursor]\ndefault_blinking = false\n')
+                      '[log]\nfilter = "off"\n[update]\nenabled = false\n'
+                      '[cursor]\ndefault_blinking = false\n')
     return subprocess.Popen([str(args.binary), "--config", str(config)],
                             env=isolated_env(home, False), stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
@@ -203,6 +204,8 @@ shell = %s
 restore = "tabs"
 [log]
 filter = "off"
+[update]
+enabled = false
 %s''' % (json.dumps(command), overrides))
     unfocused = name in UNFOCUSED
     # Pinned where the operator (or the focus thief's placement) expects it.
@@ -409,6 +412,8 @@ def main():
     source.mkdir()
     for directory in ("src", "scripts/compare"):
         shutil.copytree(ROOT / directory, source / directory)
+    if (ROOT / "vendor").is_dir():
+        shutil.copytree(ROOT / "vendor", source / "vendor")
     for file in ("Cargo.toml", "Cargo.lock"):
         shutil.copy2(ROOT / file, source / file)
     metadata = {"utc": stamp, "arguments": {k: str(v) if isinstance(v, Path) else v

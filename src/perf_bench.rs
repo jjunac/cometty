@@ -313,9 +313,10 @@ fn headless_release() {
     )
     .expect("benchmark runs in its own test process");
     println!(
-        "PERF metadata logging={mode} arch={} os={} font=monospace size=16 scale=1 grid=200x60 chunk=8192 batches=7",
+        "PERF metadata logging={mode} arch={} os={} font=monospace size={} scale=1 grid=200x60 chunk=8192 batches=7",
         std::env::consts::ARCH,
-        std::env::consts::OS
+        std::env::consts::OS,
+        Config::default().font.size,
     );
     feed_case("ascii", &vec![b'a'; 262_144]);
     feed_case(

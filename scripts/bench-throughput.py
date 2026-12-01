@@ -2,7 +2,7 @@
 """Replay compare/driver.py's exact workloads headlessly (no GUI or PTY).
 
 Usage: python3 scripts/bench-throughput.py [NEW_OUTPUT_DIRECTORY]
-Environment: COMETTY_BENCH_{COLS,ROWS,CHUNK,SAMPLES,CASE,LANE,PROFILE_SECONDS}.
+Environment: COMETTY_BENCH_{COLS,ROWS,CHUNK,SAMPLES,CASE,LANE,FONT_SIZE,FONT,PROFILE_SECONDS}.
 CASE/LANE accept comma-separated filters. Outputs and source snapshots are kept
 under target/perf by default; BENCHMARK.md is never modified.
 """

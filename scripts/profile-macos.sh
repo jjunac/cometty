@@ -47,7 +47,7 @@ while [[ $# -gt 0 ]]; do
     --time-limit=*) TIME_LIMIT="${1#*=}"; shift ;;
     --no-build) BUILD=0; shift ;;
     --build) BUILD=1; shift ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     --) shift; while [[ $# -gt 0 ]]; do ARGS+=("$1"); shift; done ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -58,7 +58,7 @@ need_xcode
 
 if [[ "$BUILD" == "1" ]]; then
   info "building release binary..."
-  cargo build --release
+  cargo build --release --locked
 fi
 
 BIN="target/release/cometty"

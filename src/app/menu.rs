@@ -81,8 +81,9 @@ pub(crate) struct MenuShortcut {
 ///
 /// Reserved macOS/app combos (`⌘H`, `⌘Q`, `⌘M`, `⌘,`, `⇧⌘L`) are never
 /// shadowed; user-configured `[input]` shortcuts come next, and fixed secondary
-/// menu shortcuts (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`) claim their slots
-/// only when unused so duplicate menu equivalents can never occur.
+/// menu shortcuts (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘+`, `⌘-`, `⌘0`)
+/// claim their slots only when unused so duplicate menu equivalents can never
+/// occur.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct MenuShortcuts {

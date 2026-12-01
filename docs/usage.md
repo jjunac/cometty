@@ -87,8 +87,8 @@ selects the file to read and save.
 ### Program status badges and attention glow
 
 - Programs that report their state (such as `opencode`) show per-tab counts next
-  to the tab title for sessions **waiting on you**, **working**, **finished**,
-  **failed**, or **idle**. A session counts as finished until you view its tab
+  to the tab title for sessions **waiting on you**, **working**, **failed**,
+  **finished**, or **idle**. A session counts as finished until you view its tab
   (closing a busy session counts too).
 - A tab you aren't currently viewing (an inactive tab, or the active tab while
   the window is unfocused) glows when its program needs your attention, rings
@@ -103,8 +103,9 @@ that you want to keep alive without taking up a slot in the tab strip:
 - **Park:** Hover a tab and click **↓**, or press `Cmd+B` (macOS) /
   `Ctrl+Shift+B` (Linux) to park the active tab. It moves behind a compact count
   badge next to **+**.
-- **Peek & manage:** Press `Cmd+Shift+B` (macOS) to peek at the most recent
-  parked tab, or click the tray badge to list all parked tabs:
+- **Peek & manage:** Press `Cmd+Shift+B` (macOS) / `Super+Shift+B` (Linux; opt-in
+  `Ctrl+Shift+Alt+B` via `[input] peek_ctrl_shift_alt`) to peek at the most
+  recent parked tab, or click the tray badge to list all parked tabs:
   - Click a row to preview it in place (the tab strip stays unchanged).
   - Click **↑** (or press `Cmd+B` / `Ctrl+Shift+B` while peeking) to move it
     back to the tab strip.
@@ -125,17 +126,18 @@ that you want to keep alive without taking up a slot in the tab strip:
 - Queries are **smart-case**: all-lowercase queries ignore case, while including
   any uppercase character makes the search case-sensitive.
 - Press **Enter** / **Shift+Enter** (or **F3** / **Shift+F3**, or **Cmd+G** /
-  **Cmd+Shift+G** on macOS) to step forward and backward through matches with
-  wrap-around; press **Esc** to close.
+  **Cmd+Shift+G** on macOS / **Super+G** / **Super+Shift+G** on Linux) to step
+  forward and backward through matches with wrap-around; press **Esc** to close.
 
 ### Selection, scrollback, and mouse input
 
 - Drag to select text, double-click to select a word, triple-click to select
-  a full line, or press `Cmd+A` (macOS) / **Edit → Select All** to select the
-  whole buffer (or the visible screen while a fullscreen TUI is active).
-- Press `Cmd+K` (macOS) / **Edit → Clear Scrollback** to clear scrollback
-  history and return to the live bottom (no-op while a fullscreen TUI owns the
-  alternate screen).
+  a full line, or press `Cmd+A` (macOS, or **Edit → Select All**) / `Super+A`
+  (Linux) to select the whole buffer (or the visible screen while a fullscreen
+  TUI is active).
+- Press `Cmd+K` (macOS, or **Edit → Clear Scrollback**) / `Super+K` (Linux) to
+  clear scrollback history and return to the live bottom (no-op while a
+  fullscreen TUI owns the alternate screen).
 - Scroll through history with the mouse wheel, trackpad, scrollbar, **View →
   Scroll to Top / Bottom**, or `Shift+PageUp` / `Shift+PageDown` / `Shift+Home`
   / `Shift+End`.
@@ -166,7 +168,8 @@ file opening completely, set `[links] open_files = false`.
   button on hover, and each section (or the whole dialog) can be reset to
   defaults.
 - Direct edits to `~/.config/cometty/config.toml` take effect on the next
-  launch. Shell and starting-directory edits apply to newly opened tabs.
+  launch. Shell, TERM, starting-directory, and default cursor shape/blinking
+  edits apply to newly opened tabs.
 - Open the built-in **Logs** viewer with `Cmd+Shift+L` (macOS, or **Help →
   Logs…**) or `Ctrl+Shift+L` (Linux) for troubleshooting. Display filters in the
   Logs window are independent of what is recorded; see
@@ -219,7 +222,8 @@ automatically** (enabled by default), or set `[update] enabled = false` in
 `config.toml`. You can also click **Settings → Updates → Check for updates** at
 any time to check immediately, even when automatic checks are off. Each check
 fetches the static `latest.json` release manifest from GitHub Releases and sends
-only a `User-Agent` header containing your Cometty version.
+only a `User-Agent` header containing your Cometty version and an `Accept`
+header.
 
 ### In-place updates (`Cometty.app` on macOS)
 
@@ -229,7 +233,8 @@ notice in the bottom-right corner saying **Cometty X is ready.**
 
 - **Restart to update** quits Cometty (saving your session like a normal quit),
   swaps the app bundle in place, and relaunches it.
-- **Later** dismisses the notice until the next launch.
+- **Later** dismisses the notice until the next launch (or until you click
+  **Check for updates** for an available, un-staged release).
 - If other Cometty windows from the same app bundle are running, the notice asks
   you to quit them first before restarting.
 - If installation fails (for example, macOS denies modifying apps), the notice
@@ -266,10 +271,11 @@ update from the releases page.
   but cannot read it. Set `[clipboard] osc52 = "off"` to block all application
   clipboard access. Only enable `"read-write"` if you trust every application
   you run—including remote SSH sessions—to read your clipboard.
-- **Local file opening:** Executable files (`+x` binaries) and app bundles or
-  installers (`.app`, `.command`, `.pkg`, `.dmg`, `.desktop`, `.exe`, etc.) are
-  revealed in Finder / your file manager rather than launched when using the OS
-  default opener.
+- **Local file opening:** App bundles, installers, and launchers (`.app`,
+  `.command`, `.pkg`, `.dmg`, `.desktop`, `.exe`, etc.) are always revealed in
+  Finder / your file manager rather than launched. Executable regular files
+  (`+x` binaries/scripts) are also revealed under the OS default opener (while
+  opening in your editor when a custom `[links] file_opener` is configured).
 - **Restored scrollback on disk:** At quit, each tab's history—which may contain
   secrets printed to your terminal—is written to
   `${XDG_STATE_HOME:-$HOME/.local/state}/cometty/scrollback/` with owner-only

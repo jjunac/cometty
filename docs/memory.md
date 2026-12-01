@@ -15,7 +15,7 @@ from a single host.
 | Live screen / saved main | Hard 1,048,576 logical cells **per buffer**, shared geometry clamp; at most one saved main screen | Vector high-water capacities, unbounded cluster tails |
 | Raw OSC, per terminal | 2 MiB wire limit before accumulation; >64 KiB completion/cancellation releases raw storage | Handler requests, logs, clipboard API/native copies |
 | OSC 52 | 1 MiB decoded data and final UTF-8 text | Original clipboard read, encoded reply/transient copies |
-| OSC 7501, per terminal | 256 records of id (≤128 bytes) + state; a report is copied only after its ≤4087-byte length check | Transient validation decode of `msg`/`title` (≤2 KiB) |
+| OSC 7501, per terminal | 256 records of id (≤128 bytes) + state; a report is copied only after its ≤4087-byte length check | Transient validation decode of `msg`/`title` (up to 2,049 bytes before rejecting >2,048) |
 | OSC 8 table | 1,024 URIs, 4,096 bytes per URI, 256 KiB unique URI bytes | Index/vector own two URI copies plus container overhead; IDs are not reclaimed on row eviction |
 | Output, per PTY | 128 × 8 KiB chunks plus one blocked reader send | Current UI chunk, kernel buffering, parsed state accumulated across chunks |
 | Input, per PTY | 16 MiB + 64 KiB reserve; capacity/message charge includes in-flight writes; message count also bounded | Queue container overhead and source clipboard copies |
@@ -24,6 +24,7 @@ from a single host.
 | Advance cache, shared | 4,096 single / 1,024 cluster entries, 128 KiB cluster keys, 512-byte keys | Font-system/native resources, final viewport shaping |
 | Final shaped runs, shared | 512 entries and 2 MiB of accounted capacities; oversized entries bypass, generation eviction; clear on font/metrics/database changes | Transient shaping/layout, opaque six-plan cache, font/native resources and allocator overhead |
 | Config saver, shared | One write + one replaceable pending snapshot + one result | User-configured string sizes, shutdown filesystem wait |
+| Session saver, shared | One write/removal + one replaceable pending action; quit dumps capped at 64 MiB/tab and streamed in 64 KiB chunks on replay | Transient quit-time dump encoding on UI thread |
 
 Sources: [`grid/history.rs`](../src/grid/history.rs),
 [`grid/history/storage.rs`](../src/grid/history/storage.rs),
@@ -139,7 +140,7 @@ These are **not implemented policies** or promises of future performance:
 | Unbounded live cluster tails | Appends now grow amortized, but long boundary scans and repeated snapshot/search/shaping still cost unbounded work/space | Specify a hard per-cluster byte/scalar and overflow policy while preserving normal combining/ZWJ/wide/pending-wrap behavior |
 | Cooperative parser scheduling | REP and history-producing scroll can expand short sequences into long callbacks | Bound or resume expanded work without dropping required terminal semantics |
 | Live/snapshot/geometry/atlas high-water storage | Exceptional windows, Unicode, styles, or font/DPI changes can keep large reachable allocations | Add accounting and measured hysteresis/batching; coordinate atlas recreation with prepared-key invalidation/pins |
-| Opener child ownership | `links::open` drops the spawned child without an explicit wait | Review Unix reaping separately; PTY supervisor ownership does not cover opener children |
+| Opener child ownership | `links::open` / `links::open_target` drops the spawned child without an explicit wait | Review Unix reaping separately; PTY supervisor ownership does not cover opener children |
 | Unattributed fixed GPU footprint | ~156 MB of graphics memory (≈75% of an idle 1-tab footprint on one Apple-silicon host), independent of tab count | Attribute it with an Instruments Metal/VM Tracker trace before changing atlas, surface, or buffer policy |
 | Incomplete whole-process telemetry | History usage and phase counters do not explain the entire process total | Add per-tab capacities/tails/results/queues and shared snapshot/geometry/atlas/lifecycle counters at existing work boundaries |
 

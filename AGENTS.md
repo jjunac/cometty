@@ -21,7 +21,7 @@ git diff --check
 `make verify` runs that routine; `make help` lists build, benchmark, probe,
 profiling, packaging, and dependency targets.
 
-CI runs tests, Clippy (`-D warnings`), and rustfmt on macOS. Ordinary tests
+CI runs Rust tests, script tests, Clippy (`-D warnings`), and rustfmt on macOS. Ordinary tests
 are headless-safe; Unix PTY lifecycle tests spawn and clean up local children.
 Six ignored probes need explicit opt-in; two require a working GPU. See
 [development](docs/development.md) and [performance](docs/performance.md).
@@ -96,12 +96,13 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 - **Focus/repaint:** terminal-owned Tab bypasses egui; chrome stays non-focusable.
   Route IME commits under the same ownership policy and reassert terminal IME after
   text fields release it. Forward egui's input repaint response for non-pointer
-  events (never `RedrawRequested`) and root repaint delays; idle must remain
-  reactive. Pointer motion (`CursorMoved`/`Entered`/`Left`) repaints only per
-  `app::mouse::pointer_repaint`: while egui uses the pointer, on any move over the
-  find bar, popover, tab context menu, or an open panel, when the hovered
-  tab/×/↓/+/visible scrollbar changes, when the hovered update-notice target
-  changes, and once on leaving chrome.
+  events (never `RedrawRequested` or `CursorEntered`) and root repaint delays;
+  idle must remain reactive. Pointer motion (`CursorMoved`/`CursorLeft`) repaints
+  only per `app::mouse::pointer_repaint`: during native tab-strip capture or while
+  egui uses the pointer, on any move over the find bar, popover, tab context menu,
+  or an open panel, when the hovered tab/×/↓/+/background tray/visible scrollbar
+  changes, when the hovered update-notice target changes, and once on leaving
+  chrome.
   Coalesce unpainted motion in egui's pending input; selection drags, link cursors
   and mouse reports keep their own paths.
 - **Search/links:** search opens/re-focuses after the settings guard; navigation

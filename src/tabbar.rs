@@ -481,7 +481,7 @@ pub(crate) fn index_after_move(index: usize, from: usize, to: usize) -> usize {
 }
 
 /// Width reserved on the left of the bar for the OS traffic lights
-/// (lights + margin). 76pt on macOS, 0 elsewhere. A single `cfg!`
+/// (lights + margin). 64pt on macOS, 0 elsewhere. A single `cfg!`
 /// definition so every platform type-checks the same code.
 pub const TRAFFIC_LIGHTS_WIDTH_POINTS: f32 = if cfg!(target_os = "macos") { 64.0 } else { 0.0 };
 
@@ -700,7 +700,8 @@ pub fn fit_title(title: &str, max_width: f32, measure: &mut dyn FnMut(&str) -> f
 }
 
 /// Tab-strip element whose hover state is painted: a tab's pill, its close
-/// `×`, park `↓`, or the `+` button. Elsewhere nothing reacts to hover.
+/// `×`, park `↓`, the `+` button, or the background-tab tray pill. Elsewhere
+/// nothing reacts to hover.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StripTarget {
     #[default]
@@ -996,7 +997,7 @@ mod tests {
     #[test]
     fn single_tab_title_max_width_reserves_the_park_control_and_side_gaps() {
         let cfg = cfg();
-        // No close box or shortcut reserve: 180 - 24 - 2*4 = 148.
+        // No close box or shortcut reserve: 180 - 14 - 2*4 = 158.
         assert_eq!(single_tab_title_max_width(180.0, &cfg), 158.0);
         assert_eq!(single_tab_title_max_width(0.0, &cfg), 0.0);
     }

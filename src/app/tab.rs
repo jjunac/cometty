@@ -365,7 +365,8 @@ pub fn tab_bar_px(scale: f32, tab_count: usize, config: &TabbarConfig) -> f32 {
 }
 
 /// Terminal-area height: window height minus the tab bar, at least 1px.
-/// The bar is hidden for a single tab, so the grid gets the full height.
+/// On non-macOS platforms the bar is hidden for a single tab, so the grid gets
+/// the full height; macOS keeps the titlebar strip visible.
 pub fn term_height_px(window_h: u32, scale: f32, tab_count: usize, config: &TabbarConfig) -> u32 {
     (window_h as f32 - tab_bar_px(scale, tab_count, config)).max(1.0) as u32
 }
@@ -588,7 +589,7 @@ pub(crate) fn tab_is_seen(index: usize, active: usize, focused: bool) -> bool {
     index == active && focused
 }
 
-/// Whether the `OSC 0/2` title was set by the job that owns the terminal,
+/// Whether the `OSC 0/1/2` title was set by the job that owns the terminal,
 /// so it may replace `[tabbar] title_format` (`live_title`). Never at the
 /// prompt (`at_prompt`): shells that title every prompt keep the template,
 /// and a title a finished job left behind (`version == baseline`) does not
@@ -1252,6 +1253,16 @@ impl App {
         }
     }
 
+    /// Switch directly to foreground tab `index` (`Cmd+1..9` / `Super+1..9`).
+    /// Indices past the foreground prefix are no-ops so direct-tab shortcuts
+    /// never jump into parked background tabs, and hitting a foreground slot
+    /// while peeking exits the peek.
+    pub(crate) fn switch_foreground_tab(&mut self, index: usize) {
+        if index < self.foreground_count() {
+            self.switch_tab(index);
+        }
+    }
+
     /// Cycle foreground tabs by `delta` with wrap-around (`+1` next, `-1`
     /// prev). A peek exits to the last foreground tab first, so the main
     /// strip keeps its usual cycle.
@@ -1361,7 +1372,8 @@ impl App {
         if self.tabs[from].background || self.foreground_count() <= 1 {
             return;
         }
-        let target = if from == self.active {
+        let was_active = from == self.active;
+        let target = if was_active {
             let fallback = self.focus_foreground_index();
             if fallback != from {
                 fallback
@@ -1386,6 +1398,14 @@ impl App {
             && !tab.background
         {
             self.last_foreground_tab = Some(tab.id);
+        }
+        if was_active {
+            self.mouse_reported = None;
+            self.last_mouse_report = None;
+            if self.focused {
+                self.tab_seen(self.active);
+            }
+            self.sync_window_title();
         }
         self.reconcile_tab_drag();
         self.tab_menu = None;
@@ -2110,6 +2130,48 @@ mod tests {
         app.unpark_tab(id);
         let index = app.tab_index(id).unwrap();
         assert!(app.tabs[index].attention.is_none());
+    }
+
+    #[test]
+    fn direct_tab_jump_targets_only_foreground_tabs_and_exits_peek() {
+        let (mut app, _) = app_with_tabs(3);
+        app.park_tab(2); // foreground: [0, 1], parked: [2]
+        assert_eq!(app.foreground_count(), 2);
+
+        // Index 2 is the parked tab: `Cmd+3` must be a no-op, not a peek.
+        app.switch_foreground_tab(2);
+        assert!(!app.is_peeking());
+        assert_eq!(app.tabs[app.active].id, 0);
+
+        // Peeking the parked tab, then hitting a foreground slot exits the peek.
+        app.peek_background_tab(2);
+        assert!(app.is_peeking());
+        app.switch_foreground_tab(2);
+        assert!(app.is_peeking(), "out-of-foreground index stays ignored");
+        app.switch_foreground_tab(1);
+        assert!(!app.is_peeking());
+        assert_eq!(app.tabs[app.active].id, 1);
+    }
+
+    #[test]
+    fn parking_active_tab_marks_revealed_neighbour_seen_and_syncs_title() {
+        let (mut app, _) = app_with_tabs(2);
+        app.focused = true;
+        app.tabs[0].terminal.feed(b"\x1b]2;neighbour\x07");
+        app.tabs[1].terminal.feed(b"\x1b]2;parked-me\x07");
+        app.switch_tab(1);
+        assert!(app.tab_wants_attention(0, Instant::now()));
+        app.tabs[0]
+            .terminal
+            .feed(b"\x1b]7501;state=done:id=job\x1b\\");
+        assert!(app.tabs[0].attention.is_some());
+        assert_eq!(app.tabs[0].terminal.status().len(), 1);
+
+        app.park_tab(1);
+        assert_eq!(app.tabs[app.active].id, 0);
+        assert!(app.tabs[0].attention.is_none());
+        assert_eq!(app.tabs[0].terminal.status().len(), 0);
+        assert_eq!(app.window_title, "neighbour");
     }
 
     #[test]

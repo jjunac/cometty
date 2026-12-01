@@ -58,6 +58,8 @@ shell = %s
 restore = "off"
 [log]
 filter = "off"
+[update]
+enabled = false
 ''' % json.dumps(command))
     env = os.environ.copy()
     env.update(HOME=str(home), XDG_STATE_HOME=str(home / "state"),

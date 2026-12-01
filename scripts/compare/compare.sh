@@ -3,7 +3,7 @@
 #
 # Usage:
 #   scripts/compare/compare.sh [--out DIR] [--no-build] [--cometty-app PATH] [compare.py options...]
-#   scripts/compare/compare.sh --report DIR        re-render DIR/summary.md only
+#   scripts/compare/compare.sh --report DIR        re-render DIR/summary.md (and publish to BENCHMARK.md unless --no-publish)
 #
 # The summary is also copied to BENCHMARK.md at the repository root; pass
 # --no-publish (e.g. for smoke runs) to leave BENCHMARK.md untouched.
