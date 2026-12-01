@@ -189,9 +189,10 @@ pass.
 - Visible projection binary-slices the sorted matches. Its per-tab key includes
   match generation, current match, viewport base, rows, and columns. An `Arc`
   shares the cached view with rendering without a deep per-frame clone.
-- Search captures `(row ID, revision, projection revision)` plus
+- Search captures `(row ID, revision, width/sub-row key)` plus
   `history_dropped`. While a rescan is throttled, projected highlights/reveal
-  must not target unrelated recycled rows; line indices rebase over eviction.
+  must not target unrelated recycled rows or stale pre-resize columns; line
+  indices rebase over eviction.
 - Navigation wraps and reveals with minimal scroll. Closing drops identities
   and projection, and releases result capacities larger than **1 MiB**; small
   vectors may be reused. Inactive tabs can still retain an open search.

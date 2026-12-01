@@ -21,7 +21,7 @@ inputs and resource-lifetime requirements:
 
 | Layer | Identity / invalidation |
 | --- | --- |
-| Shared app snapshot | Stable tab ID + grid version; each visible row compares `(row ID, revision, projection revision)` before copying |
+| Shared app snapshot | Stable tab ID + grid version; each visible row compares `(row ID, revision, width/sub-row key)` before copying |
 | Shaped rows | Per-position hashes of cluster text, width, bold/italic, effective foreground; clear on metrics/theme/viewport changes |
 | Natural advances | Cluster text + weight/style within a font/metrics generation |
 | Final advanced shaping runs | Text + full attributes (including spacing/features/color) + direction, within the shared font database generation; 512 entries / 2 MiB accounted capacities |

@@ -23,22 +23,6 @@ impl RowWrap {
     pub fn is_wrapped(self) -> bool {
         self != Self::None
     }
-
-    pub(crate) fn to_bits(self) -> u32 {
-        match self {
-            Self::None => 0,
-            Self::Soft => 1,
-            Self::WidePad => 2,
-        }
-    }
-
-    pub(crate) fn from_bits(bits: u32) -> Self {
-        match bits {
-            1 => Self::Soft,
-            2 => Self::WidePad,
-            _ => Self::None,
-        }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -70,6 +54,46 @@ impl Row {
             wrap: RowWrap::None,
             cells,
         }
+    }
+
+    pub(crate) fn from_parts(id: u64, revision: u64, wrap: RowWrap, cells: Vec<Cell>) -> Self {
+        Self {
+            id,
+            revision,
+            wrap,
+            cells,
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> (u64, u64, RowWrap, Vec<Cell>) {
+        (self.id, self.revision, self.wrap, self.cells)
+    }
+
+    /// Trim cells in place without bumping `revision` (used when stripping
+    /// trailing default blanks on archive; visible content is unchanged).
+    pub(crate) fn truncate_raw(&mut self, len: usize) {
+        self.cells.truncate(len);
+    }
+
+    /// Move `other`'s cells onto the end of `self` without cloning cluster
+    /// tails; leaves `other` empty so its cell buffer can be recycled.
+    pub(crate) fn append_cells_from(&mut self, other: &mut Row) {
+        self.cells.append(&mut other.cells);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Length up to and including the last non-default-blank cell (`0` when
+    /// every cell is a default blank).
+    pub(crate) fn trimmed_len(&self) -> usize {
+        self.cells
+            .iter()
+            .rposition(|c| !c.is_default_blank())
+            .map_or(0, |col| col + 1)
+    }
+
+    /// True when any cell has a non-unit display width (`width != 1`).
+    pub(crate) fn has_wide(&self) -> bool {
+        self.cells.iter().any(|c| c.width != 1)
     }
 
     pub fn set_wrap(&mut self, wrap: RowWrap) {

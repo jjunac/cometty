@@ -1,35 +1,44 @@
-//! Lossless, independently addressable rows in one bounded compact chunk.
-//! ASCII columns need one byte and no glyph records. A trailing run of narrow
-//! spaces needs no text bytes at all; styles still cover every column. Sparse
-//! records preserve the original boundaries/widths of all nontrivial clusters.
+//! Lossless, independently addressable variable-length logical lines in one
+//! bounded compact chunk. ASCII columns need one byte and no glyph records. A
+//! trailing run of narrow spaces needs no text bytes at all; styles still cover
+//! every stored column. Sparse records preserve the original boundaries and
+//! widths of all nontrivial clusters without re-segmenting on decode.
 
 use std::collections::VecDeque;
 
 use crate::grid::cell::CellStyle;
+use crate::grid::reflow::{self, VisualSlice};
 use crate::grid::{CellRef, Row, RowWrap};
 
-// Top 2 bits of `PackedRow::text_cols_and_wrap` store `RowWrap`, keeping
-// `PackedRow` at 32 bytes with zero extra scrollback overhead.
+// Lower 30 bits of `PackedRow::text_cols_and_flags` hold `text_cols`
+// (< 2^30); bit 30 records whether any cell in the line has `width != 1` so
+// unit-width lines wrap in O(1) without inspecting specials. Keeps `PackedRow`
+// at 32 bytes.
 const TEXT_COLS_BITS: u32 = 30;
 const TEXT_COLS_MASK: u32 = (1 << TEXT_COLS_BITS) - 1;
+const HAS_WIDE_BIT: u32 = 1 << TEXT_COLS_BITS;
 
 #[derive(Debug)]
 struct PackedRow {
     id: u64,
     revision: u64,
     text_start: u32,
-    text_cols_and_wrap: u32,
-    special_start: u32,
+    text_cols_and_flags: u32,
+    /// Cumulative logical cell count through this line (indexes into `styles`).
+    cell_end: u32,
+    /// Cumulative special-record count through this line.
     special_end: u32,
 }
 
 impl PackedRow {
+    #[inline]
     fn text_cols(&self) -> u32 {
-        self.text_cols_and_wrap & TEXT_COLS_MASK
+        self.text_cols_and_flags & TEXT_COLS_MASK
     }
 
-    fn wrap(&self) -> RowWrap {
-        RowWrap::from_bits(self.text_cols_and_wrap >> TEXT_COLS_BITS)
+    #[inline]
+    fn has_wide(&self) -> bool {
+        self.text_cols_and_flags & HAS_WIDE_BIT != 0
     }
 }
 
@@ -76,30 +85,45 @@ impl From<Special> for NarrowSpecial {
 // current/previous record. Both formats share the same access rules.
 trait SpecialRecord: Copy + From<Special> {
     fn col(self) -> u32;
+    fn width(self) -> u8;
     fn unpack(self) -> Special;
 }
 
 impl SpecialRecord for NarrowSpecial {
+    #[inline]
     fn col(self) -> u32 {
         u32::from(self.col_flags & NARROW_COL_MASK)
     }
 
+    #[inline]
+    fn width(self) -> u8 {
+        ((self.col_flags >> NARROW_COL_BITS) & 3) as u8
+    }
+
+    #[inline]
     fn unpack(self) -> Special {
         Special {
             col: self.col(),
             start: u32::from(self.start),
             end: u32::from(self.end),
-            width: ((self.col_flags >> NARROW_COL_BITS) & 3) as u8,
+            width: self.width(),
             extra: self.col_flags & NARROW_EXTRA != 0,
         }
     }
 }
 
 impl SpecialRecord for Special {
+    #[inline]
     fn col(self) -> u32 {
         self.col
     }
 
+    #[inline]
+    fn width(self) -> u8 {
+        self.width
+    }
+
+    #[inline]
     fn unpack(self) -> Special {
         self
     }
@@ -156,9 +180,8 @@ impl Specials {
         }
     }
 
-    fn lower_bound(&self, row: &PackedRow, col: usize) -> usize {
-        let range = row.special_start as usize..row.special_end as usize;
-        let start = range.start;
+    fn lower_bound(&self, start: usize, end: usize, col: usize) -> usize {
+        let range = start..end;
         start
             + match self {
                 Self::Narrow(records) => {
@@ -166,6 +189,41 @@ impl Specials {
                 }
                 Self::Wide(records) => records[range].partition_point(|s| (s.col as usize) < col),
             }
+    }
+
+    fn non_unit_iter(&self, start: usize, end: usize) -> NonUnitWidths<'_> {
+        match self {
+            Self::Narrow(records) => NonUnitWidths::Narrow(records[start..end].iter()),
+            Self::Wide(records) => NonUnitWidths::Wide(records[start..end].iter()),
+        }
+    }
+}
+
+enum NonUnitWidths<'a> {
+    Narrow(std::slice::Iter<'a, NarrowSpecial>),
+    Wide(std::slice::Iter<'a, Special>),
+}
+
+impl Iterator for NonUnitWidths<'_> {
+    type Item = (usize, u8);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Narrow(iter) => loop {
+                let s = *iter.next()?;
+                let w = s.width();
+                if w != 1 {
+                    return Some((s.col() as usize, w));
+                }
+            },
+            Self::Wide(iter) => loop {
+                let s = *iter.next()?;
+                if s.width != 1 {
+                    return Some((s.col as usize, s.width));
+                }
+            },
+        }
     }
 }
 
@@ -187,6 +245,7 @@ pub(super) struct Estimate {
     narrow: bool,
     styles: usize,
     ends: [u32; super::storage::BATCH_ROWS],
+    has_wide: [bool; super::storage::BATCH_ROWS],
     runs: [Option<StyleRun>; PREFLIGHT_STYLES],
 }
 
@@ -199,6 +258,7 @@ impl Default for Estimate {
             narrow: true,
             styles: 0,
             ends: [0; super::storage::BATCH_ROWS],
+            has_wide: [false; super::storage::BATCH_ROWS],
             runs: [None; PREFLIGHT_STYLES],
         }
     }
@@ -220,7 +280,6 @@ impl Estimate {
 
 #[derive(Debug, Default)]
 pub(super) struct PackedChunk {
-    cols: usize,
     rows: Vec<PackedRow>,
     text: String,
     special: Specials,
@@ -239,26 +298,29 @@ fn special(c: &crate::grid::Cell) -> bool {
 
 impl PackedChunk {
     pub fn estimate(rows: &VecDeque<Row>) -> Option<Estimate> {
-        let cols = rows.front()?.len();
-        if rows.len() > super::storage::BATCH_ROWS || cols > TEXT_COLS_MASK as usize {
+        if rows.is_empty() || rows.len() > super::storage::BATCH_ROWS {
             return None;
         }
-        u32::try_from(cols.checked_mul(rows.len())?).ok()?;
         let mut estimate = Estimate {
             rows: rows.len(),
-            narrow: cols <= usize::from(NARROW_COL_MASK) + 1,
+            narrow: true,
             ..Estimate::default()
         };
         let mut last_style = None;
-        let mut column = 0;
+        let mut total_cells: usize = 0;
+        let mut max_len: usize = 0;
         for (index, row) in rows.iter().enumerate() {
-            if row.len() != cols {
+            if row.len() > TEXT_COLS_MASK as usize {
                 return None;
             }
+            total_cells = total_cells.checked_add(row.len())?;
+            max_len = max_len.max(row.len());
             let end = text_cols(row);
             estimate.ends[index] = end as u32;
+            let mut has_wide = false;
             for (col, c) in row.iter().enumerate() {
                 let style = CellStyle::from(c);
+                let column = (total_cells - row.len() + col) as u32;
                 if last_style != Some(style) {
                     if let Some(Some(last)) = estimate
                         .styles
@@ -273,7 +335,7 @@ impl PackedChunk {
                     estimate.styles += 1;
                     last_style = Some(style);
                 }
-                column += 1;
+                has_wide |= c.width != 1;
                 if col < end {
                     estimate.text = estimate
                         .text
@@ -283,22 +345,24 @@ impl PackedChunk {
                     estimate.narrow &= c.width <= 3;
                 }
             }
+            estimate.has_wide[index] = has_wide;
         }
+        let total_cells_u32 = u32::try_from(total_cells).ok()?;
         if let Some(Some(last)) = estimate
             .styles
             .checked_sub(1)
             .and_then(|i| estimate.runs.get_mut(i))
         {
-            last.end = column;
+            last.end = total_cells_u32;
         }
         u32::try_from(estimate.text).ok()?;
-        estimate.narrow &= estimate.text <= usize::from(u16::MAX);
+        estimate.narrow &=
+            max_len <= usize::from(NARROW_COL_MASK) + 1 && estimate.text <= usize::from(u16::MAX);
         Some(estimate)
     }
 
     pub fn pack(&mut self, rows: &VecDeque<Row>, estimate: &Estimate) {
         self.clear();
-        self.cols = rows[0].len();
         self.rows.reserve_exact(estimate.rows);
         self.text.reserve_exact(estimate.text);
         self.special
@@ -311,7 +375,7 @@ impl PackedChunk {
                     .map(|r| r.expect("preflight style")),
             );
         } else {
-            let mut column = 0;
+            let mut column = 0u32;
             for row in rows {
                 for c in row.iter() {
                     column += 1;
@@ -341,16 +405,16 @@ impl PackedChunk {
         text: &mut String,
         specials: &mut Vec<S>,
     ) {
+        let mut cell_end = 0u32;
         for (index, row) in rows.iter().enumerate() {
+            cell_end += row.len() as u32;
             let text_cols = estimate.ends[index];
-            let mut record = PackedRow {
-                id: row.id,
-                revision: row.revision,
-                text_start: text.len() as u32,
-                text_cols_and_wrap: text_cols | (row.wrap.to_bits() << TEXT_COLS_BITS),
-                special_start: specials.len() as u32,
-                special_end: 0,
+            let flags = if estimate.has_wide[index] {
+                HAS_WIDE_BIT
+            } else {
+                0
             };
+            let text_start = text.len() as u32;
             for (col, c) in row[..text_cols as usize].iter().enumerate() {
                 let start = text.len() as u32;
                 text.push(c.ch);
@@ -367,8 +431,14 @@ impl PackedChunk {
                     }));
                 }
             }
-            record.special_end = specials.len() as u32;
-            records.push(record);
+            records.push(PackedRow {
+                id: row.id,
+                revision: row.revision,
+                text_start,
+                text_cols_and_flags: text_cols | flags,
+                cell_end,
+                special_end: specials.len() as u32,
+            });
         }
     }
 
@@ -415,48 +485,138 @@ pub(super) struct Cursor {
 }
 
 impl<'a> PackedRowRef<'a> {
+    #[inline]
+    fn cell_start(self) -> usize {
+        if self.index == 0 {
+            0
+        } else {
+            self.chunk.rows[self.index - 1].cell_end as usize
+        }
+    }
+
+    #[inline]
+    fn special_start(self) -> usize {
+        if self.index == 0 {
+            0
+        } else {
+            self.chunk.rows[self.index - 1].special_end as usize
+        }
+    }
+
+    #[inline]
+    fn special_end(self) -> usize {
+        self.chunk.rows[self.index].special_end as usize
+    }
+
+    #[inline]
     pub fn identity(self) -> (u64, u64) {
         let row = &self.chunk.rows[self.index];
         (row.id, row.revision)
     }
 
-    pub fn wrap(self) -> RowWrap {
-        self.chunk.rows[self.index].wrap()
+    #[inline]
+    pub fn len(self) -> usize {
+        self.chunk.rows[self.index].cell_end as usize - self.cell_start()
     }
 
-    pub fn len(self) -> usize {
-        self.chunk.cols
+    #[inline]
+    pub fn has_wide(self) -> bool {
+        self.chunk.rows[self.index].has_wide()
     }
 
     /// Every stored byte is one narrow column; the omitted suffix is spaces.
     /// Search can consume this directly without decoding cells or style runs.
+    #[inline]
     pub fn ascii_text(self) -> Option<&'a str> {
         let row = &self.chunk.rows[self.index];
-        (row.special_start == row.special_end).then(|| {
+        (self.special_start() == self.special_end()).then(|| {
             &self.chunk.text
                 [row.text_start as usize..row.text_start as usize + row.text_cols() as usize]
         })
     }
 
-    pub fn cursor(self) -> Cursor {
-        Cursor {
-            special: self.chunk.rows[self.index].special_start as usize,
-            style: self
-                .chunk
-                .styles
-                .partition_point(|r| r.end as usize <= self.index * self.len()),
+    #[inline]
+    fn non_unit_widths(self) -> NonUnitWidths<'a> {
+        self.chunk
+            .special
+            .non_unit_iter(self.special_start(), self.special_end())
+    }
+
+    #[inline]
+    pub fn count_visual_rows(self, cols: usize) -> usize {
+        reflow::count_visual_rows(self.len(), cols, self.has_wide(), self.non_unit_widths())
+    }
+
+    #[inline]
+    pub fn slice_at(self, cols: usize, target_sub_row: usize, tail_wrap: RowWrap) -> VisualSlice {
+        reflow::slice_at(
+            self.len(),
+            cols,
+            self.has_wide(),
+            target_sub_row,
+            tail_wrap,
+            self.non_unit_widths(),
+        )
+    }
+
+    #[inline]
+    pub fn sub_row_for_offset(self, cols: usize, cell_offset: usize) -> usize {
+        reflow::sub_row_for_offset(
+            self.len(),
+            cols,
+            self.has_wide(),
+            cell_offset,
+            self.non_unit_widths(),
+        )
+    }
+
+    #[inline]
+    pub fn for_each_slice(self, cols: usize, tail_wrap: RowWrap, emit: impl FnMut(VisualSlice)) {
+        reflow::for_each_slice(
+            self.len(),
+            cols,
+            self.has_wide(),
+            tail_wrap,
+            self.non_unit_widths(),
+            emit,
+        );
+    }
+
+    /// Materialize this logical line back into an owned `Row`, preserving its
+    /// logical `(id, revision)` (used when pulling lines back onto the live
+    /// screen during resize).
+    pub fn to_owned_row(self) -> Row {
+        let (id, revision) = self.identity();
+        let len = self.len();
+        let mut cells = Vec::with_capacity(len);
+        if len > 0 {
+            let mut cursor = self.cursor_at(0);
+            for col in 0..len {
+                cells.push(self.get_next(col, &mut cursor).to_cell());
+            }
         }
+        Row::from_parts(id, revision, RowWrap::None, cells)
+    }
+
+    pub fn cursor_at(self, col: usize) -> Cursor {
+        let special_start = self.special_start();
+        let special_end = self.special_end();
+        let special = if col == 0 {
+            special_start
+        } else {
+            self.chunk
+                .special
+                .lower_bound(special_start, special_end, col)
+        };
+        let style = self
+            .chunk
+            .styles
+            .partition_point(|r| (r.end as usize) <= self.cell_start() + col);
+        Cursor { special, style }
     }
 
     pub fn get(self, col: usize) -> CellRef<'a> {
-        let row = &self.chunk.rows[self.index];
-        let mut cursor = Cursor {
-            special: self.chunk.special.lower_bound(row, col),
-            style: self
-                .chunk
-                .styles
-                .partition_point(|r| r.end as usize <= self.index * self.len() + col),
-        };
+        let mut cursor = self.cursor_at(col);
         self.get_next(col, &mut cursor)
     }
 
@@ -475,12 +635,12 @@ impl<'a> PackedRowRef<'a> {
         specials: &[S],
     ) -> CellRef<'a> {
         let row = &self.chunk.rows[self.index];
-        while cursor.special < row.special_end as usize
-            && (specials[cursor.special].col() as usize) < col
-        {
+        let special_start = self.special_start();
+        let special_end = self.special_end();
+        while cursor.special < special_end && (specials[cursor.special].col() as usize) < col {
             cursor.special += 1;
         }
-        let column = self.index * self.len() + col;
+        let column = self.cell_start() + col;
         while self.chunk.styles[cursor.style].end as usize <= column {
             cursor.style += 1;
         }
@@ -493,7 +653,7 @@ impl<'a> PackedRowRef<'a> {
                 style,
             };
         }
-        if cursor.special < row.special_end as usize
+        if cursor.special < special_end
             && let s = specials[cursor.special].unpack()
             && s.col as usize == col
         {
@@ -506,7 +666,7 @@ impl<'a> PackedRowRef<'a> {
                 style,
             };
         }
-        let offset = if cursor.special > row.special_start as usize {
+        let offset = if cursor.special > special_start {
             let previous = specials[cursor.special - 1].unpack();
             previous.end as usize + col - previous.col as usize - 1
         } else {
@@ -531,8 +691,9 @@ mod tests {
         for (index, original) in rows.iter().enumerate() {
             let row = packed.row(index);
             assert_eq!(row.identity(), (original.id, original.revision));
-            assert_eq!(row.wrap(), original.wrap);
-            let mut cursor = row.cursor();
+            assert_eq!(row.len(), original.len());
+            assert_eq!(row.has_wide(), original.has_wide());
+            let mut cursor = row.cursor_at(0);
             for (col, cell) in original.iter().enumerate() {
                 assert_eq!(row.get(col), CellRef::from(cell), "row {index}, col {col}");
                 assert_eq!(
@@ -544,18 +705,22 @@ mod tests {
             for col in (0..original.len()).rev() {
                 assert_eq!(row.get(col), CellRef::from(&original[col]));
             }
+            let owned = row.to_owned_row();
+            assert_eq!(owned.id, original.id);
+            assert_eq!(owned.revision, original.revision);
+            assert_eq!(owned.as_ref(), original.as_ref());
         }
     }
 
     #[test]
-    fn narrow_records_keep_empty_tails_continuations_and_ascii_rows_exact() {
+    fn narrow_records_keep_empty_tails_continuations_variable_lengths_and_ascii_rows_exact() {
         assert_eq!(size_of::<NarrowSpecial>(), 6);
         assert_eq!(
             size_of::<PackedRow>(),
             32,
-            "RowWrap must pack into text_cols without growing PackedRow"
+            "PackedRow must stay 32 bytes with variable-length logical lines"
         );
-        let mut r0 = Row::new(vec![
+        let r0 = Row::new(vec![
             Cell {
                 ch: 'é',
                 extra: Some(String::new()),
@@ -579,18 +744,16 @@ mod tests {
                 ..Cell::default()
             },
         ]);
-        r0.set_wrap(RowWrap::Soft);
-        let mut r2 = Row::new(vec![
+        let r2 = Row::new(vec![
             Cell {
                 ch: 'x',
                 ..Cell::default()
             };
-            5
+            9
         ]);
-        r2.set_wrap(RowWrap::WidePad);
         let rows = VecDeque::from([
             r0,
-            Row::new(vec![Cell::default(); 5]),
+            Row::new(Vec::new()),
             r2,
             Row::new(vec![
                 Cell {
@@ -606,14 +769,73 @@ mod tests {
         packed.pack(&rows, &estimate);
         assert!(matches!(packed.special, Specials::Narrow(_)));
         assert_eq!(packed.bytes(), estimate.bytes());
-        assert_eq!(packed.row(0).wrap(), RowWrap::Soft);
-        assert_eq!(packed.row(1).wrap(), RowWrap::None);
-        assert_eq!(packed.row(2).wrap(), RowWrap::WidePad);
-        assert_eq!(packed.row(3).wrap(), RowWrap::None);
+        assert!(packed.row(0).has_wide());
+        assert!(!packed.row(1).has_wide());
+        assert!(!packed.row(2).has_wide());
+        assert!(!packed.row(3).has_wide());
         assert_eq!(packed.row(1).ascii_text(), Some(""));
-        assert_eq!(packed.row(2).ascii_text(), Some("xxxxx"));
+        assert_eq!(packed.row(2).ascii_text(), Some("xxxxxxxxx"));
         assert_eq!(packed.row(3).ascii_text(), Some("\0\0\0\0\0"));
         assert_round_trip(&packed, &rows);
+    }
+
+    #[test]
+    fn sparse_non_unit_wrap_matches_dense_across_widths() {
+        let mut cells = vec![
+            Cell {
+                ch: 'a',
+                ..Cell::default()
+            },
+            Cell {
+                ch: 'é',
+                ..Cell::default()
+            },
+            Cell {
+                ch: '中',
+                width: 2,
+                ..Cell::default()
+            },
+            Cell {
+                width: 0,
+                ..Cell::default()
+            },
+            Cell {
+                ch: 'b',
+                ..Cell::default()
+            },
+            Cell {
+                ch: '文',
+                width: 2,
+                ..Cell::default()
+            },
+            Cell {
+                width: 0,
+                ..Cell::default()
+            },
+        ];
+        cells.extend((0..10).map(|_| Cell {
+            ch: 'z',
+            ..Cell::default()
+        }));
+        let rows = VecDeque::from([Row::new(cells.clone())]);
+        let estimate = PackedChunk::estimate(&rows).unwrap();
+        let mut packed = PackedChunk::default();
+        packed.pack(&rows, &estimate);
+        let packed_row = packed.row(0);
+        for cols in 1..=20 {
+            let mut packed_slices = Vec::new();
+            let mut dense_slices = Vec::new();
+            packed_row.for_each_slice(cols, RowWrap::None, |s| packed_slices.push(s));
+            reflow::for_each_slice_dense(&cells, cols, RowWrap::None, |s| dense_slices.push(s));
+            assert_eq!(packed_slices, dense_slices, "cols={cols}");
+            assert_eq!(packed_row.count_visual_rows(cols), dense_slices.len());
+            for (idx, expected) in dense_slices.iter().enumerate() {
+                assert_eq!(packed_row.slice_at(cols, idx, RowWrap::None), *expected);
+                for off in expected.start..expected.end {
+                    assert_eq!(packed_row.sub_row_for_offset(cols, off), idx);
+                }
+            }
+        }
     }
 
     #[test]
@@ -779,6 +1001,22 @@ mod tests {
             for (col, cell) in row.iter().enumerate() {
                 assert_eq!(packed.row(i).get(col), CellRef::from(cell));
             }
+        }
+    }
+
+    #[test]
+    fn all_empty_batch_packs_with_zero_style_runs() {
+        let rows: VecDeque<_> = (0..32).map(|_| Row::new(Vec::new())).collect();
+        let estimate = PackedChunk::estimate(&rows).unwrap();
+        assert_eq!(estimate.styles, 0);
+        let mut packed = PackedChunk::default();
+        packed.pack(&rows, &estimate);
+        assert_eq!(packed.bytes(), estimate.bytes());
+        assert_eq!(packed.len(), 32);
+        for i in 0..32 {
+            assert_eq!(packed.row(i).len(), 0);
+            assert_eq!(packed.row(i).count_visual_rows(80), 1);
+            assert_eq!(packed.row(i).ascii_text(), Some(""));
         }
     }
 

@@ -177,9 +177,9 @@ the drain timer; see [remaining limits](memory.md#remaining-limits-and-follow-up
 | --- | --- |
 | `Grid::version` | Visual invalidation, including viewport/cursor state |
 | `Grid::content_version` | Content-oriented invalidation for search; presentation-only paths use `bump_view` |
-| `Row::{id, revision}` | Logical row and conservative mutation revision, independent of position |
-| `RowView::identity()` | `(id, revision, projection revision)` for projected content |
-| `history_dropped` | Cumulative rows leaving the global-front sequence; rebases selection/search |
+| `Row::{id, revision}` | Logical line and conservative mutation revision, independent of position |
+| `RowView::identity()` | `(id, revision, (cols << 32) \| sub_row)` for projected visual rows |
+| `history_dropped` | Cumulative visual rows leaving the global-front sequence; rebases selection/search |
 
 Moving a row into history or compacting it preserves identity. Recycling storage
 or cloning a `Row` creates a new ID. A retained allocation address is not a row
@@ -187,85 +187,122 @@ identity. Search captures identities; the shared snapshot uses projected keys to
 avoid recopying unchanged rows. Grid counters are tab-local, so shared renderer
 caches also need tab/session identity or content comparison.
 
-## Decision: immutable compact history with lazy width projection
+## Decision: immutable compact logical-line history with lazy reflow
 
 History is not another mutable live grid. Keeping every blank as a dense `Cell`
 costs far more than its displayed text, and rewriting every history cell during
-resize makes work scale with scrollback area. The current design separates
-immutable stored payloads from visible width semantics.
+resize makes work scale with scrollback area and risks evicting history on
+narrow shrinks. The current design stores **unwrapped logical lines** in
+immutable chunks and computes visual-row wrapping lazily for the active width.
 
 ### Bounded storage batches
 
 [`grid/history/storage.rs`](../src/grid/history/storage.rs) accumulates a dense
-tail of at most **32 rows or 256 KiB** of source cell capacities/cluster tails per
-ordinary batch. It seals at row/byte thresholds, cohort boundaries, or byte
-pressure. A stopped output stream retains only an accounted bounded tail.
-An individually oversized row stays dense without copying it into a packer.
+tail of at most **32 logical lines or 256 KiB** of source cell capacities/cluster
+tails per ordinary batch. Soft-wrapped rows scrolling off `live[0]` append onto
+an unsealed open tail line (`open_wrap`) until their hard break arrives (or the
+line splits cleanly at **16,384 cells** / `BATCH_BYTES` so newline-free floods
+stay bounded). When `seal()` runs while an open tail is present, preceding closed
+lines compact while only the single open line remains dense. A stopped output
+stream retains only an accounted bounded tail. An individually oversized line
+stays dense without copying it into a packer.
 
 [`grid/history/packed.rs`](../src/grid/history/packed.rs) preflights bounded
 batches and packs only when savings reach **one eighth** of dense storage.
-Otherwise it keeps the original rows. Packed chunks contain:
+Otherwise it keeps the original lines. Packed chunks store variable-length
+logical lines (trimmed of trailing default blanks, preserving styled blank
+suffixes):
 
-- Shared UTF-8 text plus indexed row identity/offset records; each 32-byte
-  `PackedRow` packs the row's 2-bit `RowWrap` (`None` / `Soft` / `WidePad`) in
-  the top two bits of its column count (`cols < 2^30`), adding zero history
-  storage.
+- Shared UTF-8 text plus indexed line identity/offset records; each 32-byte
+  `PackedRow` stores cumulative `cell_end` and `special_end` plus a 1-bit
+  `has_wide` flag in `text_cols_and_flags` (`text_cols < 2^30`), allowing
+  unit-width lines to wrap in O(1) without inspecting specials.
 - Sparse metadata preserving exact nontrivial cluster boundaries and widths;
   decoding never resegments text or guesses widths.
-- Consecutive style runs that can coalesce across rows, including hyperlink IDs.
+- Consecutive style runs that coalesce across line boundaries using cumulative
+  cell indices, including hyperlink IDs.
 - Implicit narrow-space text suffixes, while retaining their full styles.
 
 Sparse records use **6 bytes** when a chunk's stored text fits 65,535 bytes,
-admission width is at most 8,192 columns, and stored widths fit two bits. A
+maximum line length is at most 8,192 columns, and stored widths fit two bits. A
 16-bit word holds the column, exact width, and cluster-tail-presence flag; two
 16-bit offsets delimit the original UTF-8 cluster. The flag preserves even an
 explicitly present empty tail. Preflight selects the original wider records
 otherwise, without truncating offsets or unusual cell widths. This does not
-change stored text, style runs, row identities, or width projections.
+change stored text, style runs, row identities, or visual wrapping.
 
 Estimates and retained-capacity accounting use the selected record size. A
 reusable chunk keeps only one record format's allocation; switching formats
 releases the previous record buffer rather than adding another pool.
 
-Preflight retains per-row text ends and up to 64 style runs in bounded stack
+Preflight retains per-line text ends and up to 64 style runs in bounded stack
 scratch. Common batches copy those runs directly, and pack only the text prefix,
 avoiding a second full style scan and repeated suffix trimming. Higher-diversity
 batches use the general packer/adaptive dense decision. There is no new retained
 pool, eager resize rewrite, or relaxed source/savings budget.
 
-Indexed lookup uses admission order. Eviction expires **individual rows**, not
-whole chunks for the line cap. One partially expired oldest compact chunk remains
-fully charged until its last row leaves.
+Indexed lookup uses admission/visual order. Eviction expires **individual
+logical lines** from the front, and resize pullback pops **individual logical
+lines** from the back (`head..tail` on packed chunks). One partially expired
+oldest chunk (and at most one partially popped newest chunk) remains fully
+charged until its last line leaves.
 
-### Width cohorts and projection
+### Non-destructive reflow and lazy visual wrapping
 
-[`grid/history.rs`](../src/grid/history.rs) keeps one compact `Projection` for
-rows admitted in a width cohort. Resize seals the current batch and updates
-cohort metadata, never rewrites sealed row payloads. The projection records the
-surviving prefix, structural padding, wide-edge repair, and whether the cohort's
-`RowWrap` metadata remains valid (any width change clears wrap on both live rows
-and cohorts without rewriting history, height-only shrinks clear `RowWrap` only
-on the new bottom live row, and height growth and theme switches preserve it).
+[`grid/reflow.rs`](../src/grid/reflow.rs) is the single source of truth for
+wrapping a logical line to `cols` (handling unit-width O(1) slicing, `WidePad`
+margin breaks when a width-2 cluster hits `cols - 1`, and visual width-1
+degradation at `cols == 1` while keeping stored wide pairs intact).
 
-Shrink is **destructive**: clipped text must never reappear after regrowth.
-Because cells and structural blanks store semantic `Color` values, switching the
-theme immediately recolors default and ANSI 0–15 cells (including projected
-padding and edge repairs) without rewriting sealed history, while preserving
-256-color (`16..=255`) and truecolor RGB cells across packed and dense storage.
+On `Grid::resize` / `Terminal::resize` (both window resize and `Cmd++`/`Cmd+-`/
+`Cmd+0` zoom):
+
+- **History rewrap:** `History::rewrap(new_cols)` updates per-chunk `visual_first`
+  and `visual_len` with zero heap allocations and zero sealed-payload rewrites
+  (O(1) per chunk when `max_line_len <= new_cols && new_cols >= 2`, integer
+  division for `!has_wide` lines, and sparse-specials walking for wide lines).
+- **Live ↔ scrollback reflow (primary screen):** any open logical line
+  straddling the scrollback/live boundary rejoins `live[0]`; trailing blank rows
+  below `max(cursor.y, last_non_blank)` are dropped first; remaining live rows
+  group into logical lines and re-wrap to `new_cols` with accurate `RowWrap`
+  (`Soft` / `WidePad` / `None`). Overflow pushes up to `cursor.y` top visual rows
+  into scrollback (preserving complete logical lines or an `open_wrap` prefix,
+  never pushing the cursor row off-screen); underflow pulls visual rows back from
+  the bottom of scrollback (except over empty rows below content such as after
+  `clear`), appending structural blanks only after scrollback empties.
+- **Cursor, saved cursor, and scroll anchor:** `cursor`, `Terminal::pending_wrap`
+  at exact margins, and `saved_cursor` / `saved_main_saved_cursor` (`DECSC`,
+  `CSI ? 1049 h/l`) follow their logical offsets across reflow. When scrolled up
+  (`scroll_offset > 0`), the top visible line's `(logical_seq, cell_offset)`
+  anchor keeps the same line pinned to the top of the viewport.
+- **Alternate screen isolation:** active alternate screens (`vim`, `less`, `tmux`)
+  never reflow—they crop/pad and repair split wide halves—while the saved primary
+  screen and scrollback behind them still reflow so `exit_alt` and `dump_primary`
+  see the new layout. Edits/erases on `live[0]` close `open_wrap` only on the
+  primary screen (`!in_alt`).
+- **Theme switches:** cells and `CellRef::DEFAULT_BLANK` structural padding store
+  semantic `Color` values, so switching themes immediately recolors default and
+  ANSI 0–15 cells (including `WidePad` and right-side padding) without rewriting
+  sealed history, while preserving 256-color (`16..=255`) and truecolor RGB cells.
 
 ### One read abstraction and complete accounting
 
-Render, search, links, and copy consume `RowView`/borrowed `CellRef`. Compact ASCII
-rows expose projected text directly for search; general scans borrow cluster
-tails. Only visible rows decode into the existing shared snapshot. Some selection
-helpers still materialize selected rows; never expand the whole history to scan it.
+Render, search, links, dump, and copy consume `RowView`/borrowed `CellRef`.
+Sequential scans (`view_rows`, `search::find_matches`, `SearchPanel::refresh`,
+`dump_primary`) iterate through `for_each_global_line` in linear time without
+per-row chunk seeks. Compact ASCII rows slice directly into packed UTF-8 text
+for search (`RowView::ascii_text`); general scans borrow cluster tails. Only
+visible rows decode into the existing shared snapshot. Some selection helpers
+still materialize selected rows; never expand the whole history to scan it.
 
-The line cap defaults to 10,000 and the per-tab byte budget to 128 MiB. Accounting
-includes chunk/container capacities, tails, dead prefixes, cohort projections,
-and bounded recycling storage: dense buffers, one empty row-header deque, and
-one evicted packed chunk. Release reusable storage before evicting history under
-byte pressure. Clearing history or setting **either cap to zero** releases chunks
-and pools. `history_dropped` advances even when a row is immediately discarded.
+The line cap defaults to 10,000 **logical lines** and the per-tab byte budget to
+128 MiB, so narrowing or zooming in never evicts scrollback due to increased
+visual row counts. Accounting includes chunk/container capacities, tails, dead
+prefixes/suffixes, and bounded recycling storage: dense buffers, one empty
+row-header deque, and one evicted packed chunk. Release reusable storage before
+evicting history under byte pressure. Clearing history or setting **either cap
+to zero** releases chunks and pools. `history_dropped` advances by the evicted
+visual row count even when a row is immediately discarded.
 
 The live/alternate grid remains dense. `app::geometry::clamp_grid_size` is shared
 by window, Grid, and PTY paths: per-axis limits, PTY `u16`, and a hard 1,048,576
@@ -279,7 +316,8 @@ cargo test --locked grid::
 ```
 
 Keep byte-split equivalence, pending-wrap Unicode, BCE, alt/margin isolation,
-bulk-operation equivalence, row-ID recycling, eager-reference resize/theme
-equivalence, exact eviction, zero-cap release, and accounting tests. See
-[performance](performance.md) for release/memory probes and
-[memory](memory.md) for what their byte counters exclude.
+bulk-operation equivalence, row-ID recycling, eager-reference reflow/theme
+equivalence, boundary split/pullback, scroll-anchor preservation, exact eviction,
+zero-cap release, and accounting tests. See [performance](performance.md) for
+release/memory probes and [memory](memory.md) for what their byte counters
+exclude.

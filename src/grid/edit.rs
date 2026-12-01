@@ -432,8 +432,12 @@ impl Grid {
             0 => {
                 // cursor to end
                 let (cx, cy) = (self.cursor.x, self.cursor.y);
-                if cx == 0 && cy > 0 {
-                    self.cells[cy - 1].set_wrap(RowWrap::None);
+                if cx == 0 {
+                    if cy > 0 {
+                        self.cells[cy - 1].set_wrap(RowWrap::None);
+                    } else if !self.in_alt {
+                        self.scrollback.close_open_line();
+                    }
                 }
                 self.cells[cy].set_wrap(RowWrap::None);
                 for x in cx..self.cols {
@@ -449,6 +453,9 @@ impl Grid {
             }
             1 => {
                 let (cx, cy) = (self.cursor.x, self.cursor.y);
+                if !self.in_alt {
+                    self.scrollback.close_open_line();
+                }
                 for y in 0..cy {
                     self.cells[y].set_wrap(RowWrap::None);
                     for x in 0..self.cols {
@@ -483,8 +490,12 @@ impl Grid {
         let y = self.cursor.y.min(self.rows.saturating_sub(1));
         match mode {
             0 => {
-                if self.cursor.x == 0 && y > 0 {
-                    self.cells[y - 1].set_wrap(RowWrap::None);
+                if self.cursor.x == 0 {
+                    if y > 0 {
+                        self.cells[y - 1].set_wrap(RowWrap::None);
+                    } else if !self.in_alt {
+                        self.scrollback.close_open_line();
+                    }
                 }
                 self.cells[y].set_wrap(RowWrap::None);
                 for x in self.cursor.x..self.cols {
@@ -494,6 +505,8 @@ impl Grid {
             1 => {
                 if y > 0 {
                     self.cells[y - 1].set_wrap(RowWrap::None);
+                } else if !self.in_alt {
+                    self.scrollback.close_open_line();
                 }
                 if self.cursor.x.saturating_add(1) >= self.cols {
                     self.cells[y].set_wrap(RowWrap::None);
@@ -505,6 +518,8 @@ impl Grid {
             2 => {
                 if y > 0 {
                     self.cells[y - 1].set_wrap(RowWrap::None);
+                } else if !self.in_alt {
+                    self.scrollback.close_open_line();
                 }
                 self.cells[y].set_wrap(RowWrap::None);
                 for x in 0..self.cols {
@@ -520,6 +535,9 @@ impl Grid {
 
     pub fn clear_all(&mut self) {
         self.stick_to_bottom();
+        if !self.in_alt {
+            self.scrollback.close_open_line();
+        }
         let blank = self.erase_cell();
         for row in &mut self.cells {
             row.set_wrap(RowWrap::None);
@@ -589,8 +607,12 @@ impl Grid {
             self.bump();
             return;
         }
-        if x == 0 && y > 0 {
-            self.cells[y - 1].set_wrap(RowWrap::None);
+        if x == 0 {
+            if y > 0 {
+                self.cells[y - 1].set_wrap(RowWrap::None);
+            } else if !self.in_alt {
+                self.scrollback.close_open_line();
+            }
         }
         self.cells[y].set_wrap(RowWrap::None);
         self.cells[y][x..].rotate_right(n);
@@ -623,8 +645,12 @@ impl Grid {
             self.bump();
             return;
         }
-        if x == 0 && y > 0 {
-            self.cells[y - 1].set_wrap(RowWrap::None);
+        if x == 0 {
+            if y > 0 {
+                self.cells[y - 1].set_wrap(RowWrap::None);
+            } else if !self.in_alt {
+                self.scrollback.close_open_line();
+            }
         }
         self.cells[y].set_wrap(RowWrap::None);
         self.cells[y][x..].rotate_left(n);
@@ -656,8 +682,12 @@ impl Grid {
             self.bump();
             return;
         }
-        if x == 0 && y > 0 {
-            self.cells[y - 1].set_wrap(RowWrap::None);
+        if x == 0 {
+            if y > 0 {
+                self.cells[y - 1].set_wrap(RowWrap::None);
+            } else if !self.in_alt {
+                self.scrollback.close_open_line();
+            }
         }
         if x.saturating_add(n) >= self.cols {
             self.cells[y].set_wrap(RowWrap::None);

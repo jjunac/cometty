@@ -11,7 +11,7 @@ from a single host.
 
 | Storage | Current bound / release policy | Outside that bound |
 | --- | --- | --- |
-| History, per tab | Default 10,000 rows **and** 128 MiB accounted storage; chunks/tails/pools/projections charged; either zero cap releases everything | Live cells, other tabs, search, renderer, allocator overhead |
+| History, per tab | Default 10,000 logical lines (≤16,384 cells/line) **and** 128 MiB accounted storage; chunks/tails/dead prefixes & suffixes/pools charged; zero-allocation resize reflow; either zero cap releases everything | Live cells, other tabs, search, renderer, allocator overhead |
 | Live screen / saved main | Hard 1,048,576 logical cells **per buffer**, shared geometry clamp; at most one saved main screen | Vector high-water capacities, unbounded cluster tails |
 | Raw OSC, per terminal | 2 MiB wire limit before accumulation; >64 KiB completion/cancellation releases raw storage | Handler requests, logs, clipboard API/native copies |
 | OSC 52 | 1 MiB decoded data and final UTF-8 text | Original clipboard read, encoded reply/transient copies |
@@ -34,11 +34,11 @@ Sources: [`grid/history.rs`](../src/grid/history.rs),
 [`renderer/text.rs`](../src/renderer/text.rs).
 
 History accounting uses retained **capacities**, not just populated lengths.
-A partially expired compact chunk stays fully charged; reusable pools and
-projection overhead also count. Some container overhead is estimated, so this
+Partially expired/popped compact chunks stay fully charged; reusable pools also
+count. Some container overhead is estimated, so this
 budget is not malloc physical footprint. Compact history saves space for ordinary
 text but adds bounded packing work and can fall back to dense storage for
-high-entropy text/styles. See [terminal model](terminal.md#decision-immutable-compact-history-with-lazy-width-projection).
+high-entropy text/styles. See [terminal model](terminal.md#decision-immutable-compact-logical-line-history-with-lazy-reflow).
 
 Unicode metadata uses checked narrow records where possible, with the original
 wider format as fallback. Each chunk retains only one record buffer; accounting

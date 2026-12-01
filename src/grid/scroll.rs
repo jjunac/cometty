@@ -8,34 +8,62 @@ impl Grid {
     /// Rows actually on screen, accounting for scrollback viewing.
     /// `scroll_offset == 0` is the live view; `> 0` looks that many lines up.
     pub fn view_rows(&self) -> Vec<RowView<'_>> {
-        let off = self.scroll_offset.min(self.scrollback.len());
+        let sb = self.scrollback.visual_len();
+        let off = self.scroll_offset.min(sb);
         if off == 0 || self.rows == 0 {
             return self.cells.iter().map(Self::live_row_view).collect();
         }
-        let sb = self.scrollback.len();
-        (0..self.rows)
-            .map(|i| {
-                let global = sb - off + i;
-                if global < sb {
-                    self.history_row_view(global).expect("visible history row")
-                } else {
-                    Self::live_row_view(&self.cells[global - sb])
-                }
-            })
-            .collect()
+        let mut out = Vec::with_capacity(self.rows);
+        let start = sb - off;
+        let hist_end = (start + self.rows).min(sb);
+        self.for_each_history_row(start, hist_end, |_, row| out.push(row));
+        let remaining = self.rows.saturating_sub(out.len());
+        out.extend(self.cells.iter().take(remaining).map(Self::live_row_view));
+        out
+    }
+
+    /// Visit global visual lines in `start..end.min(self.total_lines())`
+    /// sequentially without per-row history seeks.
+    pub fn for_each_global_line<'a>(
+        &'a self,
+        start: usize,
+        end: usize,
+        mut f: impl FnMut(usize, RowView<'a>),
+    ) {
+        let end = end.min(self.total_lines());
+        if start >= end {
+            return;
+        }
+        let sb = self.scrollback.visual_len();
+        if start < sb {
+            self.for_each_history_row(start, end.min(sb), &mut f);
+        }
+        if end > sb {
+            let live_start = start.saturating_sub(sb);
+            let live_end = end - sb;
+            for (i, row) in self
+                .cells
+                .iter()
+                .enumerate()
+                .take(live_end)
+                .skip(live_start)
+            {
+                f(sb + i, Self::live_row_view(row));
+            }
+        }
     }
 
     // Read accessor for tests/inspection; the app itself renders in bulk via
     // `visible_rows`, so silence the binary-crate `dead_code` lint.
     #[allow(dead_code)]
     pub fn scrollback_len(&self) -> usize {
-        self.scrollback.len()
+        self.scrollback.visual_len()
     }
 
     /// Total lines in global space: scrollback + visible.
     #[allow(dead_code)]
     pub fn total_lines(&self) -> usize {
-        self.scrollback.len() + self.rows
+        self.scrollback.visual_len() + self.rows
     }
 
     /// Chars of a global line (`0` = oldest scrollback). Returns `None`
@@ -56,7 +84,7 @@ impl Grid {
     /// Borrowed cells of a global line, for hot read-only paths (search)
     /// that must not clone a whole scrollback row per line.
     pub fn global_line(&self, global: usize) -> Option<RowView<'_>> {
-        let sb = self.scrollback.len();
+        let sb = self.scrollback.visual_len();
         if global < sb {
             self.history_row_view(global)
         } else {
@@ -65,7 +93,7 @@ impl Grid {
     }
 
     pub fn scroll_offset(&self) -> usize {
-        self.scroll_offset.min(self.scrollback.len())
+        self.scroll_offset.min(self.scrollback.visual_len())
     }
 
     /// Scroll the view by `delta` lines (`> 0` = up into history).
@@ -74,8 +102,9 @@ impl Grid {
         if self.in_alt {
             return false;
         }
-        let max = self.scrollback.len() as isize;
-        let cur = self.scroll_offset.min(self.scrollback.len()) as isize;
+        let sb = self.scrollback.visual_len();
+        let max = sb as isize;
+        let cur = self.scroll_offset.min(sb) as isize;
         let next = (cur + delta).clamp(0, max) as usize;
         if next == self.scroll_offset {
             return false;
@@ -89,7 +118,7 @@ impl Grid {
         if self.in_alt {
             return false;
         }
-        self.scroll_by(self.scrollback.len() as isize)
+        self.scroll_by(self.scrollback.visual_len() as isize)
     }
 
     pub fn scroll_to_bottom(&mut self) -> bool {
@@ -107,7 +136,7 @@ impl Grid {
         if self.in_alt {
             return false;
         }
-        let next = offset.min(self.scrollback.len());
+        let next = offset.min(self.scrollback.visual_len());
         if next == self.scroll_offset {
             return false;
         }
@@ -249,6 +278,8 @@ impl Grid {
         // borders (`top - 1 -> top`, and `bottom -> bottom + 1` on scroll-down).
         if top > 0 {
             self.cells[top - 1].set_wrap(RowWrap::None);
+        } else if !self.in_alt {
+            self.scrollback.close_open_line();
         }
         if down {
             self.cells[bottom].set_wrap(RowWrap::None);

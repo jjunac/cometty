@@ -322,16 +322,10 @@ impl App {
             &self.config.terminal,
         );
         for tab in &mut self.tabs {
-            if cols != tab.terminal.cols() || rows != tab.terminal.rows() {
+            if tab.resize(cols, rows) {
                 log::debug!(
                     "grid resized to {cols}x{rows} (window {width}x{height} @ {scale}x, term {term_h}px)"
                 );
-                tab.terminal.resize(cols, rows);
-                tab.pty.resize(cols, rows);
-                tab.selection = None;
-                tab.selecting = false;
-                tab.select_mode = crate::selection::SelectMode::Char;
-                tab.select_anchor = None;
             }
         }
     }

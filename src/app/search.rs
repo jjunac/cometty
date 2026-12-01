@@ -148,9 +148,11 @@ impl SearchPanel {
         {
             let _timing = crate::perf::measure(crate::perf::Metric::Search);
             self.matches = search::find_matches(grid, &self.query);
-            self.row_ids = (0..grid.total_lines())
-                .map(|line| grid.global_line(line).unwrap().identity())
-                .collect();
+            self.row_ids.clear();
+            self.row_ids.reserve(grid.total_lines());
+            grid.for_each_global_line(0, grid.total_lines(), |_, row| {
+                self.row_ids.push(row.identity());
+            });
             self.searched_dropped = grid.history_dropped();
         }
         self.matches_generation = self.matches_generation.wrapping_add(1);
@@ -252,8 +254,8 @@ impl SearchPanel {
                 grid.rows(),
             );
             // A hand-built panel (tests/future imports) has no identity map;
-            // only a complete map may suppress hits after eviction.
-            if self.row_ids.len() == grid.total_lines().saturating_add(delta) {
+            // only a populated map suppresses hits after eviction or resize.
+            if !self.row_ids.is_empty() {
                 for (row, ranges) in view.rows.iter_mut().enumerate() {
                     let line = key.base + row;
                     let expected = self.row_ids.get(line.saturating_add(delta)).copied();
@@ -663,5 +665,34 @@ mod tests {
         assert_eq!(view.rows[0], vec![(0, 3)], "same row, shifted global line");
         assert!(view.rows[1].is_empty(), "recycled rows inherit no old hits");
         assert_eq!(panel.current_match_in(&g).unwrap().line, 3);
+    }
+
+    #[test]
+    fn width_resize_suppresses_stale_highlights_until_debounced_rescan_runs() {
+        let mut g = Grid::new(20, 2, Theme::default());
+        for ch in "prefix needle suffix".chars() {
+            g.put_char(ch);
+        }
+        let mut panel = SearchPanel::default();
+        panel.focus_or_open();
+        panel.query = "needle".into();
+        panel.query_changed();
+        panel.refresh(&g);
+        assert_eq!(panel.view(&g).unwrap().rows[0], vec![(7, 12)]);
+
+        // Reflow narrower while `searched_at` is still inside the debounce window:
+        // stale column highlights must be suppressed rather than drawn misaligned.
+        g.resize(8, 2);
+        let stale = panel.view(&g).unwrap();
+        assert!(stale.rows.iter().all(Vec::is_empty));
+        assert_eq!(stale.active, None);
+
+        // Once the rescan runs, highlights reflect the reflowed grid.
+        panel.searched_at = None;
+        panel.refresh(&g);
+        g.resize(20, 2);
+        panel.searched_at = None;
+        panel.refresh(&g);
+        assert_eq!(panel.view(&g).unwrap().rows[0], vec![(7, 12)]);
     }
 }

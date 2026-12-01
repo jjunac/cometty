@@ -78,12 +78,9 @@ pub fn find_matches(grid: &Grid, query: &str) -> Vec<Match> {
     // Reused across rows so a full-buffer scan doesn't allocate per cell.
     let mut hay = String::new();
     let mut spans: Vec<Span> = Vec::new();
-    for line in first..grid.total_lines() {
-        let Some(row) = grid.global_line(line) else {
-            continue;
-        };
+    grid.for_each_global_line(first, grid.total_lines(), |line, row| {
         if row.len() == 0 {
-            continue;
+            return;
         }
         if let Some(text) = row.ascii_text() {
             let text = if sensitive {
@@ -105,7 +102,7 @@ pub fn find_matches(grid: &Grid, query: &str) -> Vec<Match> {
                 });
                 from = end;
             }
-            continue;
+            return;
         }
         hay.clear();
         spans.clear();
@@ -150,7 +147,7 @@ pub fn find_matches(grid: &Grid, query: &str) -> Vec<Match> {
             hay.make_ascii_lowercase();
         }
         if hay.is_empty() {
-            continue;
+            return;
         }
         let mut from = 0;
         while from < hay.len() {
@@ -168,7 +165,7 @@ pub fn find_matches(grid: &Grid, query: &str) -> Vec<Match> {
             }
             from = end;
         }
-    }
+    });
     out
 }
 

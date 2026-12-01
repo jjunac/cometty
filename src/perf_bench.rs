@@ -483,6 +483,18 @@ fn headless_release() {
         resize_grid.resize(201, 60);
         resize_grid.resize(200, 60);
     });
+    let mut wrapped_resize_grid = Grid::new_with_config(120, 40, theme, &config);
+    for i in 0..10_040 {
+        wrapped_resize_grid.set_cursor(0, 0);
+        for ch in format!("log line {i:05}: {}", "a".repeat(80)).chars() {
+            wrapped_resize_grid.put_char(ch);
+        }
+        wrapped_resize_grid.scroll_up(1);
+    }
+    measure("resize_reflow_10k_120_60", 5, || {
+        wrapped_resize_grid.resize(60, 40);
+        wrapped_resize_grid.resize(120, 40);
+    });
     let mut scroll_grid = Grid::new_with_config(200, 60, theme, &config);
     for _ in 0..10_100 {
         scroll_grid.newline();

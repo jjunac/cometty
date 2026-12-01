@@ -1,12 +1,12 @@
-//! History widths are projected, never eagerly rewritten. Rows admitted
-//! between resizes share a compact projection (a cohort). A projection
-//! retains the surviving original prefix and runs of structural padding
-//! (`Color::Default`), recording destructive shrink and edge repair
-//! without a resize journal or cloning every cell on each width increment.
+//! History stores unwrapped logical lines in immutable compact chunks and
+//! projects visual rows lazily for the current grid width. Resizing updates
+//! per-chunk visual counts without rewriting sealed payloads, so shrinking
+//! never truncates text or evicts scrollback lines and widening unwraps them
+//! losslessly.
 
+use super::reflow::VisualSlice;
 use super::{Cell, CellRef, Grid, Row, RowWrap};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 mod packed;
 mod storage;
@@ -14,86 +14,38 @@ mod storage;
 pub(super) use storage::History;
 use storage::StoredRow;
 
-#[derive(Debug)]
-struct Padding {
-    start: usize,
-    cell: Cell,
-}
-
-#[derive(Debug)]
-pub(super) struct Projection {
-    kept: usize,
-    cols: usize,
-    edge: Option<Cell>,
-    padding: Vec<Padding>,
-    count: usize,
-    revision: u64,
-    wrap_valid: bool,
-}
-
-impl Projection {
-    fn new(cols: usize) -> Self {
-        Self {
-            kept: cols,
-            cols,
-            edge: None,
-            padding: Vec::new(),
-            count: 0,
-            revision: 0,
-            wrap_valid: true,
-        }
-    }
-
-    fn resize(&mut self, cols: usize, blank: &Cell) {
-        if cols != self.cols {
-            self.revision = self.revision.wrapping_add(1);
-            self.wrap_valid = false;
-        }
-        if cols < self.cols {
-            if cols < self.kept {
-                self.kept = cols;
-                self.edge = Some(blank.clone());
-            }
-            self.padding.retain(|p| p.start < cols);
-        } else if cols > self.cols && self.padding.last().is_none_or(|p| p.cell != *blank) {
-            self.padding.push(Padding {
-                start: self.cols,
-                cell: blank.clone(),
-            });
-        }
-        self.cols = cols;
-    }
-
-    fn bytes(&self) -> usize {
-        size_of::<Self>() + self.padding.capacity() * size_of::<Padding>()
-            // Conservative allowance for BTreeMap node/key overhead.
-            + 64
-    }
-}
-
-/// A borrowed, repaired view shared by rendering, search, selection and links.
-/// Synthetic blanks are borrowed from the cohort, not allocated per cell/row.
+/// A borrowed visual-row view shared by rendering, search, selection, dump,
+/// and links. Structural right padding and `WidePad` margin cells resolve to
+/// `CellRef::DEFAULT_BLANK` (following the active theme without rewriting
+/// sealed history).
 #[derive(Clone, Copy, Debug)]
 pub struct RowView<'a> {
     row: StoredRow<'a>,
-    projection: Option<&'a Projection>,
+    slice_start: usize,
+    slice_end: usize,
+    cols: usize,
+    sub_row: usize,
+    wrap: RowWrap,
 }
 
 impl<'a> RowView<'a> {
     pub fn identity(&self) -> (u64, u64, u64) {
         let (id, revision) = self.row.identity();
-        (id, revision, self.projection.map_or(0, |p| p.revision))
+        (
+            id,
+            revision,
+            ((self.cols as u64) << 32) | (self.sub_row as u64),
+        )
     }
+
     pub fn wrap(&self) -> RowWrap {
-        if self.projection.is_some_and(|p| !p.wrap_valid) {
-            RowWrap::None
-        } else {
-            self.row.wrap()
-        }
+        self.wrap
     }
+
     pub fn len(&self) -> usize {
-        self.projection.map_or(self.row.len(), |p| p.cols)
+        self.cols
     }
+
     pub fn get(&self, col: usize) -> Option<CellRef<'a>> {
         self.get_with_cursor(col, None)
     }
@@ -103,53 +55,59 @@ impl<'a> RowView<'a> {
         col: usize,
         cursor: Option<&mut packed::Cursor>,
     ) -> Option<CellRef<'a>> {
-        if col >= self.len() {
+        if col >= self.cols {
             return None;
         }
-        if let Some(p) = self.projection
-            && col >= p.kept
-        {
-            let run = p
-                .padding
-                .partition_point(|run| run.start <= col)
-                .checked_sub(1)?;
-            return Some((&p.padding[run].cell).into());
+        let slice_len = self.slice_end - self.slice_start;
+        if self.cols == 1 && slice_len == 2 {
+            // A wide character projected onto a 1-column viewport degrades
+            // visually to width 1 while its stored logical pair stays intact.
+            let mut cell = self.get_logical(self.slice_start, cursor);
+            cell.width = 1;
+            return Some(cell);
         }
-        let cell = match self.row {
-            StoredRow::Dense(row) => (&row[col]).into(),
+        if col >= slice_len {
+            return Some(CellRef::DEFAULT_BLANK);
+        }
+        Some(self.get_logical(self.slice_start + col, cursor))
+    }
+
+    #[inline]
+    fn get_logical(&self, logical_col: usize, cursor: Option<&mut packed::Cursor>) -> CellRef<'a> {
+        match self.row {
+            StoredRow::Dense(row) => (&row[logical_col]).into(),
             StoredRow::Packed(row) => match cursor {
-                Some(cursor) => row.get_next(col, cursor),
-                None => row.get(col),
+                Some(cursor) => row.get_next(logical_col, cursor),
+                None => row.get(logical_col),
             },
-        };
-        if let Some(p) = self.projection
-            && col + 1 == p.kept
-            && cell.width == 2
-            && let Some(blank) = &p.edge
-        {
-            return Some(blank.into());
         }
-        Some(cell)
     }
 
     pub fn iter(&self) -> RowIter<'a> {
         RowIter {
             view: *self,
             front: 0,
-            back: self.len(),
+            back: self.cols,
             cursor: match self.row {
                 StoredRow::Dense(_) => packed::Cursor::default(),
-                StoredRow::Packed(row) => row.cursor(),
+                StoredRow::Packed(row) => {
+                    if self.slice_start < self.slice_end {
+                        row.cursor_at(self.slice_start)
+                    } else {
+                        packed::Cursor::default()
+                    }
+                }
             },
         }
     }
+
     pub fn to_vec(self) -> Vec<Cell> {
         self.iter().map(CellRef::to_cell).collect()
     }
 
     /// Decode directly into the already bounded shared viewport snapshot.
     pub fn copy_into(self, dst: &mut Vec<Cell>) {
-        dst.truncate(self.len());
+        dst.truncate(self.cols);
         let existing = dst.len();
         if let Some(cells) = self.as_slice() {
             // Preserve the original dense live-screen copy path. Only compact
@@ -164,15 +122,16 @@ impl<'a> RowView<'a> {
         for cell in dst.iter_mut() {
             cells.next().expect("snapshot column").copy_into(cell);
         }
-        dst.reserve(self.len() - existing);
+        dst.reserve(self.cols - existing);
         dst.extend(cells.map(CellRef::to_cell));
     }
+
     pub fn as_slice(&self) -> Option<&'a [Cell]> {
         match self.row {
             StoredRow::Dense(row)
-                if self.projection.is_none_or(|p| {
-                    p.kept == p.cols && p.cols == row.len() && p.edge.is_none()
-                }) =>
+                if self.slice_start == 0
+                    && self.slice_end == self.cols
+                    && self.cols == row.len() =>
             {
                 Some(row)
             }
@@ -181,15 +140,17 @@ impl<'a> RowView<'a> {
     }
 
     /// A compact ASCII row is already a search haystack with byte == column.
-    /// Apply the same destructive prefix projection before exposing any text.
+    /// Slice directly to this visual sub-row without copying or decoding cells.
     pub fn ascii_text(&self) -> Option<&'a str> {
         let StoredRow::Packed(row) = self.row else {
             return None;
         };
         let text = row.ascii_text()?;
-        let kept = self.projection.map_or(self.len(), |p| p.kept);
-        Some(text[..text.len().min(kept)].trim_end_matches(' '))
+        let start = self.slice_start.min(text.len());
+        let end = self.slice_end.min(text.len());
+        Some(text[start..end].trim_end_matches(' '))
     }
+
     pub fn materialize(self) -> Cow<'a, [Cell]> {
         self.as_slice()
             .map_or_else(|| Cow::Owned(self.to_vec()), Cow::Borrowed)
@@ -245,54 +206,52 @@ impl Grid {
     pub(super) fn live_row_view(row: &Row) -> RowView<'_> {
         RowView {
             row: StoredRow::Dense(row),
-            projection: None,
+            slice_start: 0,
+            slice_end: row.len(),
+            cols: row.len(),
+            sub_row: 0,
+            wrap: row.wrap,
         }
     }
 
-    pub(super) fn history_row_view(&self, index: usize) -> Option<RowView<'_>> {
-        let (cohort, row) = self.scrollback.get(index)?;
-        Some(RowView {
+    #[inline]
+    fn projected_row_view<'a>(row: StoredRow<'a>, slice: VisualSlice, cols: usize) -> RowView<'a> {
+        RowView {
             row,
-            projection: self.history_widths.get(&cohort),
-        })
+            slice_start: slice.start,
+            slice_end: slice.end,
+            cols,
+            sub_row: slice.sub_row,
+            wrap: slice.wrap,
+        }
     }
 
-    pub(super) fn resize_history(&mut self, cols: usize, blank: &Cell) {
-        if cols == self.cols {
-            return;
-        }
-        // A chunk never mixes admission widths. Sealing does not materialize
-        // old projections or change logical row identities.
-        self.scrollback.seal();
-        self.scrollback.discard_spares();
-        // One small update per cohort, not per history cell. Cohorts and
-        // padding storage are included in the history budget and retired
-        // with their last row. Padding runs are bounded by column count.
-        for p in self.history_widths.values_mut() {
-            p.resize(cols, blank);
-        }
-        self.history_projection_bytes = self.history_widths.values().map(Projection::bytes).sum();
-        self.history_cohort = self.history_cohort.wrapping_add(1);
-        self.enforce_history_budget();
+    pub(super) fn history_row_view(&self, visual_idx: usize) -> Option<RowView<'_>> {
+        let (row, slice) = self.scrollback.get_visual(visual_idx)?;
+        Some(Self::projected_row_view(row, slice, self.cols))
     }
 
-    fn pop_history(&mut self) -> Option<Row> {
-        let (cohort, row) = self.scrollback.pop_front()?;
-        let p = self
-            .history_widths
-            .get_mut(&cohort)
-            .expect("history cohort");
-        p.count -= 1;
-        if p.count == 0 {
-            self.history_projection_bytes -= p.bytes();
-            self.history_widths.remove(&cohort);
-        }
-        self.history_dropped = self.history_dropped.saturating_add(1);
+    pub(super) fn for_each_history_row<'a>(
+        &'a self,
+        start: usize,
+        end: usize,
+        mut f: impl FnMut(usize, RowView<'a>),
+    ) {
+        let cols = self.cols;
+        self.scrollback
+            .for_each_visual_row(start, end, |idx, row, slice| {
+                f(idx, Self::projected_row_view(row, slice, cols));
+            });
+    }
+
+    pub(super) fn pop_history(&mut self) -> Option<Row> {
+        let (evicted_visuals, row) = self.scrollback.pop_front()?;
+        self.history_dropped = self.history_dropped.saturating_add(evicted_visuals as u64);
         row
     }
 
     pub fn history_bytes(&self) -> usize {
-        self.scrollback.bytes() + self.history_projection_bytes
+        self.scrollback.bytes()
     }
 
     pub fn history_dropped(&self) -> u64 {
@@ -300,31 +259,17 @@ impl Grid {
     }
 
     pub(super) fn enforce_history_budget(&mut self) {
-        if self.max_scrollback == 0 || self.max_history_bytes == 0 {
-            self.reset_history();
-            return;
-        }
-        if self.history_bytes() > self.max_history_bytes {
-            self.scrollback.seal();
-            self.scrollback.release_unused();
-        }
-        while !self.scrollback.is_empty()
-            && (self.scrollback.len() > self.max_scrollback
-                || self.history_bytes() > self.max_history_bytes)
-        {
-            self.pop_history();
-            if self.history_bytes() > self.max_history_bytes {
-                self.scrollback.release_unused();
-            }
-        }
-        if self.scrollback.is_empty() || self.history_bytes() > self.max_history_bytes {
-            self.scrollback.release_unused();
-        }
-        self.scroll_offset = self.scroll_offset.min(self.scrollback.len());
+        Self::enforce_history_limits(
+            &mut self.scrollback,
+            self.max_scrollback,
+            self.max_history_bytes,
+            &mut self.history_dropped,
+        );
+        self.scroll_offset = self.scroll_offset.min(self.scrollback.visual_len());
     }
 
-    /// Move a live row into history and directly recycle an evicted buffer.
-    /// A zero line/byte cap retains no history at all.
+    /// Move a live row into history and directly recycle an evicted or merged
+    /// buffer. A zero line/byte cap retains no history at all.
     pub(super) fn archive_row(&mut self, row: Row) -> Row {
         let fill = self.erase_cell();
         let mut spare = None;
@@ -334,21 +279,26 @@ impl Grid {
             self.history_dropped = self.history_dropped.saturating_add(1);
             spare = Some(row);
         } else {
-            if self.scrollback.len() >= self.max_scrollback {
+            // Pre-evict before pushing a new logical line so a freshly emptied
+            // packed chunk is immediately reusable on the very next seal.
+            if self.scrollback.open_wrap() == RowWrap::None
+                && self.scrollback.logical_len() >= self.max_scrollback
+            {
                 spare = self.pop_history();
             }
-            let p = self
-                .history_widths
-                .entry(self.history_cohort)
-                .or_insert_with(|| {
-                    let p = Projection::new(self.cols);
-                    self.history_projection_bytes += p.bytes();
-                    p
-                });
-            p.count += 1;
-            self.scrollback.push(row, self.history_cohort);
+            if let Some(recycled) = self.scrollback.push_live_row(row)
+                && spare.is_none()
+            {
+                spare = Some(recycled);
+            }
             if spare.is_none() {
                 spare = self.scrollback.take_spare();
+            }
+            while self.scrollback.logical_len() > self.max_scrollback {
+                let evicted = self.pop_history();
+                if spare.is_none() {
+                    spare = evicted;
+                }
             }
             if self.history_bytes() > self.max_history_bytes {
                 self.scrollback.seal();
@@ -378,10 +328,8 @@ impl Grid {
     pub(super) fn reset_history(&mut self) {
         self.history_dropped = self
             .history_dropped
-            .saturating_add(self.scrollback.len() as u64);
-        self.scrollback = History::default();
-        self.history_widths = BTreeMap::new();
-        self.history_projection_bytes = 0;
+            .saturating_add(self.scrollback.visual_len() as u64);
+        self.scrollback = History::new(self.cols);
         self.scroll_offset = 0;
     }
 }
@@ -391,17 +339,29 @@ mod tests {
     use super::*;
     use crate::{config::Config, theme::Theme};
 
+    /// Reference eager non-destructive wrap of one logical line at `width`.
+    fn reference_wrap_line(line: &[Cell], width: usize, blank: &Cell) -> Vec<(Vec<Cell>, RowWrap)> {
+        let mut out = Vec::new();
+        super::super::reflow::for_each_slice_dense(line, width, RowWrap::None, |slice| {
+            let row = super::super::reflow::materialize_slice(line, slice, width, blank, None);
+            out.push((row.to_vec(), slice.wrap));
+        });
+        out
+    }
+
     #[test]
-    fn lazy_widths_match_eager_resize_with_theme_changes_and_new_cohorts() {
+    fn lazy_reflow_matches_eager_reference_without_rewriting_sealed_chunks() {
         let mut g = Grid::new(9, 2, Theme::default());
         let mut reference: Vec<Vec<Cell>> = Vec::new();
         for (i, width) in [12, 7, 11, 4, 8, 3, 9, 2, 6, 13]
             .into_iter()
             .cycle()
-            .take(150)
+            .take(100)
             .enumerate()
         {
+            // Write one hard-broken line on row 0 and archive it into scrollback.
             g.set_cursor(0, 0);
+            g.erase_in_line(2);
             g.put_char('e');
             g.put_char('\u{301}');
             if g.cols() >= 3 {
@@ -410,7 +370,8 @@ mod tests {
             while g.cursor().x < g.cols() {
                 g.put_char('x');
             }
-            reference.push(g.cells[0].to_vec());
+            let trimmed = g.cells[0].trimmed_len();
+            reference.push(g.cells[0][..trimmed].to_vec());
             g.scroll_up(1);
             g.scrollback.seal();
             let ptrs = g.scrollback.storage_addresses();
@@ -421,29 +382,25 @@ mod tests {
                 g.set_theme(Theme::default());
             }
             let blank = g.blank_cell();
+            // Resize width only (keep live screen empty below so scrollback is
+            // not pulled back onto live during this pure history test).
+            g.set_cursor(0, 0);
+            g.erase_in_display(2);
             g.resize(width, 2);
-            for row in &mut reference {
-                row.resize(width, blank.clone());
-                Grid::fix_row_wide(row, &blank);
-            }
-            for (line, expected) in reference.iter().enumerate() {
-                assert_eq!(
-                    g.global_line(line).unwrap().to_vec(),
-                    *expected,
-                    "step {i} line {line}"
-                );
+            let expected_rows: Vec<(Vec<Cell>, RowWrap)> = reference
+                .iter()
+                .flat_map(|line| reference_wrap_line(line, width, &blank))
+                .collect();
+            assert_eq!(g.scrollback_len(), expected_rows.len(), "step {i}");
+            for (line, (expected_cells, expected_wrap)) in expected_rows.iter().enumerate() {
+                let view = g.global_line(line).unwrap();
+                assert_eq!(view.to_vec(), *expected_cells, "step {i} line {line}");
+                assert_eq!(view.wrap(), *expected_wrap, "step {i} line {line}");
             }
             assert_eq!(
                 g.scrollback.storage_addresses(),
                 ptrs,
                 "sealed history never rewritten on resize"
-            );
-            assert_eq!(
-                g.history_projection_bytes,
-                g.history_widths
-                    .values()
-                    .map(Projection::bytes)
-                    .sum::<usize>()
             );
         }
     }
@@ -468,7 +425,6 @@ mod tests {
                 .all(|c| c.bg == g.pen.bg && c.extra.is_none())
         );
         assert!(g.history_bytes() <= cfg.terminal.scrollback_bytes);
-        assert_eq!(g.history_widths.len(), 1);
     }
 
     #[test]
@@ -502,23 +458,43 @@ mod tests {
     }
 
     #[test]
-    fn clipped_history_is_identical_for_search_links_and_copy() {
+    fn narrowed_and_widened_history_preserves_search_links_and_copy() {
         let mut g = Grid::new(20, 2, Theme::default());
         for c in "prefix https://x.y".chars() {
             g.put_char(c);
         }
         g.scroll_up(1);
         g.resize(6, 2);
+        // Narrowed into 3 soft-wrapped visual rows; multi-line link stays clickable!
+        assert_eq!(g.scrollback_len(), 3);
+        let ctx = crate::links::LinkContext::web_only(true);
+        assert_eq!(
+            crate::links::detected_link_at_in_grid_with_probe(&g, 0, 0, &ctx, |_| false),
+            None
+        );
+        assert_eq!(
+            crate::links::detected_link_at_in_grid_with_probe(&g, 1, 2, &ctx, |_| false),
+            Some(crate::links::LinkTarget::Url("https://x.y".to_string()))
+        );
+        assert_eq!(
+            crate::links::detected_link_at_in_grid_with_probe(&g, 2, 2, &ctx, |_| false),
+            Some(crate::links::LinkTarget::Url("https://x.y".to_string()))
+        );
+        // Widening back unwraps cleanly to 1 visual row; search, links, copy all agree.
         g.resize(20, 2);
-        assert!(crate::search::find_matches(&g, "https").is_empty());
-        assert!(crate::links::detect_urls(&g.global_line(0).unwrap().materialize()).is_empty());
+        assert_eq!(g.scrollback_len(), 1);
+        assert_eq!(crate::search::find_matches(&g, "https").len(), 1);
+        assert_eq!(
+            crate::links::detect_urls(&g.global_line(0).unwrap().materialize()).len(),
+            1
+        );
         assert_eq!(
             g.global_line_cells(0)
                 .unwrap()
                 .iter()
                 .map(|c| c.ch)
                 .collect::<String>(),
-            "prefix              "
+            "prefix https://x.y  "
         );
     }
 
@@ -553,9 +529,9 @@ mod tests {
     }
 
     #[test]
-    fn complete_chunks_keep_resize_projection_unicode_links_and_snapshot_equivalent() {
+    fn complete_chunks_keep_reflow_unicode_links_and_snapshot_equivalent() {
         let mut grid = Grid::new(80, 2, Theme::default());
-        let mut reference = Vec::new();
+        let mut reference: Vec<Vec<Cell>> = Vec::new();
         for index in 0..96 {
             grid.set_cursor(0, 0);
             grid.set_hyperlink(Some("https://example.com"));
@@ -574,9 +550,14 @@ mod tests {
             grid.set_hyperlink(None);
             grid.sgr(&[44]);
             grid.erase_in_line(0);
-            reference.push(grid.cells[0].to_vec());
+            let trimmed = grid.cells[0].trimmed_len();
+            reference.push(grid.cells[0][..trimmed].to_vec());
             grid.scroll_up(1);
         }
+        // Clear live screen so height/width resizes keep all 96 lines in history.
+        grid.sgr(&[0]);
+        grid.set_cursor(0, 0);
+        grid.erase_in_display(2);
         let original = grid.scrollback.storage_addresses();
         for (n, width) in [81, 18, 60, 3, 80, 1, 90].into_iter().enumerate() {
             grid.set_theme(if n % 2 == 0 {
@@ -587,31 +568,43 @@ mod tests {
             let blank = grid.blank_cell();
             grid.resize(width, 2);
             assert_eq!(grid.scrollback.storage_addresses(), original);
-            for (line, expected) in reference.iter_mut().enumerate() {
-                expected.resize(width, blank.clone());
-                Grid::fix_row_wide(expected, &blank);
+            let expected: Vec<(Vec<Cell>, RowWrap)> = reference
+                .iter()
+                .flat_map(|line| reference_wrap_line(line, width, &blank))
+                .collect();
+            assert_eq!(grid.scrollback_len(), expected.len(), "width={width}");
+            for (line, (expected_cells, expected_wrap)) in expected.iter().enumerate() {
                 let row = grid.global_line(line).unwrap();
-                assert_eq!(row.to_vec(), *expected);
+                assert_eq!(row.wrap(), *expected_wrap, "width={width} line={line}");
+                assert_eq!(row.to_vec(), *expected_cells, "width={width} line={line}");
                 assert_eq!(
                     row.iter().rev().map(CellRef::to_cell).collect::<Vec<_>>(),
-                    expected.iter().rev().cloned().collect::<Vec<_>>()
+                    expected_cells.iter().rev().cloned().collect::<Vec<_>>()
                 );
                 let mut mixed = row.iter();
                 if width > 1 {
-                    assert_eq!(mixed.next().unwrap().to_cell(), expected[0]);
-                    assert_eq!(mixed.next_back().unwrap().to_cell(), expected[width - 1]);
+                    assert_eq!(mixed.next().unwrap().to_cell(), expected_cells[0]);
+                    assert_eq!(
+                        mixed.next_back().unwrap().to_cell(),
+                        expected_cells[width - 1]
+                    );
                     assert_eq!(
                         mixed.map(CellRef::to_cell).collect::<Vec<_>>(),
-                        expected[1..width - 1]
+                        expected_cells[1..width - 1]
                     );
                 }
                 let mut snapshot = vec![Cell::default(); width + 10];
                 row.copy_into(&mut snapshot);
-                assert_eq!(snapshot, *expected);
+                assert_eq!(snapshot, *expected_cells);
             }
         }
-        assert!(crate::search::find_matches(&grid, "https").is_empty());
-        assert!(crate::links::detect_urls(&grid.global_line(0).unwrap().materialize()).is_empty());
+        // After widening back to 90 (even after passing through width 1!),
+        // all 96 lines and their URLs & wide clusters survived completely intact.
+        assert_eq!(crate::search::find_matches(&grid, "https").len(), 96);
+        assert_eq!(
+            crate::links::detect_urls(&grid.global_line(0).unwrap().materialize()).len(),
+            1
+        );
         grid.clear_scrollback();
         assert_eq!(grid.history_bytes(), 0);
         assert_eq!(grid.history_dropped(), 96);
@@ -676,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_ascii_search_matches_dense_search_and_never_exposes_clipped_text() {
+    fn compact_ascii_search_matches_dense_search_across_reflow() {
         let mut grid = Grid::new(60, 2, Theme::default());
         for _ in 0..20 {
             grid.set_cursor(0, 0);
@@ -705,10 +698,10 @@ mod tests {
             .collect();
         grid.scrollback.seal();
         assert!(grid.global_line(0).unwrap().ascii_text().is_some());
-        for (query, expected) in queries.iter().zip(expected) {
+        for (query, expected) in queries.iter().zip(&expected) {
             assert_eq!(
                 crate::search::find_matches(&grid, query),
-                expected,
+                *expected,
                 "query {query:?}"
             );
         }
@@ -717,11 +710,26 @@ mod tests {
         }
         grid.scroll_to_top();
         assert!(!crate::links::HintView::build(&grid, true).rows[0].is_empty());
+        // Shrink to 5 cols: ascii_text slices each wrapped sub-row cleanly.
         grid.resize(5, 2);
-        grid.resize(60, 2);
-        assert!(crate::search::find_matches(&grid, "https").is_empty());
-        assert!(crate::links::HintView::build(&grid, true).rows[0].is_empty());
         assert_eq!(grid.global_line(0).unwrap().ascii_text(), Some("Aa aa"));
+        assert_eq!(grid.global_line(1).unwrap().ascii_text(), Some("  Aaa"));
+        assert_eq!(grid.global_line(2).unwrap().ascii_text(), Some(" http"));
+        // Widen back to 60: every match and link returns identically.
+        grid.resize(60, 2);
+        for (query, expected) in queries.iter().zip(&expected) {
+            assert_eq!(
+                crate::search::find_matches(&grid, query),
+                *expected,
+                "after round-trip query {query:?}"
+            );
+        }
+        grid.scroll_to_top();
+        assert!(!crate::links::HintView::build(&grid, true).rows[0].is_empty());
+        assert_eq!(
+            grid.global_line(0).unwrap().ascii_text(),
+            Some("Aa aa  Aaa https://example.com")
+        );
     }
 
     #[test]
@@ -748,12 +756,14 @@ mod tests {
         let mut config = Config::default();
         config.terminal.scrollback_lines = 128;
         let mut grid = Grid::new_with_config(80, 2, Theme::default(), &config);
+        // Reference tracks logical lines `(id, trimmed_cells)` in scrollback.
         let mut expected: VecDeque<(u64, Vec<Cell>)> = VecDeque::new();
-        let mut dropped = 0;
+        let mut dropped = 0u64;
         let mut seed = 19_u64;
         for step in 0..1000 {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
             let n = (seed >> 32) as usize;
+            let width_before = grid.cols();
             match if step % 100 < 80 { 0 } else { n % 4 } {
                 0 => {
                     grid.set_cursor(0, 0);
@@ -763,8 +773,13 @@ mod tests {
                     for ch in ["a", "e\u{301}", "中é", "👨\u{200d}👩"][n % 4].chars() {
                         grid.put_char(ch);
                     }
-                    expected.push_back((grid.cells[0].id, grid.cells[0].to_vec()));
+                    let trimmed = grid.cells[0].trimmed_len();
+                    expected.push_back((grid.cells[0].id, grid.cells[0][..trimmed].to_vec()));
                     grid.scroll_up(1);
+                    // Keep live screen clean so resize steps test pure history reflow.
+                    grid.sgr(&[0]);
+                    grid.set_cursor(0, 0);
+                    grid.erase_in_display(2);
                 }
                 1 => {
                     grid.set_theme(if n & 4 == 0 {
@@ -772,13 +787,8 @@ mod tests {
                     } else {
                         Theme::default()
                     });
-                    let blank = grid.blank_cell();
                     let width = [8, 16, 40, 80][n % 4];
                     grid.resize(width, 2);
-                    for (_, cells) in &mut expected {
-                        cells.resize(width, blank.clone());
-                        Grid::fix_row_wide(cells, &blank);
-                    }
                 }
                 2 => {
                     config.terminal.scrollback_lines = [0, 1, 17, 33, 64, 128][n % 6];
@@ -788,20 +798,33 @@ mod tests {
                 _ => grid.clear_scrollback(),
             }
             let delta = (grid.history_dropped() - dropped) as usize;
-            assert!(delta <= expected.len());
-            expected.drain(..delta);
-            dropped = grid.history_dropped();
-            assert_eq!(grid.scrollback_len(), expected.len());
-            assert_eq!(
-                grid.history_widths.values().map(|p| p.count).sum::<usize>(),
-                expected.len()
-            );
-            assert!(grid.history_bytes() <= config.terminal.scrollback_bytes);
-            for (line, (id, cells)) in expected.iter().enumerate() {
-                let row = grid.global_line(line).unwrap();
-                assert_eq!(row.identity().0, *id, "step {step}, line {line}");
-                assert_eq!(row.to_vec(), *cells, "step {step}, line {line}");
+            let mut rem = delta;
+            while rem > 0 {
+                let (_, evicted_line) = expected.pop_front().expect("evicted line");
+                let vlen =
+                    super::super::reflow::count_visual_rows_dense(&evicted_line, width_before);
+                assert!(
+                    rem >= vlen,
+                    "step {step}: partial visual eviction {rem} < {vlen}"
+                );
+                rem -= vlen;
             }
+            dropped = grid.history_dropped();
+            assert!(grid.history_bytes() <= config.terminal.scrollback_bytes);
+
+            let blank = grid.blank_cell();
+            let width = grid.cols();
+            let mut visual = 0usize;
+            for (id, line) in &expected {
+                for (expected_cells, expected_wrap) in reference_wrap_line(line, width, &blank) {
+                    let row = grid.global_line(visual).unwrap();
+                    assert_eq!(row.identity().0, *id, "step {step}, line {visual}");
+                    assert_eq!(row.wrap(), expected_wrap, "step {step}, line {visual}");
+                    assert_eq!(row.to_vec(), expected_cells, "step {step}, line {visual}");
+                    visual += 1;
+                }
+            }
+            assert_eq!(grid.scrollback_len(), visual, "step {step}");
         }
     }
 
@@ -822,11 +845,12 @@ mod tests {
             grid.put_char('中');
             grid.scroll_up(1);
         }
+        grid.set_cursor(0, 0);
+        grid.erase_in_display(2);
         grid.scrollback.seal();
-        // Shrink across the wide char at cols 3..5, then regrow to create both
-        // edge repair and structural padding.
+        // Shrink across the wide char (`drt中` -> `drt ` WidePad + `中  ` None),
+        // then switch theme while wrapped AND after widening back to 10.
         grid.resize(4, 2);
-        grid.resize(10, 2);
         let before_ptrs = grid.scrollback.storage_addresses();
 
         let next = Theme::vscode();
@@ -836,29 +860,39 @@ mod tests {
             before_ptrs,
             "sealed history is never rewritten on theme switch"
         );
+        // WidePad margin cell (col 3 of row 0) and trailing padding follow the new theme.
+        let r0 = grid.global_line(0).unwrap();
+        assert_eq!(r0.wrap(), RowWrap::WidePad);
+        let r0_cells = r0.to_vec();
+        assert_eq!(r0_cells[0].effective_fg(&next), next.foreground);
+        assert_eq!(r0_cells[1].effective_fg(&next), next.ansi(1));
+        assert_eq!(r0_cells[2].effective_fg(&next), Rgb::new(10, 20, 30));
+        assert_eq!(r0_cells[3].effective_fg(&next), next.foreground);
+        assert_eq!(r0_cells[3].effective_bg(&next), next.background);
+        let r1 = grid.global_line(1).unwrap().to_vec();
+        assert_eq!(r1[0].ch, '中');
+        assert_eq!(r1[0].width, 2);
+        assert_eq!(r1[2].effective_bg(&next), next.background);
 
+        // Widening back unwraps `drt中` cleanly with the updated theme.
+        grid.resize(10, 2);
+        assert_eq!(grid.scrollback.storage_addresses(), before_ptrs);
         let row = grid.global_line(0).unwrap().to_vec();
-        assert_eq!(row[0].effective_fg(&next), next.foreground);
-        assert_eq!(row[0].effective_bg(&next), next.background);
-        assert_eq!(row[1].effective_fg(&next), next.ansi(1));
-        assert_eq!(row[2].effective_fg(&next), Rgb::new(10, 20, 30));
-        // Repaired edge and growth padding both follow the new theme.
-        assert_eq!(row[3].effective_fg(&next), next.foreground);
-        assert_eq!(row[3].effective_bg(&next), next.background);
+        assert_eq!(row[3].ch, '中');
+        assert_eq!(row[3].width, 2);
         assert_eq!(row[8].effective_fg(&next), next.foreground);
         assert_eq!(row[8].effective_bg(&next), next.background);
     }
 
     #[test]
-    fn row_wrap_survives_history_packing_height_resize_and_theme_but_clears_on_width_resize() {
+    fn row_wrap_reflows_across_width_height_and_theme_changes() {
         let mut t = crate::term::Terminal::new(10, 2, Theme::default());
-        // Emit 40 wrapped rows so earlier rows seal into compact chunks while
+        // Emit 20 12-char lines so earlier rows seal into compact chunks while
         // the latest rows stay in the dense tail and live screen.
         for i in 0..20 {
             t.feed(format!("abcdefghij{i:02}\r\n").as_bytes());
         }
         assert!(t.grid().scrollback_len() >= 36);
-        // Every even global row wrapped softly into the next row.
         for g in (0..36).step_by(2) {
             assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::Soft);
             assert_eq!(t.grid().global_line(g + 1).unwrap().wrap(), RowWrap::None);
@@ -868,17 +902,18 @@ mod tests {
         t.set_theme(Theme::vscode());
         for g in (0..36).step_by(2) {
             assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::Soft);
+            assert_eq!(t.grid().global_line(g + 1).unwrap().wrap(), RowWrap::None);
         }
-        // Any width change invalidates wrap on both projected history and live
-        // rows without rewriting sealed chunks.
+        // Widening to 12 unwraps every 12-char line onto a single hard-broken row!
         t.resize(12, 4);
         for g in 0..t.grid().total_lines() {
             assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::None);
         }
-        // Shrinking back to the original width keeps wrap cleared (matches eager resize).
+        // Shrinking back to 10 re-wraps every 12-char line back into Soft + None pairs!
         t.resize(10, 4);
-        for g in 0..t.grid().total_lines() {
-            assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::None);
+        for g in (0..36).step_by(2) {
+            assert_eq!(t.grid().global_line(g).unwrap().wrap(), RowWrap::Soft);
+            assert_eq!(t.grid().global_line(g + 1).unwrap().wrap(), RowWrap::None);
         }
     }
 }

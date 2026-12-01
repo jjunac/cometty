@@ -9,7 +9,7 @@ use std::io::Write as _;
 use crate::theme::Color;
 
 use super::cell::CellStyle;
-use super::{CellRef, Grid, RowView, RowWrap, UnderlineStyle};
+use super::{Grid, RowView, RowWrap, UnderlineStyle};
 
 impl Grid {
     /// History (oldest first) plus the primary screen, never the alternate
@@ -23,14 +23,10 @@ impl Grid {
         } else {
             &self.cells
         };
-        let default = CellStyle::from(&self.blank_cell());
+        let default = CellStyle::DEFAULT;
         let used = live
             .iter()
-            .rposition(|row| {
-                Self::live_row_view(row)
-                    .iter()
-                    .any(|c| !is_default_blank(&c, &default))
-            })
+            .rposition(|row| row.iter().any(|c| !c.is_default_blank()))
             .map_or(0, |last| last + 1);
         let mut dump = Dump {
             grid: self,
@@ -39,28 +35,30 @@ impl Grid {
             style: default,
             link: None,
         };
-        let sb = self.scrollback.len();
+        let sb = self.scrollback.visual_len();
         let total = sb + used;
-        let row_at = |idx: usize| -> RowView<'_> {
-            if idx < sb {
-                self.history_row_view(idx).expect("history row")
-            } else {
-                Self::live_row_view(&live[idx - sb])
-            }
-        };
+        let first_live_is_wide = used > 0 && live[0].first().is_some_and(|cell| cell.width == 2);
         let mut from_wrap = false;
-        for idx in 0..total {
-            let row = row_at(idx);
-            let next_row = (idx + 1 < total).then(|| row_at(idx + 1));
-            from_wrap = dump.row(row, next_row, from_wrap);
+        self.for_each_history_row(0, sb, |idx, row| {
+            let has_next = idx + 1 < total;
+            let next_is_wide = if idx + 1 < sb {
+                // Inside history, `RowWrap::WidePad` is emitted only directly
+                // before a wide-lead sub-row.
+                true
+            } else {
+                first_live_is_wide
+            };
+            from_wrap = dump.row(row, has_next, next_is_wide, from_wrap);
+        });
+        for i in 0..used {
+            let row = Self::live_row_view(&live[i]);
+            let has_next = i + 1 < used;
+            let next_is_wide = has_next && live[i + 1].first().is_some_and(|cell| cell.width == 2);
+            from_wrap = dump.row(row, has_next, next_is_wide, from_wrap);
         }
         dump.set_link(None);
         dump.out
     }
-}
-
-fn is_default_blank(cell: &CellRef<'_>, default: &CellStyle) -> bool {
-    cell.ch == ' ' && cell.extra.is_none() && cell.width == 1 && cell.style == *default
 }
 
 struct Dump<'a> {
@@ -74,16 +72,24 @@ struct Dump<'a> {
 }
 
 impl Dump<'_> {
-    fn row(&mut self, row: RowView<'_>, next_row: Option<RowView<'_>>, from_wrap: bool) -> bool {
+    fn row(
+        &mut self,
+        row: RowView<'_>,
+        has_next: bool,
+        next_is_wide: bool,
+        from_wrap: bool,
+    ) -> bool {
         // Only omit CRLF for soft-wrapped rows that have a following dumped
         // row (and for WidePad, only when the following row still begins with
         // a wide character that will re-trigger the margin pad on replay).
-        let wrap = match (row.wrap(), next_row) {
-            (RowWrap::Soft, Some(_)) => RowWrap::Soft,
-            (RowWrap::WidePad, Some(next)) if next.get(0).is_some_and(|cell| cell.width == 2) => {
-                RowWrap::WidePad
+        let wrap = if has_next {
+            match row.wrap() {
+                RowWrap::Soft => RowWrap::Soft,
+                RowWrap::WidePad if next_is_wide => RowWrap::WidePad,
+                _ => RowWrap::None,
             }
-            _ => RowWrap::None,
+        } else {
+            RowWrap::None
         };
         let limit = if wrap == RowWrap::WidePad {
             row.len().saturating_sub(1)
@@ -99,7 +105,7 @@ impl Dump<'_> {
             if cell.width == 0 {
                 continue;
             }
-            if is_default_blank(&cell, &self.default) {
+            if cell.is_default_blank() {
                 blanks += 1;
                 continue;
             }

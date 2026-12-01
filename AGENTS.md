@@ -60,11 +60,14 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 - **Attention:** only unseen tabs (`index != active || !focused`) glow; every
   view path goes through `App::tab_seen`. A settled glow schedules no frames.
 - **History:** never eagerly rewrite sealed payloads on resize/theme switch or decode
-  all history for a scan. `RowView` is the shared projection; shrink is destructive,
-  and structural padding uses semantic `Color::Default` (following the active theme).
-  Compaction preserves IDs; recycling changes them. Charge capacities/dead
-  prefixes/pools, evict by row, release all on clear/zero caps, and rebase
-  selection/search through `history_dropped`.
+  all history for a scan. History stores unwrapped logical lines (capped at 16,384
+  cells / `BATCH_BYTES` per line) and projects visual rows lazily for the current
+  width; primary-screen resize/zoom reflows non-destructively across live rows and
+  scrollback (keeping alternate screens un-reflowed), and structural padding uses
+  semantic `Color::Default` (following the active theme). Compaction preserves IDs;
+  recycling changes them. Charge capacities/dead prefixes/suffixes/pools, cap stored
+  logical lines and retained bytes, release all on clear/zero caps, and rebase
+  selection/search through `history_dropped` (in visual rows).
 - **Scheduling/input:** keep fair order and one shared drain budget per turn;
   parsing/replies/exits progress independently of presentation. Input admission is
   nonblocking and capacity-accounted through in-flight writes. Preserve reply

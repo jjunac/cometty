@@ -67,6 +67,22 @@ pub struct CellStyle {
     pub hyperlink: Option<u16>,
 }
 
+impl CellStyle {
+    pub const DEFAULT: Self = Self {
+        fg: Color::Default,
+        bg: Color::Default,
+        bold: false,
+        dim: false,
+        italic: false,
+        inverse: false,
+        strikethrough: false,
+        overline: false,
+        underline: UnderlineStyle::None,
+        underline_color: None,
+        hyperlink: None,
+    };
+}
+
 impl From<&Cell> for CellStyle {
     fn from(c: &Cell) -> Self {
         Self {
@@ -114,6 +130,23 @@ impl Deref for CellRef<'_> {
 }
 
 impl CellRef<'_> {
+    /// Theme-following structural blank (resize padding, `WidePad` margin cell,
+    /// empty line fill). Resolves against the active theme at render time.
+    pub const DEFAULT_BLANK: CellRef<'static> = CellRef {
+        ch: ' ',
+        extra: None,
+        width: 1,
+        style: CellStyle::DEFAULT,
+    };
+
+    #[inline]
+    pub fn is_default_blank(self) -> bool {
+        self.ch == ' '
+            && self.extra.is_none()
+            && self.width == 1
+            && self.style == CellStyle::DEFAULT
+    }
+
     pub fn to_cell(self) -> Cell {
         let s = self.style;
         Cell {
@@ -219,6 +252,13 @@ impl Cell {
     #[allow(dead_code)]
     pub fn is_wide_lead(&self) -> bool {
         self.width == 2
+    }
+
+    /// True for a narrow space with no cluster tail and completely default
+    /// styling (`Color::Default` fg/bg, no attributes, no hyperlink).
+    #[inline]
+    pub fn is_default_blank(&self) -> bool {
+        CellRef::from(self).is_default_blank()
     }
 }
 

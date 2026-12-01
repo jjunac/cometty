@@ -90,8 +90,8 @@ cargo test --release --locked term::
 
 History regressions cover source-batch bounds, adaptive dense fallback, narrow/
 wide Unicode-record boundaries and format reuse, exact cluster/style/link round
-trips, row-level eviction, byte accounting, destructive resize, stable IDs,
-direct ASCII search, viewport copy, and zero-cap/pool release. OSC
+trips, row-level eviction, byte accounting, non-destructive resize reflow,
+stable IDs, direct ASCII search, viewport copy, and zero-cap/pool release. OSC
 tests cover 2 MiB overflow/discard/recovery, >64 KiB release, small-buffer reuse,
 callback equivalence, and handler allocation preflights.
 

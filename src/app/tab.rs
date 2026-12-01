@@ -117,6 +117,21 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// Resize this tab's terminal and PTY when the grid dimensions changed,
+    /// clearing any active selection whose coordinates no longer match.
+    pub(crate) fn resize(&mut self, cols: usize, rows: usize) -> bool {
+        if cols == self.terminal.cols() && rows == self.terminal.rows() {
+            return false;
+        }
+        self.terminal.resize(cols, rows);
+        self.pty.resize(cols, rows);
+        self.selection = None;
+        self.selecting = false;
+        self.select_mode = crate::selection::SelectMode::Char;
+        self.select_anchor = None;
+        true
+    }
+
     /// Global indices move when history is evicted. Keep a drag on the same
     /// surviving rows; if either endpoint disappeared, cancel rather than
     /// selecting unrelated recycled storage.
@@ -1017,15 +1032,7 @@ impl App {
             super::compute_grid_size(w, term_h, cell_w, line_h, &self.config.terminal);
         let mut changed = false;
         for tab in &mut self.tabs {
-            if cols != tab.terminal.cols() || rows != tab.terminal.rows() {
-                tab.terminal.resize(cols, rows);
-                tab.pty.resize(cols, rows);
-                tab.selection = None;
-                tab.selecting = false;
-                tab.select_mode = crate::selection::SelectMode::Char;
-                tab.select_anchor = None;
-                changed = true;
-            }
+            changed |= tab.resize(cols, rows);
         }
         if changed {
             if let Some(r) = self.renderer.as_mut() {

@@ -609,8 +609,9 @@ impl Terminal {
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        self.grid.resize(cols, rows);
-        self.pending_wrap = false;
+        self.pending_wrap = self
+            .grid
+            .resize_with_pending_wrap(cols, rows, self.pending_wrap);
         self.last_graphic = None;
     }
 
