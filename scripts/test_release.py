@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import urllib.error
 
 try:
     import pty
@@ -118,22 +120,42 @@ class RepoUrlTests(unittest.TestCase):
 
 class ChangelogTests(unittest.TestCase):
     def _commit(
-        self, subject: str, body: str = "", sha: str = "abcdef1234567"
+        self,
+        subject: str,
+        body: str = "",
+        sha: str = "abcdef1234567",
+        author_name: str = "",
+        author_email: str = "",
     ) -> release.Commit:
-        return release.parse_commit(sha, sha[:7], subject, body)
+        return release.parse_commit(
+            sha,
+            sha[:7],
+            subject,
+            body,
+            author_name=author_name,
+            author_email=author_email,
+        )
 
     def test_parse_git_log_and_filter_release_commits(self) -> None:
         raw = (
-            "1111111aaaa\x1f1111111\x1fchore: release v0.2.0\x1f\x1e"
-            "2222222bbbb\x1f2222222\x1ffeat(links): open local paths\x1f\x1e"
-            "3333333cccc\x1f3333333\x1fmem: pack scrollback rows\x1fbody line\n\x1e"
+            "1111111aaaa\x1f1111111\x1fJeremy JUNAC\x1fjeremy.junac@outlook.com\x1fchore: release v0.2.0\x1f\x1e"
+            "2222222bbbb\x1f2222222\x1fsephizack\x1fbisegna.tony@gmail.com\x1ffeat(links): open local paths (#7)\x1f\x1e"
+            "3333333cccc\x1f3333333\x1fAlice\x1falice@example.com\x1fmem: pack scrollback rows\x1f"
+            "body line\n\nCo-authored-by: Bob <12345+bob@users.noreply.github.com>\n\x1e"
         )
         commits = release.parse_git_log(raw)
         self.assertEqual(len(commits), 3)
         self.assertTrue(commits[0].is_release_commit)
+        self.assertEqual(commits[0].author_email, "jeremy.junac@outlook.com")
         self.assertEqual(commits[1].kind, "feat")
         self.assertEqual(commits[1].scope, "links")
+        self.assertEqual(commits[1].author_name, "sephizack")
+        self.assertEqual(commits[1].subject_pr_number, 7)
         self.assertEqual(commits[2].kind, "mem")
+        self.assertEqual(
+            commits[2].co_authors,
+            (("Bob", "12345+bob@users.noreply.github.com"),),
+        )
 
     def test_suggest_bump_rules(self) -> None:
         fix_only = [self._commit("fix: jitter"), self._commit("perf: faster")]
@@ -223,6 +245,550 @@ class ChangelogTests(unittest.TestCase):
             "### Features\n\n- hi\n",
         )
 
+    def test_render_changelog_inline_external_credits_all_sections(self) -> None:
+        commits = [
+            self._commit("feat!: drop old config (#10)", sha="1111111aaaaaa"),
+            self._commit(
+                "feat(config): new schema (#11)",
+                body="Details.\n\nBREAKING CHANGE: remove legacy key",
+                sha="2222222bbbbbb",
+            ),
+            self._commit(
+                "feat: add neovim theme",
+                sha="3333333cccccc",
+            ),
+            self._commit("fix: maintainer fix (#12)", sha="4444444dddddd"),
+            self._commit("revert: broken toggle (#13)", sha="5555555eeeeee"),
+            self._commit("perf: faster loop", sha="6666666ffffff"),
+            self._commit("docs(readme): clarify shortcuts", sha="7777777000000"),
+            self._commit("plain misc change", sha="8888888111111"),
+        ]
+        credits = {
+            "1111111aaaaaa": release.CommitCredit(("@alice",), pr_number=10),
+            "2222222bbbbbb": release.CommitCredit(("@alice", "@bob"), pr_number=11),
+            "3333333cccccc": release.CommitCredit(("@sephizack",), pr_number=2),
+            "5555555eeeeee": release.CommitCredit(("@carol",), pr_number=13),
+            "6666666ffffff": release.CommitCredit(("@dave",), pr_number=None),
+            "7777777000000": release.CommitCredit(("Jane Doe",), pr_number=15),
+            "8888888111111": release.CommitCredit(("Jane Doe",), pr_number=None),
+        }
+        md = release.render_changelog(
+            commits,
+            prev_tag="v0.3.4",
+            target_ref="v0.3.5",
+            repo_url="https://github.com/jjunac/cometty",
+            credits=credits,
+        )
+        # Breaking `!` strips duplicate (#10) and omits SHA when PR # is known.
+        self.assertIn("- drop old config (PR #10 by @alice)", md)
+        self.assertNotIn("1111111", md)
+        # Breaking footer + Features line both credit multiple contributors without SHA.
+        self.assertIn("- **config:** remove legacy key (PR #11 by @alice, @bob)", md)
+        self.assertIn("- **config:** new schema (PR #11 by @alice, @bob)", md)
+        self.assertNotIn("2222222", md)
+        # Normal external feat with PR # omits SHA.
+        self.assertIn("- add neovim theme (PR #2 by @sephizack)", md)
+        self.assertNotIn("3333333", md)
+        # Maintainer bullet stays unchanged (keeps (#12) and SHA).
+        self.assertIn("- maintainer fix (#12) (4444444)", md)
+        # Revert strips trailing (#13) and credits contributor.
+        self.assertIn("- Revert: broken toggle (PR #13 by @carol)", md)
+        # External commit without PR # keeps SHA inside the single parenthetical.
+        self.assertIn("- faster loop (6666666 by @dave)", md)
+        # Maintenance section also credits external contributors.
+        self.assertIn(
+            "- **docs(readme):** clarify shortcuts (PR #15 by Jane Doe)", md
+        )
+        # Other Changes offline fallback without PR # uses plain display name.
+        self.assertIn("- plain misc change (8888888 by Jane Doe)", md)
+
+
+class ContributorAttributionTests(unittest.TestCase):
+    def _commit(
+        self,
+        subject: str,
+        *,
+        sha: str,
+        author_name: str,
+        author_email: str,
+        body: str = "",
+    ) -> release.Commit:
+        return release.parse_commit(
+            sha,
+            sha[:7],
+            subject,
+            body,
+            author_name=author_name,
+            author_email=author_email,
+        )
+
+    def test_identity_parsing_helpers(self) -> None:
+        self.assertEqual(
+            release.parse_github_repo("https://github.com/jjunac/cometty"),
+            ("jjunac", "cometty"),
+        )
+        self.assertEqual(
+            release.parse_github_repo("https://github.com/jjunac/cometty.git"),
+            ("jjunac", "cometty"),
+        )
+        self.assertIsNone(release.parse_github_repo("https://gitlab.com/a/b"))
+        self.assertIsNone(release.parse_github_repo(None))
+
+        self.assertEqual(
+            release.parse_github_noreply_login("22135212+jjunac@users.noreply.github.com"),
+            "jjunac",
+        )
+        self.assertEqual(
+            release.parse_github_noreply_login("octocat@users.noreply.github.com"),
+            "octocat",
+        )
+        self.assertEqual(
+            release.parse_github_noreply_login(
+                "49699333+dependabot[bot]@users.noreply.github.com"
+            ),
+            "dependabot[bot]",
+        )
+        self.assertIsNone(release.parse_github_noreply_login("alice@example.com"))
+
+        self.assertEqual(
+            release.parse_merge_commit_subject(
+                "Merge pull request #2 from sephizack/devtony"
+            ),
+            release.MergePrInfo(pr_number=2, fork_owner="sephizack"),
+        )
+        self.assertIsNone(
+            release.parse_merge_commit_subject("Merge branch 'main' into feature")
+        )
+
+        self.assertEqual(
+            release.extract_subject_pr_number("feat: add zoom (#12)"), 12
+        )
+        self.assertIsNone(release.extract_subject_pr_number("feat: add zoom"))
+        self.assertEqual(
+            release.strip_trailing_pr_number("add zoom (#12)", 12), "add zoom"
+        )
+        self.assertEqual(
+            release.strip_trailing_pr_number("fix (#9)", 12), "fix (#9)"
+        )
+        self.assertEqual(
+            release.strip_trailing_pr_number("(#12)", 12), "(#12)"
+        )
+
+        self.assertTrue(release.is_bot_identity("dependabot[bot]", "bot@example.com"))
+        self.assertTrue(
+            release.is_bot_identity("App", "a@b.com", login="renovate[bot]")
+        )
+        self.assertTrue(
+            release.is_bot_identity("Bot", "a@b.com", author_type="Bot")
+        )
+        self.assertTrue(
+            release.is_bot_identity("Claude", "noreply@anthropic.com")
+        )
+        self.assertTrue(
+            release.is_bot_identity(
+                "Copilot", "198982749+Copilot@users.noreply.github.com"
+            )
+        )
+        self.assertFalse(
+            release.is_bot_identity(
+                "sephizack", "bisegna.tony@gmail.com", login="sephizack", author_type="User"
+            )
+        )
+
+        logins, emails = release.parse_maintainer_specs(
+            ["@Alice, bob@example.com", "carol"]
+        )
+        self.assertEqual(logins, {"alice", "carol"})
+        self.assertEqual(emails, {"bob@example.com"})
+
+    def test_resolve_commit_credits_maintainer_bots_coauthors_and_fallbacks(self) -> None:
+        commits = [
+            # Maintainer via inferred email (unpushed commit, no GitHub meta).
+            self._commit(
+                "ci: speed up build",
+                sha="0000001aaaaaa",
+                author_name="Jeremy JUNAC",
+                author_email="jeremy.junac@outlook.com",
+            ),
+            # Maintainer via GitHub noreply email.
+            self._commit(
+                "fix: small tweak",
+                sha="0000002bbbbbb",
+                author_name="Jeremy Junac",
+                author_email="22135212+jjunac@users.noreply.github.com",
+            ),
+            # Maintainer via new email learned from GitHub API on another commit.
+            self._commit(
+                "fix: unpushed with alt email",
+                sha="0000003cccccc",
+                author_name="Jeremy",
+                author_email="jeremy.alt@example.com",
+            ),
+            # External via GitHub API + merge PR.
+            self._commit(
+                "feat: add neovim theme",
+                sha="1111111aaaaaa",
+                author_name="Tony Bisegna",
+                author_email="bisegna.tony@gmail.com",
+            ),
+            # External offline via single-author fork merge PR.
+            self._commit(
+                "feat: offline fork contribution",
+                sha="2222222bbbbbb",
+                author_name="Tony Bisegna",
+                author_email="tony.offline@example.com",
+            ),
+            # Multi-author fork PR offline: do NOT blindly assign fork_owner to non-matching author.
+            self._commit(
+                "feat: org fork commit A",
+                sha="3333333cccccc",
+                author_name="Jane Doe",
+                author_email="jane@example.com",
+            ),
+            self._commit(
+                "feat: org fork commit B",
+                sha="3333334dddddd",
+                author_name="John Roe",
+                author_email="john@example.com",
+            ),
+            # Same-repo PR (fork owner is maintainer): do NOT assign @jjunac to external author.
+            self._commit(
+                "fix: commit on main-repo branch",
+                sha="4444444eeeeee",
+                author_name="External Person",
+                author_email="ext@example.com",
+            ),
+            # Squash-merged external with noreply email + human & AI co-authors + duplicate co-author.
+            self._commit(
+                "feat: squash feature (#20)",
+                sha="5555555ffffff",
+                author_name="Alice",
+                author_email="101+alice@users.noreply.github.com",
+                body=(
+                    "Details.\n\n"
+                    "Co-authored-by: Alice <101+alice@users.noreply.github.com>\n"
+                    "Co-authored-by: Bob <202+bob@users.noreply.github.com>\n"
+                    "Co-authored-by: Jeremy <jeremy.junac@outlook.com>\n"
+                    "Co-authored-by: Claude <noreply@anthropic.com>\n"
+                ),
+            ),
+            # Maintainer primary author + external co-author -> credits only external co-author.
+            self._commit(
+                "fix: pair fix (#21)",
+                sha="6666666000000",
+                author_name="Jeremy JUNAC",
+                author_email="jeremy.junac@outlook.com",
+                body="Co-authored-by: Carol <303+carol@users.noreply.github.com>\n",
+            ),
+            # Rebase-merged external with PR resolved via GitHub API.
+            self._commit(
+                "perf: rebased optimization",
+                sha="7777777111111",
+                author_name="Dave",
+                author_email="dave@example.com",
+            ),
+            # Bot commit (must not be credited).
+            self._commit(
+                "build(deps): bump ureq (#22)",
+                sha="8888888222222",
+                author_name="dependabot[bot]",
+                author_email="49699333+dependabot[bot]@users.noreply.github.com",
+            ),
+            # Explicit extra maintainer excluded (online via GitHub login).
+            self._commit(
+                "fix: co-maintainer fix",
+                sha="9999999333333",
+                author_name="CoMaint",
+                author_email="comaint@example.com",
+            ),
+            # Explicit extra maintainer excluded offline when fork_owner matches author_name.
+            self._commit(
+                "fix: offline co-maintainer PR",
+                sha="9999999444444",
+                author_name="CoMaint",
+                author_email="comaint.offline@example.com",
+            ),
+        ]
+
+        merge_prs = {
+            "1111111aaaaaa": release.MergePrInfo(pr_number=2, fork_owner="sephizack"),
+            "2222222bbbbbb": release.MergePrInfo(pr_number=3, fork_owner="offlineuser"),
+            "3333333cccccc": release.MergePrInfo(pr_number=4, fork_owner="some-org"),
+            "3333334dddddd": release.MergePrInfo(pr_number=4, fork_owner="some-org"),
+            "4444444eeeeee": release.MergePrInfo(pr_number=5, fork_owner="jjunac"),
+            "9999999444444": release.MergePrInfo(pr_number=6, fork_owner="comaint"),
+        }
+        github_commits = {
+            # Unrelated pushed commit teaching maintainer's alt email.
+            "aaaaaaa999999": release.GitHubCommitMeta(
+                login="jjunac", is_bot=False, author_email="jeremy.alt@example.com"
+            ),
+            "1111111aaaaaa": release.GitHubCommitMeta(
+                login="sephizack", is_bot=False, author_email="bisegna.tony@gmail.com"
+            ),
+            "7777777111111": release.GitHubCommitMeta(
+                login="davegh", is_bot=False, author_email="dave@example.com", pr_number=25
+            ),
+            "8888888222222": release.GitHubCommitMeta(
+                login="dependabot[bot]",
+                is_bot=True,
+                author_email="49699333+dependabot[bot]@users.noreply.github.com",
+            ),
+            "9999999333333": release.GitHubCommitMeta(
+                login="comaint", is_bot=False, author_email="comaint@example.com"
+            ),
+        }
+
+        credits = release.resolve_commit_credits(
+            commits,
+            maintainer_logins={"jjunac", "comaint"},
+            maintainer_emails={"jeremy.junac@outlook.com"},
+            merge_prs=merge_prs,
+            github_commits=github_commits,
+        )
+
+        self.assertNotIn("0000001aaaaaa", credits)
+        self.assertNotIn("0000002bbbbbb", credits)
+        self.assertNotIn("0000003cccccc", credits)
+        self.assertNotIn("8888888222222", credits)
+        self.assertNotIn("9999999333333", credits)
+        self.assertNotIn("9999999444444", credits)
+
+        self.assertEqual(
+            credits["1111111aaaaaa"],
+            release.CommitCredit(("@sephizack",), pr_number=2),
+        )
+        self.assertEqual(
+            credits["2222222bbbbbb"],
+            release.CommitCredit(("@offlineuser",), pr_number=3),
+        )
+        self.assertEqual(
+            credits["3333333cccccc"],
+            release.CommitCredit(("Jane Doe",), pr_number=4),
+        )
+        self.assertEqual(
+            credits["3333334dddddd"],
+            release.CommitCredit(("John Roe",), pr_number=4),
+        )
+        self.assertEqual(
+            credits["4444444eeeeee"],
+            release.CommitCredit(("External Person",), pr_number=5),
+        )
+        self.assertEqual(
+            credits["5555555ffffff"],
+            release.CommitCredit(("@alice", "@bob"), pr_number=20),
+        )
+        self.assertEqual(
+            credits["6666666000000"],
+            release.CommitCredit(("@carol",), pr_number=21),
+        )
+        self.assertEqual(
+            credits["7777777111111"],
+            release.CommitCredit(("@davegh",), pr_number=25),
+        )
+
+    def test_fetch_github_commits_uses_compare_and_bounded_pr_lookups(self) -> None:
+        commits = [
+            # Merge PR commit: already has PR #2 from merge_prs -> must NOT query /pulls.
+            self._commit(
+                "feat: merged pr",
+                sha="aaa1111",
+                author_name="sephizack",
+                author_email="bisegna.tony@gmail.com",
+            ),
+            # Rebase-merged external commit: lacks PR # -> SHOULD query /pulls.
+            self._commit(
+                "fix: rebased pr",
+                sha="bbb2222",
+                author_name="Alice",
+                author_email="alice@example.com",
+            ),
+            # Maintainer commit: must NOT query /pulls.
+            self._commit(
+                "fix: owner fix",
+                sha="ccc3333",
+                author_name="Jeremy JUNAC",
+                author_email="jeremy.junac@outlook.com",
+            ),
+            # Unpushed local external commit (not in compare response): must NOT query /pulls.
+            self._commit(
+                "fix: local only",
+                sha="ddd4444",
+                author_name="Local",
+                author_email="local@example.com",
+            ),
+        ]
+        calls: list[str] = []
+
+        def fake_api_get(endpoint: str) -> object:
+            calls.append(endpoint)
+            if endpoint == "repos/jjunac/cometty/compare/base000...head999":
+                return {
+                    "commits": [
+                        {
+                            "sha": "aaa1111",
+                            "author": {"login": "sephizack", "type": "User"},
+                            "commit": {
+                                "author": {
+                                    "name": "sephizack",
+                                    "email": "bisegna.tony@gmail.com",
+                                }
+                            },
+                        },
+                        {
+                            "sha": "bbb2222",
+                            "author": {"login": "alicegh", "type": "User"},
+                            "commit": {
+                                "author": {
+                                    "name": "Alice",
+                                    "email": "alice@example.com",
+                                }
+                            },
+                        },
+                        {
+                            "sha": "ccc3333",
+                            "author": {"login": "jjunac", "type": "User"},
+                            "commit": {
+                                "author": {
+                                    "name": "Jeremy JUNAC",
+                                    "email": "jeremy.junac@outlook.com",
+                                }
+                            },
+                        },
+                    ]
+                }
+            if endpoint == "repos/jjunac/cometty/commits/bbb2222/pulls":
+                return [
+                    {
+                        "number": 99,
+                        "merged_at": None,
+                        "base": {"repo": {"full_name": "jjunac/cometty"}},
+                    },
+                    {
+                        "number": 42,
+                        "merged_at": "2026-12-01T00:00:00Z",
+                        "base": {"repo": {"full_name": "jjunac/cometty"}},
+                    },
+                    {
+                        "number": 1,
+                        "merged_at": "2026-12-01T00:00:00Z",
+                        "base": {"repo": {"full_name": "someone/fork"}},
+                    },
+                ]
+            raise AssertionError(f"unexpected endpoint: {endpoint}")
+
+        meta = release.fetch_github_commits(
+            commits,
+            repo_url="https://github.com/jjunac/cometty",
+            base_sha="base000",
+            remote_head_sha="head999",
+            maintainer_logins={"jjunac"},
+            maintainer_emails=set(),
+            merge_prs={"aaa1111": release.MergePrInfo(pr_number=2, fork_owner="sephizack")},
+            api_get=fake_api_get,
+        )
+
+        self.assertEqual(
+            calls,
+            [
+                "repos/jjunac/cometty/compare/base000...head999",
+                "repos/jjunac/cometty/commits/bbb2222/pulls",
+            ],
+        )
+        self.assertEqual(meta["aaa1111"].login, "sephizack")
+        self.assertIsNone(meta["aaa1111"].pr_number)
+        self.assertEqual(meta["bbb2222"].login, "alicegh")
+        self.assertEqual(meta["bbb2222"].pr_number, 42)
+        self.assertEqual(meta["ccc3333"].login, "jjunac")
+        self.assertNotIn("ddd4444", meta)
+
+        # Non-GitHub repo URL makes zero API calls.
+        non_gh_calls: list[str] = []
+        self.assertEqual(
+            release.fetch_github_commits(
+                commits,
+                repo_url="https://gitlab.com/jjunac/cometty",
+                base_sha="base000",
+                remote_head_sha="head999",
+                maintainer_logins={"jjunac"},
+                maintainer_emails=set(),
+                merge_prs={},
+                api_get=lambda ep: non_gh_calls.append(ep) or None,
+            ),
+            {},
+        )
+        self.assertEqual(non_gh_calls, [])
+
+        # Graceful fallback when API returns None (e.g. network failure / rate limit).
+        self.assertEqual(
+            release.fetch_github_commits(
+                commits,
+                repo_url="https://github.com/jjunac/cometty",
+                base_sha="base000",
+                remote_head_sha="head999",
+                maintainer_logins={"jjunac"},
+                maintainer_emails=set(),
+                merge_prs={},
+                api_get=lambda _ep: None,
+            ),
+            {},
+        )
+
+    def test_github_client_circuit_breaker_and_gh_fallback(self) -> None:
+        # 404 keeps client enabled; 403 rate limit trips circuit breaker.
+        client = release.GitHubClient(token="tok", use_gh=False)
+        responses = [
+            urllib.error.HTTPError("https://api.github.com/a", 404, "Not Found", {}, None),
+            urllib.error.HTTPError("https://api.github.com/b", 403, "Forbidden", {}, None),
+        ]
+        seen_urls: list[str] = []
+
+        def fake_urlopen(req, timeout=None):  # type: ignore[no-untyped-def]
+            seen_urls.append(req.full_url)
+            raise responses.pop(0)
+
+        with mock.patch.object(release.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertIsNone(client.get_json("repos/a/b/compare/1...2"))
+            self.assertFalse(client.disabled)
+            self.assertIsNone(client.get_json("repos/a/b/compare/1...3"))
+            self.assertTrue(client.disabled)
+            self.assertEqual(client.last_error, "HTTP 403")
+            # Subsequent calls short-circuit without touching urlopen again.
+            self.assertIsNone(client.get_json("repos/a/b/compare/1...4"))
+        self.assertEqual(len(seen_urls), 2)
+
+        # Unauthenticated `gh api` falls back once to urllib and stops invoking gh.
+        gh_client = release.GitHubClient(token="", use_gh=True)
+        gh_calls = 0
+
+        def fake_run(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+            nonlocal gh_calls
+            gh_calls += 1
+            return subprocess.CompletedProcess(
+                args=["gh"],
+                returncode=1,
+                stdout="",
+                stderr="To get started with GitHub CLI, please run:  gh auth login",
+            )
+
+        class FakeResp:
+            def __enter__(self) -> "FakeResp":
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return b'{"ok": true}'
+
+        with (
+            mock.patch.object(release.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(release.urllib.request, "urlopen", return_value=FakeResp()),
+        ):
+            self.assertEqual(gh_client.get_json("repos/a/b/commits"), {"ok": True})
+            self.assertEqual(gh_client.get_json("repos/a/b/commits"), {"ok": True})
+        self.assertEqual(gh_calls, 1)
+
 
 class GitTagIntegrationTests(unittest.TestCase):
     """Exercise annotated vs lightweight tag extraction against a temp git repo."""
@@ -276,6 +842,118 @@ class GitTagIntegrationTests(unittest.TestCase):
                     release.read_tag_notes("v0.1.1"),
                     "### Bug Fixes\n\n- custom\n",
                 )
+            finally:
+                release.ROOT = orig_root
+
+    def test_offline_external_contributor_credits_in_real_git_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(
+                *args: str,
+                author_name: str = "Owner Name",
+                author_email: str = "owner@example.com",
+            ) -> str:
+                env = {
+                    **dict(release.os.environ),
+                    "GIT_AUTHOR_NAME": author_name,
+                    "GIT_AUTHOR_EMAIL": author_email,
+                    "GIT_COMMITTER_NAME": author_name,
+                    "GIT_COMMITTER_EMAIL": author_email,
+                }
+                return subprocess.run(
+                    ["git", *args],
+                    cwd=str(repo),
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                ).stdout
+
+            git("init", "-q", "-b", "main")
+            (repo / "app.txt").write_text("v1\n", encoding="utf-8")
+            git("add", "app.txt")
+            git("commit", "-q", "-m", "feat: initial")
+            git("commit", "-q", "--allow-empty", "-m", "chore: release v0.1.0")
+            git("tag", "-a", "v0.1.0", "-m", "cometty v0.1.0")
+
+            # External fork PR merged with a GitHub-style merge commit.
+            git("checkout", "-q", "-b", "contrib-branch")
+            (repo / "theme.txt").write_text("neovim\n", encoding="utf-8")
+            git("add", "theme.txt")
+            git(
+                "commit",
+                "-q",
+                "-m",
+                "feat: add neovim theme",
+                author_name="Tony Bisegna",
+                author_email="tony@external.dev",
+            )
+            (repo / "docs.txt").write_text("doc\n", encoding="utf-8")
+            git("add", "docs.txt")
+            git(
+                "commit",
+                "-q",
+                "-m",
+                "docs: document theme",
+                author_name="Tony Bisegna",
+                author_email="tony@external.dev",
+            )
+            git("checkout", "-q", "main")
+            git(
+                "merge",
+                "-q",
+                "--no-ff",
+                "contrib-branch",
+                "-m",
+                "Merge pull request #7 from sephizack/devtony",
+                author_name="Owner Name",
+                author_email="12345+ownerlogin@users.noreply.github.com",
+            )
+
+            # Squash-merged external PR with GitHub noreply email.
+            (repo / "fix.txt").write_text("fix\n", encoding="utf-8")
+            git("add", "fix.txt")
+            git(
+                "commit",
+                "-q",
+                "-m",
+                "fix: handle edge case (#8)",
+                author_name="Alice",
+                author_email="999+alice@users.noreply.github.com",
+            )
+
+            # Maintainer local commit after the PRs.
+            (repo / "ci.txt").write_text("ci\n", encoding="utf-8")
+            git("add", "ci.txt")
+            git("commit", "-q", "-m", "ci: streamline workflow")
+            ci_sha = git("rev-parse", "--short", "HEAD").strip()
+
+            orig_root = release.ROOT
+            try:
+                release.ROOT = repo
+                commits = release.collect_commits("v0.1.0", "HEAD")
+                credits = release.collect_commit_credits(
+                    commits,
+                    prev_tag="v0.1.0",
+                    to_ref="HEAD",
+                    remote="origin",
+                    repo_url="https://github.com/ownerlogin/cometty",
+                    use_github=False,
+                )
+                md = release.render_changelog(
+                    commits,
+                    prev_tag="v0.1.0",
+                    target_ref="v0.2.0",
+                    repo_url="https://github.com/ownerlogin/cometty",
+                    credits=credits,
+                )
+                self.assertIn("- add neovim theme (PR #7 by @sephizack)", md)
+                self.assertIn("- **docs:** document theme (PR #7 by @sephizack)", md)
+                self.assertIn("- handle edge case (PR #8 by @alice)", md)
+                self.assertNotIn("(#8)", md)
+                self.assertIn(f"- **ci:** streamline workflow ({ci_sha})", md)
             finally:
                 release.ROOT = orig_root
 
@@ -361,6 +1039,43 @@ class MarkdownRendererTests(unittest.TestCase):
             "https://github.com/jjunac/cometty/compare/v0.2.0...v0.3.0",
             url_lines[0],
         )
+
+    def test_ansi_renderer_styles_mentions_prs_and_credit_shas_safely(self) -> None:
+        md = (
+            "- add themes (PR #2 by @sephizack)\n"
+            "- fallback change (7bce53c by @alice, @bob)\n"
+            "- email user@example.com with `@code` and `#99` (dbf40cd)\n"
+        )
+        color_lines = release.render_markdown_ansi(
+            md, release.Palette(enabled=True), width=80
+        )
+        joined = "\n".join(color_lines)
+        plain = release.ANSI_ESCAPE_RE.sub("", joined)
+
+        self.assertIn("• add themes (PR #2 by @sephizack)", plain)
+        self.assertIn("• fallback change (7bce53c by @alice, @bob)", plain)
+        self.assertIn("• email user@example.com with @code and #99 (dbf40cd)", plain)
+
+        # PR #2 in blue, @mentions in magenta, fallback SHA dimmed.
+        self.assertIn("\033[34m#2\033[39m", joined)
+        self.assertIn("\033[35m@sephizack\033[39m", joined)
+        self.assertIn("\033[2m7bce53c\033[22m", joined)
+        self.assertIn("\033[35m@alice\033[39m", joined)
+        self.assertIn("\033[35m@bob\033[39m", joined)
+        # Email is NOT treated as @mention; backtick spans keep cyan code styling.
+        self.assertIn("user@example.com", joined)
+        self.assertNotIn("\033[35m@example", joined)
+        self.assertIn("\033[36m@code\033[39m", joined)
+        self.assertIn("\033[36m#99\033[39m", joined)
+
+        # Plain palette emits no ANSI escapes and preserves text verbatim.
+        plain_lines = release.render_markdown_ansi(
+            md, release.Palette(enabled=False), width=80
+        )
+        plain_joined = "\n".join(plain_lines)
+        self.assertNotIn("\033[", plain_joined)
+        self.assertIn("• add themes (PR #2 by @sephizack)", plain_joined)
+        self.assertIn("• fallback change (7bce53c by @alice, @bob)", plain_joined)
 
 
 class VersionPickerTests(unittest.TestCase):

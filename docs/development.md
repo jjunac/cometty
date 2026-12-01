@@ -42,7 +42,12 @@ current branch into a published release, in numbered steps:
 - builds a Conventional Commits changelog from commits since the last canonical
   `vX.Y.Z` tag (grouping `feat`, `fix`/`revert`, `perf`/`mem`, breaking changes,
   and a collapsed `<details>` Maintenance section for `refactor`/`docs`/`build`/
-  `ci`/`chore`/`test`/`style`), refusing if there are no new commits,
+  `ci`/`chore`/`test`/`style`), crediting external contributions inline across
+  all sections (`(PR #N by @user)`, or `(<sha> by @user)` when no PR number is
+  known; resolved via GitHub API with offline git fallback, excluding the repo
+  owner, inferred/configured maintainers, and bots; pass `--no-github` to stay
+  offline or `--maintainer` / `RELEASE_MAINTAINERS` for extra maintainers),
+  refusing if there are no new commits,
 - renders the release notes in a framed terminal Markdown preview, presents an
   interactive version picker (`1. Major`, `2. Minor`, `3. Patch`, `4. Other:`
   with arrow-key/`1`–`4` selection and inline custom typing on `Other`,

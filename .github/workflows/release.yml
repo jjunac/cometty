@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,6 +83,8 @@ jobs:
             --from-tag "$GITHUB_REF_NAME" \
             --output dist/release-notes.md
           cat dist/release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Prepare update manifest
         run: |

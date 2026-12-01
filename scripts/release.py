@@ -4,12 +4,14 @@
 Release usage:
   ./scripts/release.py [--bump auto|patch|minor|major] [--version X.Y.Z]
                        [--remote NAME] [--allow-branch] [--dry-run]
-                       [--no-verify] [--yes] [--watch]
+                       [--no-verify] [--no-github] [--maintainer ID]
+                       [--yes] [--watch]
 
 Changelog usage:
   ./scripts/release.py changelog [--from TAG] [--to REF] [--version X.Y.Z]
                                  [--from-tag TAG] [--remote NAME]
-                                 [--repo-url URL] [--output PATH] [--raw]
+                                 [--repo-url URL] [--maintainer ID]
+                                 [--no-github] [--output PATH] [--raw]
 
 Manifest usage:
   ./scripts/release.py manifest --version X.Y.Z [--dist-dir PATH]
@@ -53,9 +55,11 @@ import sys
 import tempfile
 import time
 from typing import (
+    AbstractSet,
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -63,6 +67,8 @@ from typing import (
     Tuple,
     Union,
 )
+import urllib.error
+import urllib.request
 
 try:
     import readline  # noqa: F401  # enables line editing in input()
@@ -84,6 +90,8 @@ U64_MAX = (1 << 64) - 1
 MANIFEST_SCHEMA = 1
 ARCHIVE_CAP = 256 * 1024 * 1024
 CHECKSUM_CAP = 1024
+GITHUB_API_TIMEOUT = 8.0
+MAX_GITHUB_PR_LOOKUPS = 20
 
 CANONICAL_VERSION_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
@@ -93,6 +101,34 @@ CONVENTIONAL_RE = re.compile(
 )
 BREAKING_FOOTER_RE = re.compile(r"(?m)^BREAKING[- ]CHANGE:\s*(.+)$")
 RELEASE_COMMIT_RE = re.compile(r"^release\s+v", re.IGNORECASE)
+GITHUB_USERNAME_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$"
+)
+GITHUB_NOREPLY_RE = re.compile(
+    r"^(?:[0-9]+\+)?(?P<login>[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?)"
+    r"@users\.noreply\.github\.com$",
+    re.IGNORECASE,
+)
+CO_AUTHOR_RE = re.compile(
+    r"(?im)^Co-authored-by:\s*(?P<name>.+?)\s*<(?P<email>[^>\r\n]+)>\s*$"
+)
+MERGE_PR_RE = re.compile(
+    r"^Merge pull request #(?P<num>[1-9][0-9]*) from (?P<owner>[^/\s]+)/.+$"
+)
+SUBJECT_PR_RE = re.compile(r"\s+\(#(?P<num>[1-9][0-9]*)\)\s*$")
+COPILOT_NOREPLY_RE = re.compile(
+    r"^(?:[0-9]+\+)?copilot@users\.noreply\.github\.com$",
+    re.IGNORECASE,
+)
+
+BOT_EMAILS = frozenset(
+    {
+        "noreply@github.com",
+        "noreply@anthropic.com",
+        "noreply@openai.com",
+        "noreply@google.com",
+    }
+)
 
 MAINTENANCE_TYPES = frozenset(
     {"refactor", "docs", "build", "ci", "chore", "test", "style"}
@@ -147,6 +183,9 @@ INLINE_MD_RE = re.compile(
     r"|(?<!\*)\*(?P<italic>[^*\s][^*]*?)\*(?!\*)"
     r"|(?P<url>https?://[^\s<>)]+)"
     r"|(?<=\s)\((?P<sha>[0-9a-f]{7,12})\)(?=(?:\s|$))"
+    r"|(?<=\()(?P<credit_sha>[0-9a-f]{7,12})(?=\s+by\s)"
+    r"|(?<![A-Za-z0-9_@.-])@(?P<mention>[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)(?!(?:\.[A-Za-z0-9]|[A-Za-z0-9_-]))"
+    r"|(?<=[\s(])(?P<pr>#[1-9][0-9]*)(?=$|[\s,.;:!?)\]])"
 )
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
 HR_RE = re.compile(r"^(?:[-*_]\s*){3,}$")
@@ -311,6 +350,15 @@ def _render_inline_markdown(text: str, c: Palette) -> str:
         sha = m.group("sha")
         if sha is not None:
             return f"{c.dim}({sha}){c.no_bold_dim}"
+        credit_sha = m.group("credit_sha")
+        if credit_sha is not None:
+            return f"{c.dim}{credit_sha}{c.no_bold_dim}"
+        mention = m.group("mention")
+        if mention is not None:
+            return f"{c.magenta}@{mention}{c.fg_reset}"
+        pr = m.group("pr")
+        if pr is not None:
+            return f"{c.blue}{pr}{c.fg_reset}"
         return m.group(0)
 
     return INLINE_MD_RE.sub(replace, text)
@@ -756,6 +804,126 @@ def read_lock_version(text: str, package: str = "cometty") -> Optional[str]:
     return None
 
 
+def is_valid_github_username(login: Optional[str]) -> bool:
+    """Return True if `login` is a valid GitHub user handle."""
+    if not login or "--" in login:
+        return False
+    return bool(GITHUB_USERNAME_RE.match(login))
+
+
+def parse_github_repo(repo_url: Optional[str]) -> Optional[Tuple[str, str]]:
+    """Extract (owner, repo) from a github.com URL, or None for other hosts."""
+    if not repo_url:
+        return None
+    m = re.match(
+        r"^https?://github\.com/([^/\s]+)/([^/\s]+)/?$",
+        repo_url.strip(),
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    owner, repo = m.group(1), m.group(2)
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    if not owner or not repo:
+        return None
+    return (owner, repo)
+
+
+def parse_github_noreply_login(email: str) -> Optional[str]:
+    """Extract the GitHub login from a users.noreply.github.com email."""
+    m = GITHUB_NOREPLY_RE.match(email.strip())
+    return m.group("login") if m else None
+
+
+def is_bot_identity(
+    name: str,
+    email: str,
+    login: Optional[str] = None,
+    author_type: Optional[str] = None,
+) -> bool:
+    """Return True for automated bots and AI co-author system identities."""
+    if author_type and author_type.strip().lower() == "bot":
+        return True
+    if login and login.strip().lower().endswith("[bot]"):
+        return True
+    if name and name.strip().lower().endswith("[bot]"):
+        return True
+    em = email.strip().lower()
+    if not em:
+        return False
+    if em in BOT_EMAILS:
+        return True
+    if em.endswith("[bot]@users.noreply.github.com"):
+        return True
+    if COPILOT_NOREPLY_RE.match(em):
+        return True
+    return False
+
+
+def parse_co_authors(body: str) -> Tuple[Tuple[str, str], ...]:
+    """Extract (name, email) pairs from Co-authored-by trailers in a commit body."""
+    if not body:
+        return ()
+    out: List[Tuple[str, str]] = []
+    for m in CO_AUTHOR_RE.finditer(body):
+        name = m.group("name").strip()
+        email = m.group("email").strip()
+        if name or email:
+            out.append((name, email))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class MergePrInfo:
+    pr_number: int
+    fork_owner: Optional[str] = None
+
+
+def parse_merge_commit_subject(subject: str) -> Optional[MergePrInfo]:
+    """Parse a GitHub PR merge commit subject into (pr_number, fork_owner)."""
+    m = MERGE_PR_RE.match(subject.strip())
+    if not m:
+        return None
+    owner = m.group("owner").strip()
+    return MergePrInfo(
+        pr_number=int(m.group("num")),
+        fork_owner=owner if is_valid_github_username(owner) else None,
+    )
+
+
+def extract_subject_pr_number(text: str) -> Optional[int]:
+    """Extract a trailing squash-merge PR reference like `(#12)` from text."""
+    m = SUBJECT_PR_RE.search(text.strip())
+    return int(m.group("num")) if m else None
+
+
+def strip_trailing_pr_number(text: str, pr_number: int) -> str:
+    """Strip a matching trailing `(#N)` suffix so PR attribution is not duplicated."""
+    cleaned = re.sub(rf"\s+\(#{pr_number}\)\s*$", "", text).strip()
+    return cleaned if cleaned else text
+
+
+def parse_maintainer_specs(
+    specs: Sequence[str],
+) -> Tuple[Set[str], Set[str]]:
+    """Parse comma-separated maintainer logins/emails into lowercased sets."""
+    logins: Set[str] = set()
+    emails: Set[str] = set()
+    for raw in specs:
+        for item in raw.split(","):
+            token = item.strip()
+            if not token:
+                continue
+            if "@" in token and not token.startswith("@"):
+                emails.add(token.lower())
+            else:
+                login = token.lstrip("@").strip().lower()
+                if login:
+                    logins.add(login)
+    return logins, emails
+
+
 @dataclass(frozen=True)
 class Commit:
     sha: str
@@ -768,9 +936,34 @@ class Commit:
     breaking: bool
     breaking_note: Optional[str]
     is_release_commit: bool
+    author_name: str = ""
+    author_email: str = ""
+    co_authors: Tuple[Tuple[str, str], ...] = ()
+    subject_pr_number: Optional[int] = None
 
 
-def parse_commit(sha: str, short_sha: str, subject: str, body: str) -> Commit:
+@dataclass(frozen=True)
+class GitHubCommitMeta:
+    login: Optional[str] = None
+    is_bot: bool = False
+    author_email: str = ""
+    pr_number: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class CommitCredit:
+    contributors: Tuple[str, ...]
+    pr_number: Optional[int] = None
+
+
+def parse_commit(
+    sha: str,
+    short_sha: str,
+    subject: str,
+    body: str,
+    author_name: str = "",
+    author_email: str = "",
+) -> Commit:
     subject = subject.strip()
     body = body.strip()
     m = CONVENTIONAL_RE.match(subject)
@@ -803,26 +996,41 @@ def parse_commit(sha: str, short_sha: str, subject: str, body: str) -> Commit:
         breaking=breaking,
         breaking_note=breaking_note,
         is_release_commit=is_release,
+        author_name=author_name.strip(),
+        author_email=author_email.strip(),
+        co_authors=parse_co_authors(body),
+        subject_pr_number=extract_subject_pr_number(subject),
     )
 
 
 def parse_git_log(raw: str) -> List[Commit]:
-    """Parse git log output formatted with %H%x1f%h%x1f%s%x1f%b%x1e."""
+    """Parse git log output formatted with %H%x1f%h%x1f%an%x1f%ae%x1f%s%x1f%b%x1e."""
     commits: List[Commit] = []
     for record in raw.split("\x1e"):
         record = record.strip("\r\n")
         if not record:
             continue
-        fields = record.split("\x1f", 3)
-        if len(fields) < 3:
+        fields = record.split("\x1f", 5)
+        if len(fields) < 5:
             continue
         sha = fields[0].strip()
         short_sha = fields[1].strip()
-        subject = fields[2].strip()
-        body = fields[3] if len(fields) > 3 else ""
+        author_name = fields[2].strip()
+        author_email = fields[3].strip()
+        subject = fields[4].strip()
+        body = fields[5] if len(fields) > 5 else ""
         if not sha or not subject:
             continue
-        commits.append(parse_commit(sha, short_sha, subject, body))
+        commits.append(
+            parse_commit(
+                sha,
+                short_sha,
+                subject,
+                body,
+                author_name=author_name,
+                author_email=author_email,
+            )
+        )
     return commits
 
 
@@ -903,11 +1111,169 @@ def suggest_bump(
     return "patch", summary
 
 
+def resolve_commit_credits(
+    commits: Sequence[Commit],
+    *,
+    maintainer_logins: AbstractSet[str] = frozenset(),
+    maintainer_emails: AbstractSet[str] = frozenset(),
+    merge_prs: Optional[Mapping[str, MergePrInfo]] = None,
+    github_commits: Optional[Mapping[str, GitHubCommitMeta]] = None,
+) -> Dict[str, CommitCredit]:
+    """Resolve inline external contributor credits for non-release commits."""
+    merge_prs_map: Mapping[str, MergePrInfo] = merge_prs or {}
+    github_commits_map: Mapping[str, GitHubCommitMeta] = github_commits or {}
+    maint_logins = {login.strip().lower() for login in maintainer_logins if login.strip()}
+    maint_emails = {email.strip().lower() for email in maintainer_emails if email.strip()}
+    email_to_login: Dict[str, str] = {}
+    email_is_bot: Set[str] = set()
+
+    for meta in github_commits_map.values():
+        em = meta.author_email.strip().lower()
+        if not em:
+            continue
+        if meta.is_bot:
+            email_is_bot.add(em)
+        elif meta.login:
+            email_to_login[em] = meta.login
+            if meta.login.lower() in maint_logins:
+                maint_emails.add(em)
+
+    def resolve_primary(c: Commit) -> Tuple[Optional[str], bool, bool]:
+        gh = github_commits_map.get(c.sha)
+        em = c.author_email.strip().lower()
+        if gh is not None and (gh.login or gh.is_bot):
+            login = gh.login
+            is_bot = gh.is_bot or is_bot_identity(
+                c.author_name, c.author_email, login, None
+            )
+            is_maint = bool(login and login.lower() in maint_logins)
+            return login, is_maint, is_bot
+        noreply = parse_github_noreply_login(c.author_email)
+        login = noreply or (email_to_login.get(em) if em else None)
+        if login is None:
+            mp = merge_prs_map.get(c.sha)
+            if (
+                mp is not None
+                and mp.fork_owner is not None
+                and c.author_name.strip().lower() == mp.fork_owner.lower()
+            ):
+                login = mp.fork_owner
+        is_bot = (em in email_is_bot) or is_bot_identity(
+            c.author_name, c.author_email, login, None
+        )
+        is_maint = bool(login and login.lower() in maint_logins) or (
+            bool(em) and em in maint_emails
+        )
+        return login, is_maint, is_bot
+
+    # Track distinct external primary authors per fork PR for safe offline fallback.
+    pr_external_authors: Dict[int, Set[str]] = {}
+    primary_state: Dict[str, Tuple[Optional[str], bool, bool]] = {}
+    for c in commits:
+        if c.is_release_commit:
+            continue
+        state = resolve_primary(c)
+        primary_state[c.sha] = state
+        _, is_maint, is_bot = state
+        if is_maint or is_bot:
+            continue
+        mp = merge_prs_map.get(c.sha)
+        if mp and mp.fork_owner and mp.fork_owner.lower() not in maint_logins:
+            author_key = (
+                c.author_email.strip().lower()
+                or c.author_name.strip().lower()
+                or c.sha
+            )
+            pr_external_authors.setdefault(mp.pr_number, set()).add(author_key)
+
+    credits: Dict[str, CommitCredit] = {}
+    for c in commits:
+        if c.is_release_commit:
+            continue
+        login, is_maint, is_bot = primary_state[c.sha]
+        mp = merge_prs_map.get(c.sha)
+        gh = github_commits_map.get(c.sha)
+
+        labels: List[str] = []
+        seen_labels: Set[str] = set()
+        seen_emails: Set[str] = set()
+
+        def add_contributor(
+            resolved_login: Optional[str], name: str, email: str
+        ) -> None:
+            em = email.strip().lower()
+            if em and em in seen_emails:
+                return
+            if is_valid_github_username(resolved_login):
+                label = f"@{resolved_login}"
+            else:
+                label = name.strip()
+            if not label:
+                return
+            key = label.lower()
+            if key in seen_labels:
+                if em:
+                    seen_emails.add(em)
+                return
+            seen_labels.add(key)
+            if em:
+                seen_emails.add(em)
+            labels.append(label)
+
+        if not is_maint and not is_bot and (login or c.author_name or c.author_email):
+            resolved_login = login
+            if (
+                resolved_login is None
+                and mp is not None
+                and mp.fork_owner is not None
+                and mp.fork_owner.lower() not in maint_logins
+            ):
+                ext_authors = pr_external_authors.get(mp.pr_number, set())
+                if (
+                    c.author_name.strip().lower() == mp.fork_owner.lower()
+                    or len(ext_authors) == 1
+                ):
+                    resolved_login = mp.fork_owner
+            add_contributor(resolved_login, c.author_name, c.author_email)
+
+        for co_name, co_email in c.co_authors:
+            co_em = co_email.strip().lower()
+            co_noreply = parse_github_noreply_login(co_email)
+            co_login = co_noreply or (email_to_login.get(co_em) if co_em else None)
+            co_bot = (co_em in email_is_bot) or is_bot_identity(
+                co_name, co_email, co_login, None
+            )
+            co_maint = bool(co_login and co_login.lower() in maint_logins) or (
+                bool(co_em) and co_em in maint_emails
+            )
+            if not co_maint and not co_bot:
+                add_contributor(co_login, co_name, co_email)
+
+        if not labels:
+            continue
+
+        pr_number: Optional[int] = None
+        if mp is not None:
+            pr_number = mp.pr_number
+        elif c.subject_pr_number is not None:
+            pr_number = c.subject_pr_number
+        elif gh is not None and gh.pr_number is not None:
+            pr_number = gh.pr_number
+
+        credits[c.sha] = CommitCredit(
+            contributors=tuple(labels),
+            pr_number=pr_number,
+        )
+
+    return credits
+
+
 def _format_bullet(
     description: str,
     short_sha: str,
     scope: Optional[str] = None,
     prefix: Optional[str] = None,
+    credit: Optional[CommitCredit] = None,
 ) -> str:
     label = ""
     if prefix and scope:
@@ -916,7 +1282,17 @@ def _format_bullet(
         label = f"**{prefix}:** "
     elif scope:
         label = f"**{scope}:** "
-    return f"- {label}{description} ({short_sha})"
+    text = description
+    if credit and credit.contributors:
+        who = ", ".join(credit.contributors)
+        if credit.pr_number is not None:
+            text = strip_trailing_pr_number(text, credit.pr_number)
+            ref = f"PR #{credit.pr_number} by {who}"
+        else:
+            ref = f"{short_sha} by {who}"
+    else:
+        ref = short_sha
+    return f"- {label}{text} ({ref})"
 
 
 def render_changelog(
@@ -924,6 +1300,7 @@ def render_changelog(
     prev_tag: Optional[str],
     target_ref: Optional[str],
     repo_url: Optional[str],
+    credits: Optional[Mapping[str, CommitCredit]] = None,
 ) -> str:
     """Render grouped GitHub-flavored Markdown release notes."""
     breaking_lines: List[str] = []
@@ -937,10 +1314,12 @@ def render_changelog(
         if c.is_release_commit:
             continue
 
+        credit = credits.get(c.sha) if credits else None
+
         if c.breaking:
             note = c.breaking_note or c.description
             breaking_lines.append(
-                _format_bullet(note, c.short_sha, scope=c.scope)
+                _format_bullet(note, c.short_sha, scope=c.scope, credit=credit)
             )
             # If `!` had no separate footer, avoid duplicating the exact line.
             if c.breaking_note is None:
@@ -948,31 +1327,46 @@ def render_changelog(
 
         if c.kind == "feat":
             feat_lines.append(
-                _format_bullet(c.description, c.short_sha, scope=c.scope)
+                _format_bullet(
+                    c.description, c.short_sha, scope=c.scope, credit=credit
+                )
             )
         elif c.kind == "fix":
             fix_lines.append(
-                _format_bullet(c.description, c.short_sha, scope=c.scope)
+                _format_bullet(
+                    c.description, c.short_sha, scope=c.scope, credit=credit
+                )
             )
         elif c.kind == "revert":
             fix_lines.append(
                 _format_bullet(
-                    f"Revert: {c.description}", c.short_sha, scope=c.scope
+                    f"Revert: {c.description}",
+                    c.short_sha,
+                    scope=c.scope,
+                    credit=credit,
                 )
             )
         elif c.kind in ("perf", "mem"):
             perf_lines.append(
-                _format_bullet(c.description, c.short_sha, scope=c.scope)
+                _format_bullet(
+                    c.description, c.short_sha, scope=c.scope, credit=credit
+                )
             )
         elif c.kind in MAINTENANCE_TYPES:
             maint_lines.append(
                 _format_bullet(
-                    c.description, c.short_sha, scope=c.scope, prefix=c.kind
+                    c.description,
+                    c.short_sha,
+                    scope=c.scope,
+                    prefix=c.kind,
+                    credit=credit,
                 )
             )
         else:
             other_lines.append(
-                _format_bullet(c.description, c.short_sha, scope=c.scope)
+                _format_bullet(
+                    c.description, c.short_sha, scope=c.scope, credit=credit
+                )
             )
 
     sections: List[str] = []
@@ -1103,7 +1497,7 @@ def collect_commits(prev_tag: Optional[str], to_ref: str) -> List[Commit]:
     res = run_git(
         "log",
         "--no-merges",
-        "--format=%H%x1f%h%x1f%s%x1f%b%x1e",
+        "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%s%x1f%b%x1e",
         rev_range,
         check=False,
     )
@@ -1111,6 +1505,486 @@ def collect_commits(prev_tag: Optional[str], to_ref: str) -> List[Commit]:
         detail = res.stderr.strip() or f"git log failed for {rev_range}"
         raise ReleaseError(detail)
     return parse_git_log(res.stdout)
+
+
+def collect_merge_pr_info(
+    prev_tag: Optional[str], to_ref: str
+) -> Dict[str, MergePrInfo]:
+    """Map commit SHAs in prev_tag..to_ref to PR info from GitHub merge commits."""
+    rev_range = f"{prev_tag}..{to_ref}" if prev_tag else to_ref
+    res = run_git(
+        "log",
+        "--merges",
+        "--first-parent",
+        "--format=%H%x1f%P%x1f%s%x1e",
+        rev_range,
+        check=False,
+    )
+    if res.returncode != 0:
+        return {}
+    mapping: Dict[str, MergePrInfo] = {}
+    for record in res.stdout.split("\x1e"):
+        record = record.strip("\r\n")
+        if not record:
+            continue
+        parts = record.split("\x1f", 2)
+        if len(parts) < 3:
+            continue
+        parents = parts[1].strip().split()
+        subject = parts[2].strip()
+        if len(parents) < 2:
+            continue
+        pr_info = parse_merge_commit_subject(subject)
+        if pr_info is None:
+            continue
+        rev_res = run_git("rev-list", f"{parents[0]}..{parents[1]}", check=False)
+        if rev_res.returncode != 0:
+            continue
+        for sha in rev_res.stdout.splitlines():
+            sha = sha.strip()
+            if sha and sha not in mapping:
+                mapping[sha] = pr_info
+    return mapping
+
+
+def collect_maintainer_emails(to_ref: str = "HEAD") -> Set[str]:
+    """Infer maintainer emails from canonical release tags/commits (or root)."""
+    emails: Set[str] = set()
+
+    tag_res = run_git(
+        "for-each-ref",
+        "--format=%(refname:short)%x1f%(objecttype)%x1f%(taggeremail)",
+        "refs/tags/v*",
+        check=False,
+    )
+    if tag_res.returncode == 0:
+        for line in tag_res.stdout.splitlines():
+            parts = line.split("\x1f")
+            if len(parts) < 3:
+                continue
+            tag_name, obj_type, raw_email = parts[0], parts[1], parts[2]
+            if obj_type.strip() != "tag" or parse_tag(tag_name.strip()) is None:
+                continue
+            em = raw_email.strip().strip("<>").strip().lower()
+            if em:
+                emails.add(em)
+
+    rel_res = run_git(
+        "log",
+        "--no-merges",
+        "--regexp-ignore-case",
+        "--fixed-strings",
+        "--grep=chore",
+        "--format=%ae%x1f%s",
+        to_ref,
+        check=False,
+    )
+    if rel_res.returncode == 0:
+        for line in rel_res.stdout.splitlines():
+            parts = line.split("\x1f", 1)
+            if len(parts) < 2:
+                continue
+            em, subj = parts[0].strip().lower(), parts[1].strip()
+            if em and parse_commit("", "", subj, "").is_release_commit:
+                emails.add(em)
+
+    if not emails:
+        root_res = run_git(
+            "log",
+            "--max-parents=0",
+            "--format=%ae",
+            to_ref,
+            check=False,
+        )
+        if root_res.returncode == 0:
+            for line in root_res.stdout.splitlines():
+                em = line.strip().lower()
+                if em:
+                    emails.add(em)
+
+    return emails
+
+
+def _resolve_commit_sha(ref: str) -> Optional[str]:
+    res = run_git(
+        "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False
+    )
+    if res.returncode != 0:
+        return None
+    sha = res.stdout.strip()
+    return sha or None
+
+
+def resolve_remote_head_sha(
+    to_sha: str,
+    base_sha: Optional[str],
+    remote: str,
+    remote_head_hint: Optional[str] = None,
+) -> Optional[str]:
+    """Find the highest commit at or below `to_sha` expected to exist on `remote`."""
+    candidate: Optional[str] = None
+    if remote_head_hint:
+        mb = run_git("merge-base", to_sha, remote_head_hint, check=False)
+        if mb.returncode == 0 and mb.stdout.strip():
+            candidate = mb.stdout.strip()
+    elif os.environ.get("GITHUB_ACTIONS") == "true":
+        candidate = to_sha
+    else:
+        contains = run_git("branch", "-r", "--contains", to_sha, check=False)
+        prefix = f"{remote}/"
+        if contains.returncode == 0 and any(
+            line.strip().startswith(prefix)
+            for line in contains.stdout.splitlines()
+        ):
+            candidate = to_sha
+        else:
+            default_branch = default_branch_for_remote(remote)
+            for remote_ref in (
+                f"refs/remotes/{remote}/{default_branch}",
+                f"refs/remotes/{remote}/HEAD",
+            ):
+                mb = run_git("merge-base", to_sha, remote_ref, check=False)
+                if mb.returncode == 0 and mb.stdout.strip():
+                    candidate = mb.stdout.strip()
+                    break
+
+    if not candidate:
+        return None
+    if base_sha:
+        if candidate == base_sha:
+            return None
+        anc = run_git(
+            "merge-base", "--is-ancestor", candidate, base_sha, check=False
+        )
+        if anc.returncode == 0:
+            return None
+    return candidate
+
+
+class GitHubClient:
+    """Minimal stdlib-only GitHub REST client with optional `gh` CLI auth."""
+
+    def __init__(
+        self,
+        *,
+        token: Optional[str] = None,
+        use_gh: Optional[bool] = None,
+        timeout: float = GITHUB_API_TIMEOUT,
+    ) -> None:
+        self._token = (
+            token
+            if token is not None
+            else (
+                os.environ.get("GH_TOKEN")
+                or os.environ.get("GITHUB_TOKEN")
+                or None
+            )
+        )
+        self._use_gh = (
+            (self._token is None and shutil.which("gh") is not None)
+            if use_gh is None
+            else use_gh
+        )
+        self._timeout = timeout
+        self.disabled = False
+        self.last_error: Optional[str] = None
+
+    def get_json(self, endpoint: str) -> Optional[object]:
+        if self.disabled:
+            return None
+        path = endpoint.lstrip("/")
+        if self._use_gh and not self._token:
+            data, retry_http = self._get_via_gh(path)
+            if not retry_http:
+                return data
+            self._use_gh = False
+        return self._get_via_urllib(path)
+
+    def _get_via_gh(self, path: str) -> Tuple[Optional[object], bool]:
+        try:
+            res = subprocess.run(
+                [
+                    "gh",
+                    "api",
+                    "-H",
+                    "Accept: application/vnd.github+json",
+                    "-H",
+                    "X-GitHub-Api-Version: 2022-11-28",
+                    path,
+                ],
+                cwd=str(ROOT),
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=self._timeout,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as err:
+            self.disabled = True
+            self.last_error = str(err)
+            return None, False
+
+        if res.returncode == 0:
+            try:
+                return json.loads(res.stdout), False
+            except json.JSONDecodeError as err:
+                self.disabled = True
+                self.last_error = f"invalid JSON from gh api: {err}"
+                return None, False
+
+        err_text = (res.stderr or res.stdout or "").strip()
+        low = err_text.lower()
+        if any(tok in low for tok in ("http 404", "http 422", '"status":"404"', '"status":"422"')):
+            return None, False
+        if any(
+            tok in low
+            for tok in ("gh auth login", "not logged", "http 401", "bad credentials")
+        ):
+            return None, True
+        self.disabled = True
+        self.last_error = err_text.splitlines()[0] if err_text else f"gh api exited {res.returncode}"
+        return None, False
+
+    def _get_via_urllib(self, path: str) -> Optional[object]:
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "cometty-release-script",
+        }
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        req = urllib.request.Request(
+            f"https://api.github.com/{path}", headers=headers
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                raw = resp.read().decode("utf-8")
+            return json.loads(raw)
+        except urllib.error.HTTPError as err:
+            if err.code in (404, 422):
+                return None
+            self.disabled = True
+            self.last_error = f"HTTP {err.code}"
+            return None
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            json.JSONDecodeError,
+        ) as err:
+            self.disabled = True
+            self.last_error = str(err)
+            return None
+
+
+def _parse_github_commit_entries(
+    entries: object,
+) -> Dict[str, GitHubCommitMeta]:
+    parsed: Dict[str, GitHubCommitMeta] = {}
+    if not isinstance(entries, list):
+        return parsed
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        sha = item.get("sha")
+        if not isinstance(sha, str) or not sha:
+            continue
+        author = item.get("author")
+        login: Optional[str] = None
+        author_type: Optional[str] = None
+        if isinstance(author, dict):
+            raw_login = author.get("login")
+            if isinstance(raw_login, str) and raw_login.strip():
+                login = raw_login.strip()
+            raw_type = author.get("type")
+            if isinstance(raw_type, str) and raw_type.strip():
+                author_type = raw_type.strip()
+        commit_obj = item.get("commit")
+        git_name = ""
+        git_email = ""
+        if isinstance(commit_obj, dict):
+            git_author = commit_obj.get("author")
+            if isinstance(git_author, dict):
+                if isinstance(git_author.get("name"), str):
+                    git_name = git_author["name"].strip()
+                if isinstance(git_author.get("email"), str):
+                    git_email = git_author["email"].strip()
+        is_bot = is_bot_identity(git_name, git_email, login, author_type)
+        parsed[sha] = GitHubCommitMeta(
+            login=login,
+            is_bot=is_bot,
+            author_email=git_email,
+        )
+    return parsed
+
+
+def _select_associated_pr(
+    pulls_data: object, owner: str, repo: str
+) -> Optional[int]:
+    if not isinstance(pulls_data, list):
+        return None
+    full_name = f"{owner}/{repo}".lower()
+    merged: List[int] = []
+    other: List[int] = []
+    for item in pulls_data:
+        if not isinstance(item, dict):
+            continue
+        num = item.get("number")
+        if not isinstance(num, int) or isinstance(num, bool) or num <= 0:
+            continue
+        base = item.get("base")
+        if isinstance(base, dict):
+            base_repo = base.get("repo")
+            if isinstance(base_repo, dict):
+                repo_name = base_repo.get("full_name")
+                if isinstance(repo_name, str) and repo_name.lower() != full_name:
+                    continue
+        if item.get("merged_at"):
+            merged.append(num)
+        else:
+            other.append(num)
+    if merged:
+        return min(merged)
+    if other:
+        return min(other)
+    return None
+
+
+def fetch_github_commits(
+    commits: Sequence[Commit],
+    *,
+    repo_url: Optional[str],
+    base_sha: Optional[str],
+    remote_head_sha: Optional[str],
+    maintainer_logins: AbstractSet[str],
+    maintainer_emails: AbstractSet[str],
+    merge_prs: Mapping[str, MergePrInfo],
+    api_get: Callable[[str], Optional[object]],
+) -> Dict[str, GitHubCommitMeta]:
+    """Fetch GitHub author logins (and PR numbers for rebase-merged commits)."""
+    slug = parse_github_repo(repo_url)
+    if slug is None or not remote_head_sha:
+        return {}
+    meaningful = [c for c in commits if not c.is_release_commit]
+    if not meaningful:
+        return {}
+
+    owner, repo = slug
+    results: Dict[str, GitHubCommitMeta] = {}
+
+    if base_sha and base_sha != remote_head_sha:
+        data = api_get(f"repos/{owner}/{repo}/compare/{base_sha}...{remote_head_sha}")
+        if isinstance(data, dict):
+            results.update(_parse_github_commit_entries(data.get("commits")))
+    elif base_sha is None:
+        data = api_get(
+            f"repos/{owner}/{repo}/commits?sha={remote_head_sha}&per_page=100"
+        )
+        results.update(_parse_github_commit_entries(data))
+
+    if not results:
+        return results
+
+    preliminary = resolve_commit_credits(
+        meaningful,
+        maintainer_logins=maintainer_logins,
+        maintainer_emails=maintainer_emails,
+        merge_prs=merge_prs,
+        github_commits=results,
+    )
+    missing_pr_shas = [
+        c.sha
+        for c in meaningful
+        if c.sha in preliminary
+        and preliminary[c.sha].pr_number is None
+        and c.sha in results
+    ]
+
+    for sha in missing_pr_shas[:MAX_GITHUB_PR_LOOKUPS]:
+        pulls_data = api_get(f"repos/{owner}/{repo}/commits/{sha}/pulls")
+        pr_num = _select_associated_pr(pulls_data, owner, repo)
+        if pr_num is not None:
+            meta = results[sha]
+            results[sha] = GitHubCommitMeta(
+                login=meta.login,
+                is_bot=meta.is_bot,
+                author_email=meta.author_email,
+                pr_number=pr_num,
+            )
+
+    return results
+
+
+def collect_commit_credits(
+    commits: Sequence[Commit],
+    *,
+    prev_tag: Optional[str],
+    to_ref: str,
+    remote: str,
+    repo_url: Optional[str],
+    extra_maintainers: Sequence[str] = (),
+    use_github: bool = True,
+    remote_head_hint: Optional[str] = None,
+    warn_fn: Optional[Callable[[str], None]] = None,
+) -> Dict[str, CommitCredit]:
+    """Collect local git and optional GitHub metadata to credit external commits."""
+    meaningful = [c for c in commits if not c.is_release_commit]
+    if not meaningful:
+        return {}
+
+    env_maintainers = os.environ.get("RELEASE_MAINTAINERS", "")
+    spec_list = [*extra_maintainers]
+    if env_maintainers:
+        spec_list.append(env_maintainers)
+    maintainer_logins, maintainer_emails = parse_maintainer_specs(spec_list)
+
+    slug = parse_github_repo(repo_url)
+    if slug is not None:
+        maintainer_logins.add(slug[0].lower())
+    maintainer_emails.update(collect_maintainer_emails(to_ref))
+
+    merge_prs = collect_merge_pr_info(prev_tag, to_ref)
+
+    github_commits: Dict[str, GitHubCommitMeta] = {}
+    if use_github and slug is not None:
+        to_sha = _resolve_commit_sha(to_ref)
+        base_sha = _resolve_commit_sha(prev_tag) if prev_tag else None
+        remote_head_sha = (
+            resolve_remote_head_sha(
+                to_sha, base_sha, remote, remote_head_hint=remote_head_hint
+            )
+            if to_sha
+            else None
+        )
+        if remote_head_sha:
+            client = GitHubClient()
+            github_commits = fetch_github_commits(
+                meaningful,
+                repo_url=repo_url,
+                base_sha=base_sha,
+                remote_head_sha=remote_head_sha,
+                maintainer_logins=maintainer_logins,
+                maintainer_emails=maintainer_emails,
+                merge_prs=merge_prs,
+                api_get=client.get_json,
+            )
+            if client.disabled and client.last_error:
+                msg = (
+                    f"GitHub API lookup failed ({client.last_error}); "
+                    "falling back to git author metadata"
+                )
+                if warn_fn is not None:
+                    warn_fn(msg)
+                else:
+                    print(f"warning: {msg}", file=sys.stderr, flush=True)
+
+    return resolve_commit_credits(
+        meaningful,
+        maintainer_logins=maintainer_logins,
+        maintainer_emails=maintainer_emails,
+        merge_prs=merge_prs,
+        github_commits=github_commits,
+    )
 
 
 def read_tag_notes(tag: str) -> Optional[str]:
@@ -1787,6 +2661,17 @@ def build_changelog_parser() -> argparse.ArgumentParser:
         help="override repository base URL (e.g. https://github.com/owner/repo)",
     )
     parser.add_argument(
+        "--maintainer",
+        action="append",
+        default=[],
+        help="additional maintainer GitHub login or email to exclude from external credit (repeatable)",
+    )
+    parser.add_argument(
+        "--no-github",
+        action="store_true",
+        help="skip GitHub API contributor/PR lookups and rely only on git metadata",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         help="write notes to PATH instead of stdout",
@@ -1847,7 +2732,18 @@ def run_changelog(argv: Sequence[str]) -> int:
         )
         commits = collect_commits(prev_tag, to_ref)
         repo_url = resolve_repo_url(args.remote, args.repo_url)
-        notes = render_changelog(commits, prev_tag, target_ref, repo_url)
+        credits = collect_commit_credits(
+            commits,
+            prev_tag=prev_tag,
+            to_ref=to_ref,
+            remote=args.remote,
+            repo_url=repo_url,
+            extra_maintainers=args.maintainer,
+            use_github=not args.no_github,
+        )
+        notes = render_changelog(
+            commits, prev_tag, target_ref, repo_url, credits=credits
+        )
 
     if args.output:
         out_path = Path(args.output)
@@ -2055,6 +2951,17 @@ def build_release_parser() -> argparse.ArgumentParser:
         help="skip `make verify` (Cargo.lock is still refreshed)",
     )
     parser.add_argument(
+        "--maintainer",
+        action="append",
+        default=[],
+        help="additional maintainer GitHub login or email to exclude from external credit (repeatable)",
+    )
+    parser.add_argument(
+        "--no-github",
+        action="store_true",
+        help="skip GitHub API contributor/PR lookups and rely only on git metadata",
+    )
+    parser.add_argument(
         "-y",
         "--yes",
         action="store_true",
@@ -2123,6 +3030,7 @@ def run_release(argv: Sequence[str]) -> int:
     # 2. Remote comparison & tag sync
     ui.step(f"Comparing {branch} with {remote}")
     remote_tags: Set[str] = set()
+    remote_sha = ""
     if run_git("remote", "get-url", remote, check=False).returncode != 0:
         ui.refuse(f"no remote named {remote}")
     else:
@@ -2137,7 +3045,6 @@ def run_release(argv: Sequence[str]) -> int:
         if ls_res.returncode != 0:
             ui.refuse(f"could not reach {remote}")
         else:
-            remote_sha = ""
             for line in ls_res.stdout.splitlines():
                 parts = line.split()
                 if len(parts) < 2:
@@ -2206,11 +3113,24 @@ def run_release(argv: Sequence[str]) -> int:
     suggested = format_version(bump_version(current_ver, effective_bump))
 
     repo_url = resolve_repo_url(remote)
+    credits = collect_commit_credits(
+        commits,
+        prev_tag=prev_tag,
+        to_ref="HEAD",
+        remote=remote,
+        repo_url=repo_url,
+        extra_maintainers=args.maintainer,
+        use_github=not args.no_github,
+        remote_head_hint=remote_sha or None,
+        warn_fn=ui.warn,
+    )
     since_label = f"since {prev_tag}" if prev_tag else "from initial history"
     ui.ok(f"{len(meaningful_commits)} commit(s) {since_label}: {commit_summary}")
 
     preview_target = f"v{args.version or suggested}"
-    preview_notes = render_changelog(commits, prev_tag, preview_target, repo_url)
+    preview_notes = render_changelog(
+        commits, prev_tag, preview_target, repo_url, credits=credits
+    )
     ui.markdown_card(f"Release Notes · {preview_target}", preview_notes)
     print(flush=True)
 
@@ -2274,7 +3194,7 @@ def run_release(argv: Sequence[str]) -> int:
             ui.ok(f"Next version: {new_version} ({chosen_kind})")
 
     tag = f"v{new_version}"
-    notes = render_changelog(commits, prev_tag, tag, repo_url)
+    notes = render_changelog(commits, prev_tag, tag, repo_url, credits=credits)
     verify_plan = (
         "skip make verify (--no-verify)" if args.no_verify else "run make verify"
     )
