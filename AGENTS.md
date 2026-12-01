@@ -121,6 +121,10 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   Restore shell cwds from the kernel, not OSC 7. Scrollback dumps are captured
   only at quit, written before the snapshot commit and pruned after it; replay
   discards replies/clipboard requests.
+- **Single source of truth:** avoid introducing unnecessary duplication
+  (parallel lists, mirrored constants, or copied logic across modules); derive
+  shared catalogs and metadata from one canonical definition (e.g.
+  `Theme::all()` for CLI, Settings, and native menu items).
 
 ## Documentation contract
 

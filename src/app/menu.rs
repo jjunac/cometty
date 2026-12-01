@@ -18,14 +18,6 @@ pub(crate) const DOCS_URL: &str = "https://github.com/jjunac/cometty/blob/main/d
 pub(crate) const RELEASES_URL: &str = "https://github.com/jjunac/cometty/releases";
 pub(crate) const ISSUES_URL: &str = "https://github.com/jjunac/cometty/issues/new";
 
-/// Built-in themes shown in `View → Theme`, in Settings picker order
-/// (`KNOWN_THEMES`), paired with macOS menu display labels.
-pub(crate) const THEME_ITEMS: [(&str, &str); 3] = [
-    ("tokyo-night", "Tokyo Night"),
-    ("vscode", "VS Code"),
-    ("tomorrow-night", "Tomorrow Night"),
-];
-
 /// Every app-handled menu bar command. Predefined OS commands (About, Services,
 /// Hide, Quit, Minimize, Zoom, Full Screen, Bring All to Front) are dispatched
 /// directly by AppKit and do not pass through this enum.
@@ -843,15 +835,6 @@ mod tests {
         }
         app.next_tab_id = tabs as u64;
         app
-    }
-
-    #[test]
-    fn theme_items_match_known_themes() {
-        let names: Vec<&str> = THEME_ITEMS.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, crate::app::settings::KNOWN_THEMES);
-        for (name, _) in THEME_ITEMS {
-            assert!(Theme::from_name(name).is_some(), "known theme {name}");
-        }
     }
 
     #[test]

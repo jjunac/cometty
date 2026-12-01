@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn resolve_preview_theme_matches_builtins_and_rejects_unknown() {
         for theme in Theme::all() {
-            assert_eq!(resolve_preview_theme(theme.name), Some(theme));
+            assert_eq!(resolve_preview_theme(theme.name), Some(*theme));
         }
         assert_eq!(resolve_preview_theme("dark-plus"), Some(Theme::vscode()));
         assert_eq!(resolve_preview_theme("solarized"), None);

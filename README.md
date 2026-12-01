@@ -76,7 +76,7 @@ package prerequisites and build instructions.
   click web URLs, `file://` links, or local paths (including `path:line:col`
   compiler output) to open them in your browser or editor.
 - **Built-in themes & live settings** — Includes **tokyo-night**, **vscode**,
-  and **tomorrow-night**, an in-app Settings dialog (`Cmd+,` / `Ctrl+,`) that
+  **tomorrow-night**, **neovim**, and **iterm**, an in-app Settings dialog (`Cmd+,` / `Ctrl+,`) that
   applies live and saves automatically, and a built-in Logs viewer
   (`Cmd+Shift+L` / `Ctrl+Shift+L`).
 - **Modern terminal support** — Truecolor, styled text, emoji, combining
@@ -127,7 +127,7 @@ You can also edit `config.toml` directly (only include keys you want to change):
 
 ```toml
 [theme]
-name = "tokyo-night"          # "tokyo-night", "vscode", or "tomorrow-night"
+name = "tokyo-night"          # "tokyo-night", "vscode", "tomorrow-night", "neovim", or "iterm"
 
 [font]
 family = "monospace"          # or an installed font family name

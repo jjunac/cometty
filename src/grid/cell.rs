@@ -163,13 +163,22 @@ impl CellRef<'_> {
 }
 
 impl Cell {
-    /// Effective foreground after theme resolution, inverse, and dim (dim
-    /// applies to text only).
+    fn resolved_fg(&self, theme: &Theme) -> Rgb {
+        match self.fg {
+            Color::Indexed(idx) if self.bold && theme.bold_is_bright && idx < 8 => {
+                theme.palette_color(idx + 8)
+            }
+            color => color.resolve_fg(theme),
+        }
+    }
+
+    /// Effective foreground after theme resolution, optional bold-is-bright
+    /// promotion, inverse, and dim (dim applies to text only).
     pub fn effective_fg(&self, theme: &Theme) -> Rgb {
         let base = if self.inverse {
             self.bg.resolve_bg(theme)
         } else {
-            self.fg.resolve_fg(theme)
+            self.resolved_fg(theme)
         };
         if self.dim { base.dimmed() } else { base }
     }
@@ -178,7 +187,7 @@ impl Cell {
     /// overrides at paint).
     pub fn effective_bg(&self, theme: &Theme) -> Rgb {
         if self.inverse {
-            self.fg.resolve_fg(theme)
+            self.resolved_fg(theme)
         } else {
             self.bg.resolve_bg(theme)
         }
@@ -247,6 +256,86 @@ pub enum CursorShape {
     Block,
     Underline,
     Bar,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_is_bright_follows_theme_flag_for_standard_ansi_fg_only() {
+        let iterm = Theme::iterm();
+        let tokyo = Theme::tokyo_night();
+        assert!(iterm.bold_is_bright);
+        assert!(!tokyo.bold_is_bright);
+
+        // Bold + ANSI 0..=7 promotes to 8..=15 when the theme enables it,
+        // and stays on 0..=7 otherwise.
+        for idx in 0..8_u8 {
+            let bold_cell = Cell {
+                fg: Color::Indexed(idx),
+                bg: Color::Indexed(idx),
+                bold: true,
+                ..Cell::default()
+            };
+            assert_eq!(bold_cell.effective_fg(&iterm), iterm.ansi(idx + 8));
+            assert_eq!(bold_cell.effective_bg(&iterm), iterm.ansi(idx));
+            assert_eq!(bold_cell.effective_fg(&tokyo), tokyo.ansi(idx));
+
+            let normal_cell = Cell {
+                fg: Color::Indexed(idx),
+                bold: false,
+                ..Cell::default()
+            };
+            assert_eq!(normal_cell.effective_fg(&iterm), iterm.ansi(idx));
+        }
+
+        // Bright ANSI, 256-color extended indices, Default, and Truecolor are untouched.
+        let bright = Cell {
+            fg: Color::Indexed(8),
+            bold: true,
+            ..Cell::default()
+        };
+        assert_eq!(bright.effective_fg(&iterm), iterm.ansi(8));
+        let extended = Cell {
+            fg: Color::Indexed(196),
+            bold: true,
+            ..Cell::default()
+        };
+        assert_eq!(extended.effective_fg(&iterm), iterm.palette_color(196));
+        let default_fg = Cell {
+            fg: Color::Default,
+            bold: true,
+            ..Cell::default()
+        };
+        assert_eq!(default_fg.effective_fg(&iterm), iterm.foreground);
+        let rgb = Rgb::new(10, 20, 30);
+        let truecolor = Cell {
+            fg: Color::Rgb(rgb),
+            bold: true,
+            ..Cell::default()
+        };
+        assert_eq!(truecolor.effective_fg(&iterm), rgb);
+
+        // Inverse swaps the brightened fg into bg; dim applies after promotion.
+        let inv = Cell {
+            fg: Color::Indexed(0),
+            bg: Color::Default,
+            bold: true,
+            inverse: true,
+            ..Cell::default()
+        };
+        assert_eq!(inv.effective_fg(&iterm), iterm.background);
+        assert_eq!(inv.effective_bg(&iterm), iterm.ansi(8));
+
+        let dim = Cell {
+            fg: Color::Indexed(0),
+            bold: true,
+            dim: true,
+            ..Cell::default()
+        };
+        assert_eq!(dim.effective_fg(&iterm), iterm.ansi(8).dimmed());
+    }
 }
 
 /// DECSCUSR cursor style: shape + blink phase.

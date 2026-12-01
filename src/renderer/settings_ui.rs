@@ -8,7 +8,7 @@
 
 use super::theme_preview;
 use crate::app::settings::{
-    ATTENTION_MODES, CURSOR_SHAPES, CheckButtonState, FONT_FAMILIES, KNOWN_THEMES, LINK_MODIFIERS,
+    ATTENTION_MODES, CURSOR_SHAPES, CheckButtonState, FONT_FAMILIES, LINK_MODIFIERS,
     LINK_UNDERLINES, LOG_LEVELS, OSC52_MODES, SESSION_RESTORE_MODES, SettingsPanel,
     SettingsSection, UpdateStatusView, is_known_theme, normalize_min_max, repair_finite_f32,
     repair_min_u32, repair_min_u64, repair_min_usize, repair_positive_f32, repair_positive_f64,
@@ -518,10 +518,10 @@ fn show_section(
                 let slot = begin_reset_slot(ui);
                 ui.label("Color theme");
                 ui.horizontal_wrapped(|ui| {
-                    for name in KNOWN_THEMES {
-                        let selected = config.theme.name == name;
-                        if theme_preview::theme_button(ui, name, selected) && !selected {
-                            config.theme.name = name.to_string();
+                    for theme in crate::theme::Theme::all() {
+                        let selected = config.theme.name == theme.name;
+                        if theme_preview::theme_button(ui, theme.name, selected) && !selected {
+                            config.theme.name = theme.name.to_string();
                             ed.mark();
                         }
                     }
