@@ -470,6 +470,11 @@ mod tests {
         new.theme.name = "vscode".to_string();
         assert!(diff_actions(&old, &new).theme);
         new = old.clone();
+        new.theme.bold_is_bright = false;
+        let a = diff_actions(&old, &new);
+        assert!(a.theme && a.any);
+        assert!(!a.font && !a.terminal && !a.window_size && !a.chrome && !a.log);
+        new = old.clone();
         new.window.width = 1024;
         assert!(diff_actions(&old, &new).window_size);
         new = old.clone();
@@ -512,9 +517,14 @@ mod tests {
         let mut c = Config::default();
         c.font.size = 24.0;
         c.theme.name = "vscode".to_string();
+        c.theme.bold_is_bright = false;
         reset_section(&mut c, SettingsSection::Font);
         assert_eq!(c.font.size, 14.0);
         assert_eq!(c.theme.name, "vscode");
+        assert!(!c.theme.bold_is_bright);
+        reset_section(&mut c, SettingsSection::Theme);
+        assert_eq!(c.theme, Config::default().theme);
+        c.font.size = 24.0;
         reset_all(&mut c);
         assert_eq!(c, Config::default());
     }

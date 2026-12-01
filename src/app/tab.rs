@@ -2442,13 +2442,66 @@ mod tests {
             );
         }
 
-        // CLI --theme override keeps owning the live session.
-        app.settings.cli_theme_override = Some("vscode".to_string());
+        // Toggling `bold_is_bright` updates every tab live (bumping view version
+        // only) and is preserved across subsequent theme switches.
+        let versions_before_bold: Vec<_> = app
+            .tabs
+            .iter()
+            .map(|tab| tab.terminal.grid().version)
+            .collect();
+        let old = app.config.clone();
+        app.config.theme.bold_is_bright = false;
+        app.apply_settings_changes(&old);
+        let vscode_no_bright = vscode.with_bold_is_bright(false);
+        assert_eq!(app.theme, vscode_no_bright);
+        for (i, tab) in app.tabs.iter().enumerate() {
+            let grid = tab.terminal.grid();
+            assert_eq!(tab.terminal.theme(), vscode_no_bright, "tab {i}");
+            assert_ne!(
+                grid.version, versions_before_bold[i],
+                "tab {i} view version bumped"
+            );
+            assert_eq!(
+                grid.content_version, content_versions[i],
+                "tab {i} content version kept"
+            );
+        }
+
+        // Switching theme name keeps `bold_is_bright = false`.
+        let old = app.config.clone();
+        app.config.theme.name = "iterm".to_string();
+        app.apply_settings_changes(&old);
+        let iterm_no_bright = Theme::iterm().with_bold_is_bright(false);
+        assert_eq!(app.theme, iterm_no_bright);
+        assert!(
+            app.tabs
+                .iter()
+                .all(|tab| tab.terminal.theme() == iterm_no_bright)
+        );
+
+        // CLI --theme override keeps owning the live color palette, while
+        // `bold_is_bright` still applies live.
+        app.settings.cli_theme_override = Some("iterm".to_string());
         let old = app.config.clone();
         app.config.theme.name = "tomorrow-night".to_string();
         app.apply_settings_changes(&old);
-        assert_eq!(app.theme, vscode);
-        assert!(app.tabs.iter().all(|tab| tab.terminal.theme() == vscode));
+        assert_eq!(app.theme, iterm_no_bright);
+        assert!(
+            app.tabs
+                .iter()
+                .all(|tab| tab.terminal.theme() == iterm_no_bright)
+        );
+
+        let old = app.config.clone();
+        app.config.theme.bold_is_bright = true;
+        app.apply_settings_changes(&old);
+        let iterm_bright = Theme::iterm().with_bold_is_bright(true);
+        assert_eq!(app.theme, iterm_bright);
+        assert!(
+            app.tabs
+                .iter()
+                .all(|tab| tab.terminal.theme() == iterm_bright)
+        );
     }
 
     #[test]

@@ -155,8 +155,8 @@ Sources: [`config.rs`](../src/config.rs),
    changes apply to **new** tabs. Unrelated chrome/input edits must not clear
    shaping/advance caches; theme/font/metrics changes invalidate relevant state.
 3. GUI edits win over later external file edits; there is no file-watch merge.
-   With a CLI theme override, theme edits persist but do not replace the live
-   session theme.
+   With a CLI `--theme` override, color-theme name edits persist without
+   replacing the live session palette (`bold_is_bright` still applies live).
 4. `ConfigSaver` debounces edits for 300 ms and is the sole runtime config writer.
    One worker owns at most one in-flight write, one replaceable pending snapshot,
    and one result. Generation checks prevent stale results from overriding newer

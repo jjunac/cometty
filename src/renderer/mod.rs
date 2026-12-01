@@ -549,7 +549,11 @@ impl Renderer {
     /// future theme switching (CLI flag / config / keybind) just calls this.
     pub fn set_theme(&mut self, theme: Theme) {
         if self.theme != theme {
-            log::debug!("theme -> {}", theme.name);
+            log::debug!(
+                "theme -> {} (bold_is_bright={})",
+                theme.name,
+                theme.bold_is_bright
+            );
             self.theme = theme;
             self.egui_ctx.set_visuals(theme.to_egui_visuals());
             self.last_grid_version = u64::MAX;

@@ -213,12 +213,15 @@ fn d_session_restore() -> String {
 pub struct ThemeConfig {
     #[serde(default = "d_theme_name")]
     pub name: String,
+    #[serde(default = "d_true")]
+    pub bold_is_bright: bool,
 }
 
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             name: d_theme_name(),
+            bold_is_bright: d_true(),
         }
     }
 }
@@ -991,6 +994,7 @@ mod tests {
     fn defaults_match_historical_hardcodes() {
         let c = Config::default();
         assert_eq!(c.theme.name, "tokyo-night");
+        assert!(c.theme.bold_is_bright);
         assert_eq!(c.font.size, 14.0);
         assert_eq!(c.font.line_height_factor, 1.25);
         assert_eq!(c.font.cell_width_factor, 0.602);
@@ -1044,6 +1048,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.theme.name, "vscode");
+        assert!(c.theme.bold_is_bright);
         assert_eq!(c.font.size, 16.0);
         assert_eq!(c.font.line_height_factor, 1.25);
         assert_eq!(c.window.title, "cometty");
@@ -1051,6 +1056,16 @@ mod tests {
         assert_eq!(c.input.close_tab_key, "w");
         assert!(c.input.close_tab_ctrl_shift);
         assert!(c.input.close_tab_super);
+    }
+
+    #[test]
+    fn theme_bold_is_bright_parses_and_round_trips() {
+        let c: Config = toml::from_str("[theme]\nbold_is_bright = false\n").unwrap();
+        assert_eq!(c.theme.name, "tokyo-night");
+        assert!(!c.theme.bold_is_bright);
+        let serialized = toml::to_string_pretty(&c).unwrap();
+        let reloaded: Config = toml::from_str(&serialized).unwrap();
+        assert_eq!(reloaded.theme, c.theme);
     }
 
     #[test]

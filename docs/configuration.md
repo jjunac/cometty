@@ -59,6 +59,7 @@ restore = "scrollback"
 | Section / key | Default | Meaning |
 | --- | --- | --- |
 | `theme.name` | `"tokyo-night"` | `tokyo-night`, `vscode`, `tomorrow-night`, `neovim`, or `iterm` |
+| `theme.bold_is_bright` | `true` | Draw bold text with standard ANSI foreground colors (`0`–`7`) using their bright counterparts (`8`–`15`); backgrounds, bright/256-color, default, and truecolor are unaffected |
 | `font.family` | `"monospace"` | Installed family name, or generic `monospace`, `sans`/`sans-serif`, `serif`, `cursive`, `fantasy`. Generic monospace resolves to an installed platform-appropriate family; missing glyphs/names use fallback. The Settings UI dropdown lists generic presets and shows a custom text field when another name is configured |
 | `font.size` | `14.0` | Logical font size |
 | `font.line_height_factor` | `1.25` | Line height relative to font size |

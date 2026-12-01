@@ -157,7 +157,9 @@ pub struct Theme {
     /// recolored, so the app's own styling stays intact).
     pub link: Rgb,
     /// Promote bold standard ANSI foreground colors (`0..=7`) to their bright
-    /// counterparts (`8..=15`), matching classic terminals like iTerm2.
+    /// counterparts (`8..=15`), matching classic terminals like iTerm2 and
+    /// VS Code. Defaults to `true` across all built-in themes and can be
+    /// overridden via `[theme] bold_is_bright`.
     pub bold_is_bright: bool,
 }
 
@@ -182,7 +184,7 @@ impl Theme {
             search_active: Rgb::new(0x9E, 0x6A, 0x03),
             // `terminal.ansiBlue` brightened for a thin underline.
             link: Rgb::new(0x37, 0x94, 0xFF),
-            bold_is_bright: false,
+            bold_is_bright: true,
             palette: [
                 Rgb::new(0x00, 0x00, 0x00), // black
                 Rgb::new(0xCD, 0x31, 0x31), // red
@@ -224,7 +226,7 @@ impl Theme {
             search_active: Rgb::new(0x8F, 0x6F, 0x3D),
             // Palette blue, the theme's own hyperlink hue.
             link: Rgb::new(0x7A, 0xA2, 0xF7),
-            bold_is_bright: false,
+            bold_is_bright: true,
             palette: [
                 Rgb::new(0x15, 0x16, 0x1E), // black
                 Rgb::new(0xF7, 0x76, 0x8E), // red
@@ -263,7 +265,7 @@ impl Theme {
             search_active: Rgb::new(0x8F, 0x74, 0x40),
             // Palette blue, as in the other themes.
             link: Rgb::new(0x81, 0xA2, 0xBE),
-            bold_is_bright: false,
+            bold_is_bright: true,
             palette: [
                 Rgb::new(0x1D, 0x1F, 0x21),
                 Rgb::new(0xCC, 0x66, 0x66),
@@ -367,7 +369,7 @@ impl Theme {
         }
     }
 
-    /// Look up a theme by name. Used by future `--theme` / config support.
+    /// Look up a theme by name. Used by `--theme` / config lookup.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "tokyo-night" | "tokyo_night" | "default" => Some(Self::tokyo_night()),
@@ -377,6 +379,22 @@ impl Theme {
             "iterm" | "iterm2" | "iterm-dark" | "iterm2-dark" => Some(Self::iterm()),
             _ => None,
         }
+    }
+
+    /// Return this theme with `bold_is_bright` set to `bold_is_bright`.
+    pub const fn with_bold_is_bright(mut self, bold_is_bright: bool) -> Self {
+        self.bold_is_bright = bold_is_bright;
+        self
+    }
+
+    /// Resolve the active theme from an optional CLI `--theme` override and
+    /// `[theme]` config. `--theme` overrides only the color scheme;
+    /// `config.bold_is_bright` applies in either case.
+    pub fn resolve(cli_override: Option<Self>, config: &crate::config::ThemeConfig) -> Self {
+        cli_override
+            .or_else(|| Self::from_name(&config.name))
+            .unwrap_or_default()
+            .with_bold_is_bright(config.bold_is_bright)
     }
 
     const ALL: [Self; 5] = [
@@ -530,9 +548,43 @@ mod tests {
         assert_eq!(iterm.palette[12], Rgb::new(0x55, 0x55, 0xFF));
         assert_eq!(iterm.palette[15], Rgb::new(0xFF, 0xFF, 0xFF));
         assert!(iterm.bold_is_bright);
-        assert!(!Theme::tokyo_night().bold_is_bright);
-        assert!(!Theme::vscode().bold_is_bright);
-        assert!(!Theme::tomorrow_night().bold_is_bright);
+    }
+
+    #[test]
+    fn all_themes_default_bold_is_bright_and_resolve_respects_config() {
+        let default_cfg = crate::config::ThemeConfig::default();
+        assert!(default_cfg.bold_is_bright);
+        for theme in Theme::all() {
+            assert_eq!(
+                theme.bold_is_bright, default_cfg.bold_is_bright,
+                "{} matches default bold_is_bright",
+                theme.name
+            );
+            let toggled = theme.with_bold_is_bright(false);
+            assert!(!toggled.bold_is_bright);
+            assert_eq!(toggled.with_bold_is_bright(true), *theme);
+        }
+
+        let cfg = crate::config::ThemeConfig {
+            name: "vscode".to_string(),
+            bold_is_bright: false,
+        };
+        assert_eq!(
+            Theme::resolve(None, &cfg),
+            Theme::vscode().with_bold_is_bright(false)
+        );
+        assert_eq!(
+            Theme::resolve(Some(Theme::iterm()), &cfg),
+            Theme::iterm().with_bold_is_bright(false)
+        );
+        let unknown = crate::config::ThemeConfig {
+            name: "solarized".to_string(),
+            bold_is_bright: false,
+        };
+        assert_eq!(
+            Theme::resolve(None, &unknown),
+            Theme::default().with_bold_is_bright(false)
+        );
     }
 
     #[test]

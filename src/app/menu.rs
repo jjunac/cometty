@@ -1207,9 +1207,18 @@ mod tests {
     fn theme_selection_applies_live_and_respects_cli_override() {
         let mut app = test_app(1, None);
         assert_eq!(app.theme.name, "tokyo-night");
+        assert!(app.theme.bold_is_bright);
+        let old = app.config.clone();
+        app.config.theme.bold_is_bright = false;
+        app.apply_settings_changes(&old);
         app.handle_menu_action(MenuAction::SelectTheme("vscode"), false);
         assert_eq!(app.theme.name, "vscode");
+        assert!(
+            !app.theme.bold_is_bright,
+            "menu theme switch keeps bold_is_bright"
+        );
         assert_eq!(app.config.theme.name, "vscode");
+        assert!(!app.config.theme.bold_is_bright);
         assert!(
             app.config_saver.deadline().is_some(),
             "theme change queues ConfigSaver"

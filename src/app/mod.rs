@@ -167,6 +167,7 @@ impl App {
         startup: AppStartup,
         log_buffer: Arc<Mutex<LogBuffer>>,
     ) -> Self {
+        let theme = theme.with_bold_is_bright(config.theme.bold_is_bright);
         let window_title = config.window.title.clone();
         // Pure path/env reads only: no job is spawned and no network is
         // touched until the event loop runs (housekeeping at the end of
@@ -425,12 +426,20 @@ impl App {
         if actions.update {
             self.update_enabled_changed(Instant::now());
         }
-        // Theme (skipped live while a CLI --theme owns the session) and
-        // terminal tuning both flow through the per-tab session config.
-        let live_theme = actions.theme && self.settings.cli_theme_override.is_none();
+        // Theme name edits are skipped live while a CLI --theme owns the
+        // session; `bold_is_bright` applies live either way.
+        let live_theme_name =
+            old.theme.name != self.config.theme.name && self.settings.cli_theme_override.is_none();
+        let live_bold_is_bright = old.theme.bold_is_bright != self.config.theme.bold_is_bright;
+        let live_theme = live_theme_name || live_bold_is_bright;
         if live_theme || actions.terminal {
             let theme = if live_theme {
-                crate::theme::Theme::from_name(&self.config.theme.name).unwrap_or(self.theme)
+                let base = if live_theme_name {
+                    crate::theme::Theme::from_name(&self.config.theme.name).unwrap_or(self.theme)
+                } else {
+                    self.theme
+                };
+                base.with_bold_is_bright(self.config.theme.bold_is_bright)
             } else {
                 self.theme
             };

@@ -264,13 +264,15 @@ mod tests {
 
     #[test]
     fn bold_is_bright_follows_theme_flag_for_standard_ansi_fg_only() {
-        let iterm = Theme::iterm();
+        let promoted = Theme::iterm().with_bold_is_bright(true);
+        let unpromoted = Theme::iterm().with_bold_is_bright(false);
         let tokyo = Theme::tokyo_night();
-        assert!(iterm.bold_is_bright);
-        assert!(!tokyo.bold_is_bright);
+        assert!(promoted.bold_is_bright);
+        assert!(!unpromoted.bold_is_bright);
+        assert!(tokyo.bold_is_bright);
 
-        // Bold + ANSI 0..=7 promotes to 8..=15 when the theme enables it,
-        // and stays on 0..=7 otherwise.
+        // Bold + ANSI 0..=7 promotes to 8..=15 when enabled, and stays on 0..=7
+        // when disabled.
         for idx in 0..8_u8 {
             let bold_cell = Cell {
                 fg: Color::Indexed(idx),
@@ -278,16 +280,21 @@ mod tests {
                 bold: true,
                 ..Cell::default()
             };
-            assert_eq!(bold_cell.effective_fg(&iterm), iterm.ansi(idx + 8));
-            assert_eq!(bold_cell.effective_bg(&iterm), iterm.ansi(idx));
-            assert_eq!(bold_cell.effective_fg(&tokyo), tokyo.ansi(idx));
+            assert_eq!(bold_cell.effective_fg(&promoted), promoted.ansi(idx + 8));
+            assert_eq!(bold_cell.effective_bg(&promoted), promoted.ansi(idx));
+            assert_eq!(bold_cell.effective_fg(&unpromoted), unpromoted.ansi(idx));
+            assert_eq!(bold_cell.effective_fg(&tokyo), tokyo.ansi(idx + 8));
+            assert_eq!(
+                bold_cell.effective_fg(&tokyo.with_bold_is_bright(false)),
+                tokyo.ansi(idx)
+            );
 
             let normal_cell = Cell {
                 fg: Color::Indexed(idx),
                 bold: false,
                 ..Cell::default()
             };
-            assert_eq!(normal_cell.effective_fg(&iterm), iterm.ansi(idx));
+            assert_eq!(normal_cell.effective_fg(&promoted), promoted.ansi(idx));
         }
 
         // Bright ANSI, 256-color extended indices, Default, and Truecolor are untouched.
@@ -296,26 +303,29 @@ mod tests {
             bold: true,
             ..Cell::default()
         };
-        assert_eq!(bright.effective_fg(&iterm), iterm.ansi(8));
+        assert_eq!(bright.effective_fg(&promoted), promoted.ansi(8));
         let extended = Cell {
             fg: Color::Indexed(196),
             bold: true,
             ..Cell::default()
         };
-        assert_eq!(extended.effective_fg(&iterm), iterm.palette_color(196));
+        assert_eq!(
+            extended.effective_fg(&promoted),
+            promoted.palette_color(196)
+        );
         let default_fg = Cell {
             fg: Color::Default,
             bold: true,
             ..Cell::default()
         };
-        assert_eq!(default_fg.effective_fg(&iterm), iterm.foreground);
+        assert_eq!(default_fg.effective_fg(&promoted), promoted.foreground);
         let rgb = Rgb::new(10, 20, 30);
         let truecolor = Cell {
             fg: Color::Rgb(rgb),
             bold: true,
             ..Cell::default()
         };
-        assert_eq!(truecolor.effective_fg(&iterm), rgb);
+        assert_eq!(truecolor.effective_fg(&promoted), rgb);
 
         // Inverse swaps the brightened fg into bg; dim applies after promotion.
         let inv = Cell {
@@ -325,8 +335,9 @@ mod tests {
             inverse: true,
             ..Cell::default()
         };
-        assert_eq!(inv.effective_fg(&iterm), iterm.background);
-        assert_eq!(inv.effective_bg(&iterm), iterm.ansi(8));
+        assert_eq!(inv.effective_fg(&promoted), promoted.background);
+        assert_eq!(inv.effective_bg(&promoted), promoted.ansi(8));
+        assert_eq!(inv.effective_bg(&unpromoted), unpromoted.ansi(0));
 
         let dim = Cell {
             fg: Color::Indexed(0),
@@ -334,7 +345,8 @@ mod tests {
             dim: true,
             ..Cell::default()
         };
-        assert_eq!(dim.effective_fg(&iterm), iterm.ansi(8).dimmed());
+        assert_eq!(dim.effective_fg(&promoted), promoted.ansi(8).dimmed());
+        assert_eq!(dim.effective_fg(&unpromoted), unpromoted.ansi(0).dimmed());
     }
 }
 

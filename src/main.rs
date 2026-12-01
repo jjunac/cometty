@@ -655,9 +655,7 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .set_capacity(config.log.buffer_lines);
     let cli_theme = theme_override.map(|t| t.name.to_string());
-    let theme = theme_override
-        .or_else(|| Theme::from_name(&config.theme.name))
-        .unwrap_or_default();
+    let theme = Theme::resolve(theme_override, &config.theme);
     // Forward native-menu activations into the event loop so the menu works
     // while the loop sleeps waiting for PTY output. Sample `isARepeat` here on
     // the AppKit main thread while the triggering `NSEvent` is still current.

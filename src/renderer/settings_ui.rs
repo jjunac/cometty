@@ -501,7 +501,7 @@ fn show_section(
         SettingsSection::Theme => {
             if cli_override {
                 ui.label(
-                    "Theme edits save to the file; the live session keeps \
+                    "Color theme edits save to the file; the live session keeps \
                     the CLI theme until relaunch without --theme.",
                 );
             }
@@ -539,6 +539,20 @@ fn show_section(
                     ed.mark();
                 }
             }
+            ed.flag(
+                ui,
+                "Brighten bold ANSI colors",
+                &mut config.theme.bold_is_bright,
+                d.theme.bold_is_bright,
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Draw bold text with standard ANSI foreground colors (0–7) \
+                     using their bright counterparts (8–15).",
+                )
+                .small()
+                .weak(),
+            );
             ui.add_space(8.0);
             theme_preview::show_theme_preview(ui, &config.theme.name, cli_override);
         }
@@ -1811,6 +1825,14 @@ mod tests {
         let out = click_at(&ctx, &mut settings, &mut config, vscode_pos);
         assert!(!out.changed, "re-clicking active theme is a no-op");
         assert_eq!(config.theme.name, "vscode");
+
+        // Toggling "Brighten bold ANSI colors" updates `config.theme.bold_is_bright`.
+        assert!(config.theme.bold_is_bright);
+        let bold_pos = text_pos(&shapes, "Brighten bold ANSI colors")
+            .expect("bold_is_bright checkbox painted");
+        let out = click_at(&ctx, &mut settings, &mut config, bold_pos);
+        assert!(out.changed, "toggling bold_is_bright reports a change");
+        assert!(!config.theme.bold_is_bright);
     }
 
     fn has_rect_fill(shapes: &[egui::epaint::ClippedShape], color: egui::Color32) -> bool {
