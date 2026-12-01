@@ -8,9 +8,11 @@ shared app concerns.
 
 ## Keyboard and IME ownership
 
-In [`app/keyboard.rs`](../src/app/keyboard.rs), a captured tab-strip gesture gets
-Escape first (cancelling only that gesture). Otherwise dispatch is intentionally
-in this order:
+In [`app/keyboard.rs`](../src/app/keyboard.rs), an open close-confirmation modal
+takes precedence over everything else (non-repeat `Enter` confirms, `Escape`
+cancels only the modal, all other keys are swallowed and withheld from egui).
+Otherwise a captured tab-strip gesture gets Escape first (cancelling only that
+gesture), and dispatch is intentionally in this order:
 
 1. Settings and Logs shortcuts, including while settings is open.
 2. Settings early return: all remaining keys belong to the panel; Esc closes it.
@@ -32,8 +34,9 @@ the bar must surrender the field's focus; an invisible focused widget can consum
 shell keys. Logs/search otherwise follow egui's consumed flag rather than
 swallowing all terminal input just because a panel is visible.
 
-`terminal_owns_keyboard` means settings closed, no pending find focus, and no
-focused egui text edit. Two non-obvious consequences are required:
+`terminal_owns_keyboard` means settings and close confirmation are closed, no
+pending find focus, and no focused egui text edit. Two non-obvious consequences
+are required:
 
 - **Tab bypasses egui under terminal ownership.** egui-winit consumes Tab for
   focus navigation even without a text field; sending it there can strand focus
@@ -73,10 +76,13 @@ is the thin macOS `muda` adapter building **Cometty**, **Shell**, **Edit**,
 - **Close-action repeat guard:** `MenuEvent::set_event_handler` samples
   `NSApplication::currentEvent` on the main thread, checking
   `NSEventType::KeyDown` before `isARepeat()` (calling `isARepeat` on non-key
-  events raises an Objective-C exception). `CloseTab` and `CloseWindow` ignore
-  key repeats, matching `keyboard.rs`. **Shell → Close Tab** is a custom item
-  (never `PredefinedMenuItem::close_window`, which invokes `performClose:` on
-  the window).
+  events raises an Objective-C exception). `CloseTab`, `CloseWindow`, and `Quit`
+  ignore key repeats, matching `keyboard.rs`. **Shell → Close Tab** and
+  **Cometty → Quit Cometty** (`⌘Q`) are custom items (never
+  `PredefinedMenuItem::close_window` or `PredefinedMenuItem::quit`), so both
+  route through the close-confirmation guard and key-repeat check. External
+  `-[NSApplication terminate:]` requests (Dock Quit, `Cmd+Tab → Q`) are
+  intercepted by [`platform/terminate.rs`](../src/platform/terminate.rs).
 - **Configurable shortcuts and `muda` 0.19 quirks:** `MenuShortcuts::from_input`
   gives user-configured `[input]` shortcuts priority over secondary menu
   defaults (`⇧⌘W`, `⌘X`, `⌘A`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘0`) and never shadows fixed OS
@@ -103,6 +109,67 @@ selection rebasing, search invalidation, alt-screen no-op), theme persistence/CL
 precedence, and updater menu routing. Native `NSMenu` rendering, Help search,
 Window tiling, and real `performKeyEquivalent:` / `isARepeat` dispatch require a
 manual macOS GUI pass; see [manual verification](development.md#manual-verification).
+
+## Close confirmation for running jobs
+
+Sources: [`app/confirm.rs`](../src/app/confirm.rs),
+[`renderer/confirm_ui.rs`](../src/renderer/confirm_ui.rs), and
+[`platform/terminate.rs`](../src/platform/terminate.rs).
+
+`[window] confirm_close` (`"running"` default, `"always"`, or `"never"`) guards
+every user-initiated close or quit: `Cmd+W` / `Ctrl+Shift+W`, strip/popover
+`×`, tab context-menu single and bulk closes, `Cmd+Shift+W`, the OS window
+close button (`WindowEvent::CloseRequested`), `Cmd+Q` / **Cometty → Quit
+Cometty**, and macOS Dock Quit / `Cmd+Tab → Q`. Natural shell exits
+(`PtyEvent::Exit`) and confirmed auto-update restarts (`Delivery::Quit`) never
+prompt.
+
+- **Live foreground check:** at the moment close/quit is requested (never on
+  idle frames or paint), `Tab::live_foreground_job` queries live
+  `pty.foreground_pgid()` versus `pty.shell_pid()` plus `procinfo::command`.
+  Silent foreground processes (`sleep`, hung `ssh`, idle editors) are detected
+  even without recent PTY output, and root-owned jobs (`sudo`, where
+  `proc_pidpath` fails with `EPERM`) still trigger confirmation as `"Running
+  process"`. Active `OSC 7501` `working`/`blocked` status on a directly launched
+  shell command also counts as running. Closing an idle foreground tab while a
+  parked tab is running closes immediately (the parked tab is promoted, not
+  killed), while window close and quit inspect parked tabs too and tag them
+  `(background)` in the modal.
+- **Stable identities & reconciliation:** `ConfirmClose` stores target `Tab::id`s
+  rather than vector indices. PTY draining continues while the modal is open;
+  if a targeted tab exits naturally, `App::reconcile_confirm_close` removes its
+  ID and auto-dismisses the modal if no targeted tab survives, preventing a
+  shifted neighbour from being closed. Confirming `CloseWindow` / `Quit` exits
+  the event loop with `self.tabs` still populated so `exiting()` saves the
+  session snapshot as usual.
+- **Modal invariants:** `renderer/confirm_ui.rs` paints a full-viewport dim
+  backdrop and centered themed card at `Order::Tooltip` (above Settings, Logs,
+  Find bar, Tab bar, Scrollbar, and Update notice) using non-focusable
+  `Sense::CLICK` buttons so terminal keyboard/IME handoff stays clean after
+  dismissal. `App::on_keyboard` owns `Enter` (non-repeat confirm) and `Escape`
+  (cancel only the modal, preserving Settings underneath if open); all other
+  keys, IME commits, pointer presses, and wheel events are blocked from reaching
+  underlying chrome or the PTY, while focus loss keeps the modal open.
+  `Cmd+Q` / `CloseWindow` escalates a tab-close prompt to a quit/window-close
+  prompt, and repeating `Cmd+W` / `Cmd+Q` while open never auto-confirms.
+- **macOS AppKit termination hook:** [`platform/terminate.rs`](../src/platform/terminate.rs)
+  installs an ivar-free subclass on winit's `NSApplicationDelegate` implementing
+  `applicationShouldTerminate:`. When `confirm_close` is `"never"`, `exiting()`
+  has started, or `NSAppleEventManager`'s `kAEQuitReason` indicates macOS
+  logout/restart/shutdown (`'logo'`, `'rlgo'`, `'rest'`, `'shut'`), it returns
+  `NSTerminateNow`. Otherwise it sends `UserEvent::TerminateRequested` through
+  the shared `Arc<EventLoopProxy>` and returns `NSTerminateCancel` so the egui
+  modal runs in normal `NSDefaultRunLoopMode` (unhiding/activating/focusing the
+  window if confirmation is required, or calling `event_loop.exit()` immediately
+  when no jobs are running).
+
+Headless unit tests cover the mode matrix, all close/quit paths, parked-tab
+visibility, session-preserving exit, escalation, repeat guards, natural-exit
+reconciliation, keyboard/IME/mouse/menu blocking, live Unix PTY silent-job
+detection, egui modal layout/clicks/focus, and windowless Objective-C delegate
+subclass installation. Real macOS Dock Quit, `Cmd+Tab → Q`, unhide from `Cmd+H`
+or minimized state, and visual checks across themes require a manual macOS GUI
+pass.
 
 ## Search: separate matches, projection, and navigation
 

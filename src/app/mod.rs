@@ -5,6 +5,7 @@
 //! construction, and re-exports.
 
 pub mod clipboard;
+pub mod confirm;
 pub mod geometry;
 pub mod keyboard;
 pub mod links;
@@ -54,6 +55,11 @@ pub enum UserEvent {
     /// An update job queued a message on the controller's channel (sent
     /// through the shared proxy `Arc`, see [`App::update_wake`]).
     UpdateWorker,
+    /// macOS AppKit `applicationShouldTerminate:` (Dock Quit / `Cmd+Tab → Q`)
+    /// deferred to the event loop so the close-confirmation modal can run in
+    /// normal run-loop mode.
+    #[cfg(target_os = "macos")]
+    TerminateRequested,
 }
 
 pub struct App {
@@ -104,6 +110,9 @@ pub struct App {
     pub(crate) bg_popover_open: bool,
     /// Open right-click context menu on a foreground tab, if any.
     pub(crate) tab_menu: Option<crate::tabbar::TabContextMenu>,
+    /// Active close-confirmation modal waiting for the user to confirm or
+    /// cancel a tab/window/app close.
+    pub(crate) confirm_close: Option<confirm::ConfirmClose>,
     /// Stable id of the last foreground tab the user viewed, so leaving a
     /// background peek (or parking the active tab) has a visible home.
     pub(crate) last_foreground_tab: Option<u64>,
@@ -209,6 +218,7 @@ impl App {
             tab_drag: crate::tabbar::TabDrag::default(),
             bg_popover_open: false,
             tab_menu: None,
+            confirm_close: None,
             last_foreground_tab: None,
             last_background_tab: None,
             last_click: None,
@@ -237,6 +247,18 @@ impl App {
             snapshot_keys: Vec::new(),
             update,
         }
+    }
+
+    /// Wake closure for the macOS AppKit termination hook, cloning only the
+    /// shared proxy `Arc` (never the proxy itself).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn terminate_wake(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let proxy = self.proxy.clone();
+        Arc::new(move || {
+            if let Some(p) = &proxy {
+                let _ = p.send_event(UserEvent::TerminateRequested);
+            }
+        })
     }
 
     pub(crate) fn visuals_suspended(&self) -> bool {
@@ -421,6 +443,10 @@ impl App {
         }
         if old.session != self.config.session {
             self.session_changed();
+        }
+        #[cfg(target_os = "macos")]
+        if old.window.confirm_close != self.config.window.confirm_close {
+            crate::platform::terminate::set_mode(self.config.window.confirm_close_mode());
         }
         // Model-only: the renderer and its shaping caches are untouched.
         if actions.update {

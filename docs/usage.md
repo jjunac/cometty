@@ -285,16 +285,21 @@ update from the releases page.
 - **Oversized paste / full input notices:** An input-full or oversized-paste
   notice means the input was **not sent**. Wait for the running program to drain
   input, then retry with a smaller paste.
-- **Closing tabs:** Closing a tab stops its shell and requests that its
-  foreground job stop, discarding any unsent input. There is currently **no
-  confirmation prompt for running work**, so save or finish work first. Closing
-  the last shell closes the window and starts fresh on the next launch.
+- **Closing tabs and quitting:** By default (`[window] confirm_close = "running"`),
+  closing a tab (`Cmd+W` / `Ctrl+Shift+W`, tab `×`, or bulk tab closes), closing
+  the window (`Cmd+Shift+W` or the window close button), or quitting (`Cmd+Q` /
+  Dock Quit) asks for confirmation whenever an active foreground process (such
+  as `ssh`, `nvim`, a build, or an agent—including jobs running in parked
+  background tabs on window close or quit) would be terminated. Idle shell
+  prompts close immediately. Press **Enter** to confirm or **Esc** to cancel,
+  and change the behavior in **Settings → Window → Confirm close** (`"running"`,
+  `"always"`, or `"never"`). Closing the last shell closes the window and starts
+  fresh on the next launch.
 
 ## Known limitations
 
 - **Bell:** The bell makes no sound and does not flash the screen; it only makes
   an unseen tab glow.
-- **Controls:** There is no close confirmation for running jobs yet.
 - **Program status & notifications:** Status messages are not displayed (only
   per-tab counts). Desktop notifications and terminal progress bars (`OSC 9;4`)
   are not supported yet.

@@ -16,16 +16,26 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 use super::App;
 
+/// Outcome of handling one keyboard event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyOutcome {
+    Continue,
+    /// Exit the event loop (e.g. closing the last tab, or confirming Quit /
+    /// Close Window via Enter).
+    Exit,
+}
+
 /// Pure policy behind [`App::terminal_owns_keyboard`]: keystrokes belong
-/// to the terminal unless the settings panel is open (it swallows all),
-/// the find bar is waiting for focus, or an egui text field has focus.
-/// Free function so it is unit-testable without an `App`.
+/// to the terminal unless the settings panel or close-confirmation modal is
+/// open (either swallows all), the find bar is waiting for focus, or an egui
+/// text field has focus. Free function so it is unit-testable without an `App`.
 pub(crate) fn terminal_owns_keyboard_for(
     settings_open: bool,
+    confirm_open: bool,
     search_focus_pending: bool,
     text_edit_focused: bool,
 ) -> bool {
-    !settings_open && !search_focus_pending && !text_edit_focused
+    !settings_open && !confirm_open && !search_focus_pending && !text_edit_focused
 }
 
 impl App {
@@ -33,11 +43,36 @@ impl App {
     pub(crate) fn terminal_owns_keyboard(&self) -> bool {
         terminal_owns_keyboard_for(
             self.settings.open,
+            self.confirm_close.is_some(),
             self.search_focus_pending(),
             self.renderer
                 .as_ref()
                 .is_some_and(|r| r.text_edit_focused()),
         )
+    }
+
+    /// Testable seam for keyboard input while the close-confirmation modal is
+    /// open: non-repeat `Enter` confirms, `Escape` cancels only the modal
+    /// (preserving Settings underneath if open), and every other key is
+    /// swallowed so nothing leaks to the shell or underlying panels.
+    pub(crate) fn handle_confirm_key(
+        &mut self,
+        logical_key: &Key,
+        state: ElementState,
+        repeat: bool,
+    ) -> KeyOutcome {
+        if state == ElementState::Pressed && !repeat {
+            match logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.cancel_pending_close();
+                }
+                Key::Named(NamedKey::Enter) if self.confirm_pending_close() => {
+                    return KeyOutcome::Exit;
+                }
+                _ => {}
+            }
+        }
+        KeyOutcome::Continue
     }
 
     /// Dead-key / IME commits (e.g. `~ ' " \`` on macOS US-Intl) arrive
@@ -59,19 +94,25 @@ impl App {
         }
     }
 
-    /// Returns true when the event was consumed locally (never reaches PTY).
+    /// Dispatch a keyboard event. Returns [`KeyOutcome::Exit`] when a close/quit
+    /// action requests terminating the event loop.
     pub(crate) fn on_keyboard(
         &mut self,
         event: &winit::event::KeyEvent,
         egui_consumed: bool,
-    ) -> bool {
+    ) -> KeyOutcome {
+        // Close confirmation modal owns every key (above Settings, Logs, search,
+        // and PTY) until confirmed with Enter or cancelled with Escape.
+        if self.confirm_close.is_some() {
+            return self.handle_confirm_key(&event.logical_key, event.state, event.repeat);
+        }
         // A strip drag owns Escape before panels/search/the PTY. `main` also
         // withholds it from egui so a focused query is not closed as a side effect.
         if event.state == ElementState::Pressed
             && event.logical_key == Key::Named(NamedKey::Escape)
             && self.cancel_tab_drag()
         {
-            return true;
+            return KeyOutcome::Continue;
         }
         // Settings toggle works whether or not the panel is open, and takes
         // precedence over egui + terminal so the combo never reaches the PTY.
@@ -90,7 +131,7 @@ impl App {
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
             }
-            return true;
+            return KeyOutcome::Continue;
         }
         // Log panel toggle: same precedence as Settings, so the combo
         // works while the settings panel is open too.
@@ -104,7 +145,7 @@ impl App {
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
             }
-            return true;
+            return KeyOutcome::Continue;
         }
         // Panel-first: while open, everything except the toggle (above) and
         // Esc-to-close goes to the egui panel, never the shell. Esc closes.
@@ -117,7 +158,7 @@ impl App {
                     w.request_redraw();
                 }
             }
-            return true;
+            return KeyOutcome::Continue;
         }
         // Session-only font zoom (`Cmd`/`Ctrl` + `+`/`=`/`-`/`0`). Placed after
         // the settings guard and before egui consumption so zoom works even
@@ -131,7 +172,7 @@ impl App {
             )
         {
             self.apply_zoom(action);
-            return true;
+            return KeyOutcome::Continue;
         }
         // Find bar: the configured search shortcut (Cmd+F on macOS, Ctrl+F
         // elsewhere) opens it (or re-focuses an open bar). Placed
@@ -144,7 +185,7 @@ impl App {
             )
         {
             self.focus_search();
-            return true;
+            return KeyOutcome::Continue;
         }
         // The tab context menu and background-tray popover are app chrome with
         // no text field: Escape closes them before search/PTY handling.
@@ -157,7 +198,7 @@ impl App {
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
             }
-            return true;
+            return KeyOutcome::Continue;
         }
         // While the bar is open: Esc closes; Enter / Shift+Enter and
         // F3 / Shift+F3 walk the matches. All other keys go to the focused
@@ -169,11 +210,11 @@ impl App {
             match &event.logical_key {
                 Key::Named(NamedKey::Escape) => {
                     self.close_search();
-                    return true;
+                    return KeyOutcome::Continue;
                 }
                 Key::Named(NamedKey::Enter) | Key::Named(NamedKey::F3) => {
                     self.step_search(!self.modifiers.shift_key());
-                    return true;
+                    return KeyOutcome::Continue;
                 }
                 Key::Character(s)
                     if s.eq_ignore_ascii_case("g")
@@ -190,20 +231,20 @@ impl App {
                     };
                     if owns {
                         self.step_search(forward);
-                        return true;
+                        return KeyOutcome::Continue;
                     }
                 }
                 Key::Character(_)
                 | Key::Named(NamedKey::Backspace | NamedKey::Delete | NamedKey::Space)
                     if self.search_focus_pending() =>
                 {
-                    return true;
+                    return KeyOutcome::Continue;
                 }
                 _ => {}
             }
         }
         if egui_consumed {
-            return true;
+            return KeyOutcome::Continue;
         }
         // Explicit copy/paste never reaches the PTY.
         if event.state == ElementState::Pressed {
@@ -213,7 +254,7 @@ impl App {
                 &self.config.input,
             ) {
                 self.toggle_background_tab();
-                return true;
+                return KeyOutcome::Continue;
             }
             if crate::input::is_peek_background_shortcut(
                 &event.logical_key,
@@ -221,7 +262,7 @@ impl App {
                 &self.config.input,
             ) {
                 self.toggle_peek_background();
-                return true;
+                return KeyOutcome::Continue;
             }
             if crate::input::is_copy_shortcut(
                 &event.logical_key,
@@ -229,7 +270,7 @@ impl App {
                 &self.config.input,
             ) {
                 self.copy_selection();
-                return true;
+                return KeyOutcome::Continue;
             }
             if crate::input::is_paste_shortcut(
                 &event.logical_key,
@@ -237,7 +278,7 @@ impl App {
                 &self.config.input,
             ) {
                 self.paste_from_clipboard();
-                return true;
+                return KeyOutcome::Continue;
             }
             // New tab never reaches the PTY either.
             if crate::input::is_new_tab_shortcut(
@@ -246,7 +287,7 @@ impl App {
                 &self.config.input,
             ) {
                 self.spawn_tab_for_window();
-                return true;
+                return KeyOutcome::Continue;
             }
             // Close current tab never reaches the PTY either. Ignore key repeat
             // so holding the combo cannot cascade across multiple tabs.
@@ -255,10 +296,10 @@ impl App {
                 &self.modifiers,
                 &self.config.input,
             ) {
-                if !event.repeat {
-                    self.close_active_tab();
+                if !event.repeat && self.request_close_active_tab() {
+                    return KeyOutcome::Exit;
                 }
-                return true;
+                return KeyOutcome::Continue;
             }
             // Tab switching never reaches the PTY: Ctrl/Super+Tab cycles
             // (Shift = back), Super+1..9 jumps directly.
@@ -289,7 +330,7 @@ impl App {
                 &self.config.input,
             ) {
                 self.switch_foreground_tab(index);
-                return true;
+                return KeyOutcome::Continue;
             }
             if crate::input::is_tab_switch_shortcut(
                 &event.logical_key,
@@ -297,7 +338,7 @@ impl App {
                 &self.config.input,
             ) {
                 self.switch_relative(crate::input::tab_switch_delta(&self.modifiers));
-                return true;
+                return KeyOutcome::Continue;
             }
             // Secondary Super-only menu fallbacks (checked after `[input]` so
             // user-configured shortcuts always win). `Ctrl+K` / `Ctrl+A` stay
@@ -310,11 +351,11 @@ impl App {
             {
                 if s.eq_ignore_ascii_case("k") {
                     self.clear_active_scrollback();
-                    return true;
+                    return KeyOutcome::Continue;
                 }
                 if s.eq_ignore_ascii_case("a") {
                     self.select_all();
-                    return true;
+                    return KeyOutcome::Continue;
                 }
             }
         }
@@ -357,7 +398,7 @@ impl App {
                 _ => false,
             };
             if handled {
-                return true;
+                return KeyOutcome::Continue;
             }
         }
         // Regular keys go to the active tab's PTY.
@@ -385,23 +426,97 @@ impl App {
             // arbitrary shell output is an echo of this particular key.
             self.accept_input_feedback(true);
         }
-        true
+        KeyOutcome::Continue
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::terminal_owns_keyboard_for;
+    use super::{KeyOutcome, terminal_owns_keyboard_for};
+    use crate::app::{App, AppStartup, Tab};
+    use crate::config::Config;
+    use crate::logbuf::LogBuffer;
+    use crate::term::Terminal;
+    use crate::theme::Theme;
+    use std::sync::{Arc, Mutex};
+    use winit::event::ElementState;
+    use winit::keyboard::{Key, NamedKey};
 
     #[test]
-    fn keyboard_ownership_follows_panels_and_text_focus() {
+    fn keyboard_ownership_follows_panels_confirm_modal_and_text_focus() {
         // Pure terminal: Tab/IME belong to the PTY.
-        assert!(terminal_owns_keyboard_for(false, false, false));
+        assert!(terminal_owns_keyboard_for(false, false, false, false));
         // Settings panel swallows everything, even unfocused.
-        assert!(!terminal_owns_keyboard_for(true, false, false));
-        assert!(!terminal_owns_keyboard_for(true, false, true));
+        assert!(!terminal_owns_keyboard_for(true, false, false, false));
+        assert!(!terminal_owns_keyboard_for(true, false, false, true));
+        // Close-confirmation modal swallows everything, even unfocused.
+        assert!(!terminal_owns_keyboard_for(false, true, false, false));
+        assert!(!terminal_owns_keyboard_for(false, true, false, true));
         // Find bar waiting for focus, or any text field focused.
-        assert!(!terminal_owns_keyboard_for(false, true, false));
-        assert!(!terminal_owns_keyboard_for(false, false, true));
+        assert!(!terminal_owns_keyboard_for(false, false, true, false));
+        assert!(!terminal_owns_keyboard_for(false, false, false, true));
+    }
+
+    #[test]
+    fn confirm_modal_handles_enter_escape_ignores_repeats_and_blocks_ime() {
+        let mut config = Config::default();
+        config.update.enabled = false;
+        let mut app = App::new(
+            None,
+            Theme::default(),
+            config,
+            AppStartup {
+                config_path_override: None,
+                cli_theme: None,
+                config_corrupt: false,
+            },
+            Arc::new(Mutex::new(LogBuffer::new(16))),
+        );
+        let (pty, _, input) = crate::pty::test_support::session();
+        let mut tab = Tab::new(0, Terminal::new(20, 4, Theme::default()), pty);
+        tab.running = true;
+        app.tabs.push(tab);
+        app.next_tab_id = 1;
+        app.settings.open = true;
+
+        // Open quit confirmation while Settings is open underneath.
+        assert!(!app.request_quit(false));
+        assert!(app.confirm_close.is_some());
+        assert!(!app.terminal_owns_keyboard());
+
+        // IME commits are blocked while modal is open.
+        app.on_ime(&winit::event::Ime::Commit("hello".into()));
+        assert!(input.try_recv().is_err());
+
+        // Repeated Enter is ignored.
+        assert_eq!(
+            app.handle_confirm_key(&Key::Named(NamedKey::Enter), ElementState::Pressed, true),
+            KeyOutcome::Continue
+        );
+        assert!(app.confirm_close.is_some());
+
+        // Arbitrary keys (Space, characters) do neither confirm nor cancel.
+        assert_eq!(
+            app.handle_confirm_key(&Key::Named(NamedKey::Space), ElementState::Pressed, false),
+            KeyOutcome::Continue
+        );
+        assert!(app.confirm_close.is_some());
+
+        // Escape cancels ONLY the confirmation modal, keeping Settings open.
+        assert_eq!(
+            app.handle_confirm_key(&Key::Named(NamedKey::Escape), ElementState::Pressed, false),
+            KeyOutcome::Continue
+        );
+        assert!(app.confirm_close.is_none());
+        assert!(app.settings.open, "Settings underneath stays open");
+
+        // Re-open and confirm with non-repeat Enter -> signals Exit with tabs intact.
+        assert!(!app.request_quit(false));
+        assert_eq!(
+            app.handle_confirm_key(&Key::Named(NamedKey::Enter), ElementState::Pressed, false),
+            KeyOutcome::Exit
+        );
+        assert!(app.confirm_close.is_none());
+        assert_eq!(app.tabs.len(), 1, "Quit keeps tabs intact for session save");
     }
 }

@@ -1,5 +1,6 @@
 //! egui overlay: tab strip + scrollbar chrome (terminal cells stay glyphon).
 
+use super::confirm_ui::{self, ConfirmAction, ConfirmRects};
 use super::search_ui::{self, SearchUiOutput};
 use super::tabbar_ui::TabbarView;
 use super::update_ui::{self, NoticeRects, UpdateAction};
@@ -20,6 +21,8 @@ pub(crate) struct OverlayOutput {
     /// Updater action clicked this frame (notice or Settings → Updates),
     /// applied by the app.
     pub(crate) update_action: Option<UpdateAction>,
+    /// Close-confirmation modal button clicked this frame, applied by the app.
+    pub(crate) confirm_action: Option<ConfirmAction>,
     pub(crate) paint_jobs: Vec<egui::ClippedPrimitive>,
     pub(crate) screen_descriptor: egui_wgpu::ScreenDescriptor,
     /// Consumed by the frame boundary: sets before acquisition, frees only
@@ -41,6 +44,7 @@ pub(crate) fn should_skip_overlay(
     search_open: bool,
     settings_open: bool,
     logs_open: bool,
+    confirm_open: bool,
     notice_visible: bool,
     is_alt: bool,
     scrollbar_opacity: f32,
@@ -50,6 +54,7 @@ pub(crate) fn should_skip_overlay(
         && !search_open
         && !settings_open
         && !logs_open
+        && !confirm_open
         && !notice_visible
         && (is_alt || (scrollbar_opacity <= 0.01 && !scrollbar_dragging))
 }
@@ -78,6 +83,7 @@ impl Renderer {
             search,
             input_notice,
             update_notice,
+            confirm_close,
         } = scroll;
         let scale = self.scale_factor.max(1.0);
         let screen_w_pts = self.width as f32 / scale;
@@ -100,6 +106,7 @@ impl Renderer {
             search.open,
             settings.open,
             logs.open,
+            confirm_close.is_some(),
             input_notice.is_some() || update_notice.is_some(),
             is_alt,
             opacity,
@@ -108,6 +115,7 @@ impl Renderer {
             let _ = self.egui_state.take_egui_input(window);
             self.search_bar_rect = None;
             self.update_notice_rects = NoticeRects::default();
+            self.confirm_close_rects = ConfirmRects::default();
             self.tabbar_ui.clear();
             tab_drag.retain_source(false);
             tab_drag.finish_frame();
@@ -139,6 +147,7 @@ impl Renderer {
                 tab_context_action: None,
                 search: super::search_ui::SearchUiOutput::default(),
                 update_action: None,
+                confirm_action: None,
                 paint_jobs: Vec::new(),
                 screen_descriptor,
                 textures_delta: egui::TexturesDelta::default(),
@@ -298,7 +307,7 @@ impl Renderer {
         if delay != std::time::Duration::MAX {
             ctx.request_repaint_after(delay);
         }
-        let mut full_output = {
+        let (confirm_action, mut full_output) = {
             // Settings overlay (sidebar window when open; the entry point
             // lives in the native OS menu bar). Edits mutate `config` in
             // place; the app diffs + saves after the frame via
@@ -310,7 +319,14 @@ impl Renderer {
             // Log viewer (floating window when open; toggled from the menu
             // bar or Ctrl/Cmd+Shift+L). Reads the app-wide ring buffer.
             super::log_ui::show_logs(&ctx, logs, log_buffer);
-            ctx.end_pass()
+            // Close confirmation modal: painted last at `Order::Tooltip` so its
+            // backdrop + dialog stack above Settings, Logs, and every other overlay.
+            let (action, confirm_rects) = match confirm_close {
+                Some(confirm) => confirm_ui::show_confirm_close(&ctx, confirm, theme),
+                None => (None, ConfirmRects::default()),
+            };
+            self.confirm_close_rects = confirm_rects;
+            (action, ctx.end_pass())
         };
         // Earliest frame egui wants next: animations, hover fades, smooth
         // scrolling and tooltip delays all land here. `MAX` = nothing
@@ -323,9 +339,9 @@ impl Renderer {
             .handle_platform_output(window, full_output.platform_output);
         // egui enables IME only for its own text fields (disabling it
         // otherwise), which would make macOS dead keys vanish. Re-assert it
-        // after egui's decision whenever no text field owns the keyboard;
-        // commits flow to the PTY via `App::on_ime`.
-        self.ensure_terminal_ime(window, settings.open);
+        // after egui's decision whenever no text field or modal owns the
+        // keyboard; commits flow to the PTY via `App::on_ime`.
+        self.ensure_terminal_ime(window, settings.open || confirm_close.is_some());
         let paint_jobs = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
 
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
@@ -345,6 +361,7 @@ impl Renderer {
             tab_context_action: tab_actions.context_action,
             search: search_actions,
             update_action,
+            confirm_action,
             paint_jobs,
             screen_descriptor,
             textures_delta: std::mem::take(&mut full_output.textures_delta),
@@ -359,39 +376,45 @@ mod tests {
 
     #[test]
     fn overlay_skips_only_when_no_chrome_visible() {
-        // Idle single-tab, panels closed, no notice, scrollbar hidden: skip.
+        // Idle single-tab, panels closed, no confirm/notice, scrollbar hidden: skip.
         assert!(should_skip_overlay(
-            0.0, false, false, false, false, false, 0.0, false
+            0.0, false, false, false, false, false, false, 0.0, false
         ));
         // Alt screen hides the scrollbar: skip even with opacity set.
         assert!(should_skip_overlay(
-            0.0, false, false, false, false, true, 1.0, false
+            0.0, false, false, false, false, false, true, 1.0, false
         ));
         // Any visible chrome keeps the pass.
         assert!(!should_skip_overlay(
-            38.0, false, false, false, false, false, 0.0, false
+            38.0, false, false, false, false, false, false, 0.0, false
         ));
         assert!(!should_skip_overlay(
-            0.0, true, false, false, false, false, 0.0, false
+            0.0, true, false, false, false, false, false, 0.0, false
         ));
         assert!(!should_skip_overlay(
-            0.0, false, true, false, false, false, 0.0, false
+            0.0, false, true, false, false, false, false, 0.0, false
         ));
         assert!(!should_skip_overlay(
-            0.0, false, false, true, false, false, 0.0, false
+            0.0, false, false, true, false, false, false, 0.0, false
         ));
         assert!(!should_skip_overlay(
-            0.0, false, false, false, false, false, 1.0, false
+            0.0, false, false, false, true, false, false, 0.0, false
         ));
         assert!(!should_skip_overlay(
-            0.0, false, false, false, false, false, 0.0, true
+            0.0, false, false, false, true, false, true, 0.0, false
+        ));
+        assert!(!should_skip_overlay(
+            0.0, false, false, false, false, false, false, 1.0, false
+        ));
+        assert!(!should_skip_overlay(
+            0.0, false, false, false, false, false, false, 0.0, true
         ));
         // An input or update notice keeps the pass, even on the alt screen.
         assert!(!should_skip_overlay(
-            0.0, false, false, false, true, false, 0.0, false
+            0.0, false, false, false, false, true, false, 0.0, false
         ));
         assert!(!should_skip_overlay(
-            0.0, false, false, false, true, true, 1.0, false
+            0.0, false, false, false, false, true, true, 1.0, false
         ));
     }
 }

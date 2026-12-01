@@ -478,6 +478,19 @@ mod tests {
         new.window.width = 1024;
         assert!(diff_actions(&old, &new).window_size);
         new = old.clone();
+        new.window.confirm_close = "never".to_string();
+        let a = diff_actions(&old, &new);
+        assert!(a.any, "confirm_close saves without flushing caches");
+        assert!(
+            !a.window_size
+                && !a.chrome
+                && !a.terminal
+                && !a.theme
+                && !a.font
+                && !a.log
+                && !a.update
+        );
+        new = old.clone();
         new.terminal.scrollback_lines = 100;
         assert!(diff_actions(&old, &new).terminal);
         new = old.clone();

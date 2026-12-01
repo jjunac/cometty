@@ -17,15 +17,18 @@ fn egui_deadline(now: Instant, delay: Duration) -> Option<Instant> {
 }
 
 impl App {
-    pub(crate) fn on_redraw(&mut self) {
+    /// Render one frame and apply returned overlay actions. Returns `true` when
+    /// an action (such as confirming Quit / Close Window, or closing the last
+    /// tab) requests exiting the event loop.
+    pub(crate) fn on_redraw(&mut self) -> bool {
         let _timing = crate::perf::measure(crate::perf::Metric::RedrawTotal);
         self.output_presentation.begin_frame();
         crate::perf::add(crate::perf::Metric::Redraw, 1);
         if self.visuals_suspended() {
             // Keep transport/replies/exits live while skipping visual work.
-            self.drain_pty();
+            let exited = self.drain_pty();
             crate::perf::add(crate::perf::Metric::Skipped, 1);
-            return;
+            return exited;
         }
         // Scale can change without a Resized event (monitor move), so
         // always sync before applying a pending resize.
@@ -36,7 +39,7 @@ impl App {
         }
         // Preserve resize-before-feed ordering for visible frames.
         if self.drain_pty_before_frame() {
-            return;
+            return true;
         }
         if let Some(tab) = self.active_tab_mut() {
             let now = Instant::now();
@@ -46,7 +49,7 @@ impl App {
                 // including blink/chrome events. The explicit, bounded sync
                 // deadline releases presentation even if the end is missing.
                 crate::perf::add(crate::perf::Metric::Skipped, 1);
-                return;
+                return false;
             }
         }
         let frame_start = Instant::now();
@@ -76,7 +79,7 @@ impl App {
             .get(active)
             .map(|t| (t.id, t.terminal.grid().version))
         else {
-            return;
+            return self.tabs.is_empty();
         };
         // Version-gated snapshot: idle blink frames reuse the last clone
         // instead of re-cloning `rows x cols` Cells every frame. A tab
@@ -146,7 +149,7 @@ impl App {
                     selection_view,
                 )
             }
-            None => return,
+            None => return self.tabs.is_empty(),
         };
         // Highlight snapshot for the find bar (owned, so the tab can be
         // borrowed mutably for the overlay below).
@@ -195,10 +198,10 @@ impl App {
         let (output, config_changed, query_changed) = {
             let (Some(renderer), Some(window)) = (self.renderer.as_mut(), self.window.as_ref())
             else {
-                return;
+                return false;
             };
             let Some(tab) = self.tabs.get_mut(active) else {
-                return;
+                return self.tabs.is_empty();
             };
             let rows = &self.snapshot_rows;
             let result = renderer.render(
@@ -227,7 +230,10 @@ impl App {
                     active_tab: active_foreground,
                     peeking,
                     total_tabs,
-                    bg_popover_open: self.bg_popover_open && !self.settings.open && !self.logs.open,
+                    bg_popover_open: self.bg_popover_open
+                        && !self.settings.open
+                        && !self.logs.open
+                        && self.confirm_close.is_none(),
                     tab_menu,
                     tab_drag: &mut self.tab_drag,
                     settings: &mut self.settings,
@@ -237,6 +243,7 @@ impl App {
                     search: &mut tab.search,
                     input_notice: tab.input_notice.as_deref(),
                     update_notice: update_notice.as_ref(),
+                    confirm_close: self.confirm_close.as_ref(),
                 },
             );
             self.output_presentation
@@ -256,7 +263,7 @@ impl App {
                         self.apply_settings_changes(before);
                         self.save_config_from_settings();
                     }
-                    return;
+                    return false;
                 }
             };
             // Did the frame mutate live state? Compare against the gated
@@ -360,8 +367,22 @@ impl App {
         if let Some(id) = output.unpark_tab {
             self.unpark_tab(id);
         }
-        if let Some(i) = output.close_tab.and_then(|id| self.tab_index(id)) {
-            self.close_tab(i);
+        if let Some(action) = output.confirm_action {
+            match action {
+                renderer::confirm_ui::ConfirmAction::Confirm => {
+                    if self.confirm_pending_close() {
+                        return true;
+                    }
+                }
+                renderer::confirm_ui::ConfirmAction::Cancel => {
+                    self.cancel_pending_close();
+                }
+            }
+        }
+        if let Some(id) = output.close_tab
+            && self.request_close_tab(id)
+        {
+            return true;
         }
         if let Some(action) = output.tab_context_action {
             self.handle_tab_context_action(action);
@@ -372,7 +393,7 @@ impl App {
             self.on_update_action(action);
         }
         if self.tabs.is_empty() {
-            return;
+            return true;
         }
         // Settings overlay edited the live config during this frame:
         // route to the session and auto-save (GUI wins over external edits).
@@ -384,6 +405,7 @@ impl App {
             self.save_config_from_settings();
         }
         self.sync_menu(false);
+        false
     }
 }
 

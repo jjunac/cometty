@@ -1,5 +1,6 @@
 mod background;
 mod blocks;
+pub(crate) mod confirm_ui;
 mod frame;
 #[cfg(test)]
 mod gpu_tests;
@@ -187,6 +188,8 @@ pub struct ScrollCtx<'a> {
     pub input_notice: Option<&'a str>,
     /// App-wide update notice (drawn by `update_ui`); `None` hides it.
     pub update_notice: Option<&'a crate::update::state::UpdateNotice>,
+    /// Active close-confirmation modal (drawn by `confirm_ui`); `None` hides it.
+    pub confirm_close: Option<&'a crate::app::confirm::ConfirmClose>,
 }
 
 /// Highlight inputs for [`Renderer::render`]: text selection + find
@@ -235,6 +238,8 @@ pub struct RenderOutput {
     pub search: search_ui::SearchUiOutput,
     /// Updater action clicked this frame (Settings check or notice button).
     pub update_action: Option<update_ui::UpdateAction>,
+    /// Close-confirmation modal button clicked this frame.
+    pub confirm_action: Option<confirm_ui::ConfirmAction>,
     /// Earliest delay egui wants the next frame after (`Duration::MAX` =
     /// idle); see [`OverlayOutput::egui_repaint_delay`].
     pub egui_repaint_delay: std::time::Duration,
@@ -288,6 +293,8 @@ pub struct Renderer {
     /// Painted update-notice rects (logical points) from the last pass;
     /// empty while the notice is hidden or the pass was skipped.
     update_notice_rects: update_ui::NoticeRects,
+    /// Painted close-confirmation modal rects (logical points) from the last pass.
+    confirm_close_rects: confirm_ui::ConfirmRects,
     tabbar_ui: tabbar_ui::TabbarUi,
     last_grid_version: u64,
     /// Cached "terminal forced window IME on" state (see
@@ -516,6 +523,7 @@ impl Renderer {
             fullscreen: false,
             search_bar_rect: None,
             update_notice_rects: update_ui::NoticeRects::default(),
+            confirm_close_rects: confirm_ui::ConfirmRects::default(),
             tabbar_ui: tabbar_ui::TabbarUi::default(),
             last_grid_version: u64::MAX,
             ime_terminal_enabled: false,
@@ -849,6 +857,18 @@ impl Renderer {
             .target_at(egui::pos2(x_phys / scale, y_phys / scale))
     }
 
+    /// Close-confirmation modal element under physical `(x, y)` from the last
+    /// egui pass.
+    pub(crate) fn confirm_close_target(
+        &self,
+        x_phys: f32,
+        y_phys: f32,
+    ) -> confirm_ui::ConfirmTarget {
+        let scale = self.scale_factor.max(1.0);
+        self.confirm_close_rects
+            .target_at(egui::pos2(x_phys / scale, y_phys / scale))
+    }
+
     /// Tab-strip element under physical `(x, y)`, as painted by the last
     /// egui pass (horizontal strip scrolling included).
     pub fn tab_strip_target(&self, x_phys: f32, y_phys: f32) -> crate::tabbar::StripTarget {
@@ -969,6 +989,7 @@ impl Renderer {
             tab_context_action,
             search,
             update_action,
+            confirm_action,
             paint_jobs,
             screen_descriptor,
             textures_delta,
@@ -992,6 +1013,7 @@ impl Renderer {
             tab_context_action,
             search,
             update_action,
+            confirm_action,
             egui_repaint_delay,
         };
 

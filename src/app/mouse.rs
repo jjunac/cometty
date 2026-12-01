@@ -51,15 +51,17 @@ pub(crate) enum ChromeHover {
     Panel,
     /// The update notice: its body or one of its buttons (hover-tinted).
     UpdateNotice(crate::renderer::update_ui::NoticeTarget),
+    /// The close-confirmation modal: its backdrop, card, scrollable list, or buttons.
+    ConfirmClose(crate::renderer::confirm_ui::ConfirmTarget),
 }
 
 /// Pointer motion (`CursorMoved`/`CursorLeft`) repaints only when chrome under
 /// it can look different: during native strip capture or while egui uses the
 /// pointer (a scrollbar or panel drag), on every move over the find bar,
-/// popover, tab context menu, or an open panel, and when the hovered strip
-/// element, scrollbar or update-notice target changes, including one frame on
-/// leaving chrome to clear its hover. Motion over the grid alone paints
-/// nothing.
+/// popover, tab context menu, an open panel, or a scrollable confirmation job
+/// list, and when the hovered strip element, scrollbar, update-notice, or
+/// confirmation-modal target changes, including one frame on leaving chrome to
+/// clear its hover. Motion over the grid alone paints nothing.
 pub(crate) fn pointer_repaint(
     previous: ChromeHover,
     current: ChromeHover,
@@ -72,6 +74,7 @@ pub(crate) fn pointer_repaint(
                 | ChromeHover::Popover
                 | ChromeHover::TabMenu
                 | ChromeHover::Panel
+                | ChromeHover::ConfirmClose(crate::renderer::confirm_ui::ConfirmTarget::JobList)
         )
         || current != previous
 }
@@ -339,6 +342,12 @@ impl App {
 
     pub(crate) fn on_cursor_moved(&mut self, x: f32, y: f32) {
         self.cursor_pos = Some((x, y));
+        if self.confirm_close.is_some() {
+            self.set_link_cursor_icon(winit::window::CursorIcon::Default);
+            self.update_chrome_hover(Some((x, y)));
+            self.last_mouse_report = None;
+            return;
+        }
         let strip_capture = self.tab_drag.captures_pointer();
         if strip_capture {
             let scale = self
@@ -470,6 +479,9 @@ impl App {
         let Some(renderer) = self.renderer.as_ref() else {
             return ChromeHover::None;
         };
+        if self.confirm_close.is_some() {
+            return ChromeHover::ConfirmClose(renderer.confirm_close_target(x, y));
+        }
         if self.settings.open || self.logs.open {
             return ChromeHover::Panel;
         }
@@ -582,6 +594,7 @@ impl App {
     /// hidden, or `tab_id` is not a live foreground tab.
     pub(crate) fn open_tab_menu_at(&mut self, tab_id: u64, pos: [f32; 2]) -> bool {
         if self.settings.open
+            || self.confirm_close.is_some()
             || self.tab_drag.captures_pointer()
             || super::tab::bar_height_points(self.tabs.len(), &self.config.tabbar) <= 0.0
         {
@@ -706,6 +719,14 @@ impl App {
                 self.mouse_pressed &= !bit;
                 self.clear_reported_button(bit);
             }
+            return;
+        }
+        // While the close-confirmation modal is open, all pointer presses belong
+        // to the modal (handled by egui) and never reach selection, links,
+        // chrome, or terminal mouse reporting. Releases still flow through so a
+        // drag started beforehand cannot stick.
+        if self.confirm_close.is_some() && state == ElementState::Pressed {
+            self.last_mouse_report = None;
             return;
         }
         // While the settings panel is open, presses over egui chrome belong
@@ -1068,6 +1089,9 @@ impl App {
     }
 
     pub(crate) fn on_wheel(&mut self, delta: MouseScrollDelta, egui_consumed: bool) {
+        if self.confirm_close.is_some() {
+            return;
+        }
         // Wheel over the tab context menu stays consumed; scrolling elsewhere
         // dismisses the menu so it never floats detached from a scrolled strip.
         if self.tab_menu.is_some() {
@@ -1411,6 +1435,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn confirm_close_modal_gates_hover_and_blocks_grid_presses_wheel_and_focus_dismissal() {
+        use crate::renderer::confirm_ui::ConfirmTarget::*;
+        use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+
+        let confirm = ChromeHover::ConfirmClose;
+        for steady in [Backdrop, Body, Cancel, Confirm] {
+            assert!(!pointer_repaint(confirm(steady), confirm(steady), false));
+            assert!(pointer_repaint(ChromeHover::None, confirm(steady), false));
+        }
+        assert!(pointer_repaint(confirm(Body), confirm(Cancel), false));
+        assert!(pointer_repaint(confirm(Cancel), confirm(Confirm), false));
+        assert!(pointer_repaint(confirm(JobList), confirm(JobList), false));
+
+        let (mut app, inputs) = mouse_app();
+        app.tabs[0].running = true;
+        app.tabs[0]
+            .terminal
+            .feed(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        assert!(!app.request_quit(false));
+        assert!(app.confirm_close.is_some());
+
+        // Presses and wheel never reach PTY or local selection/scroll.
+        app.route_mouse_input_at(
+            MouseButton::Left,
+            ElementState::Pressed,
+            false,
+            None,
+            Some((2, 0)),
+            Some((2, 0)),
+        );
+        app.on_wheel(MouseScrollDelta::LineDelta(0.0, 3.0), false);
+        assert_eq!(app.mouse_pressed, 0);
+        assert!(app.tabs[0].selection.is_none());
+        assert_eq!(app.tabs[0].terminal.scroll_offset(), 0);
+        assert!(inputs[0].try_recv().is_err());
+
+        // Focus loss preserves the confirmation modal.
+        app.on_focused(false);
+        assert!(app.confirm_close.is_some());
     }
 
     #[test]

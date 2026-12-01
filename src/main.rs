@@ -151,6 +151,13 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            platform::terminate::set_mode(self.config.window.confirm_close_mode());
+            if let Err(error) = platform::terminate::install(self.terminate_wake()) {
+                log::warn!("could not install macOS termination guard: {error:#}");
+            }
+        }
         // macOS ignores `with_window_icon`; set the Dock tile directly for
         // unbundled runs so `cargo run` still shows the logo. Bundled apps
         // use their Info.plist icon instead. Main thread here (same
@@ -275,6 +282,15 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // Update job results; repaints only when the notice changes.
             UserEvent::UpdateWorker => self.on_update_worker(event_loop),
+            // macOS Dock Quit / Cmd+Tab → Q deferred from
+            // `applicationShouldTerminate:` so the close-confirmation modal runs
+            // in normal run-loop mode.
+            #[cfg(target_os = "macos")]
+            UserEvent::TerminateRequested => {
+                if self.request_quit(true) {
+                    event_loop.exit();
+                }
+            }
             // Native menu bar actions (`Cometty`, `Shell`, `Edit`, `View`,
             // `Window`, `Help`). Configured accelerators are consumed by the OS
             // menu on macOS, so they don't double-fire with keyboard handling.
@@ -339,9 +355,14 @@ impl ApplicationHandler<UserEvent> for App {
                 )
                 .is_some()
             );
+        let skip_egui_for_confirm =
+            self.confirm_close.is_some() && matches!(&event, WindowEvent::KeyboardInput { .. });
         let response = match (self.renderer.as_mut(), self.window.as_ref()) {
             (Some(r), Some(w))
-                if !skip_egui_for_tab && !skip_egui_for_drag_escape && !skip_egui_for_zoom =>
+                if !skip_egui_for_confirm
+                    && !skip_egui_for_tab
+                    && !skip_egui_for_drag_escape
+                    && !skip_egui_for_zoom =>
             {
                 r.on_window_event(w, &event)
             }
@@ -370,7 +391,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => {
-                event_loop.exit();
+                if self.request_close_window() {
+                    event_loop.exit();
+                }
             }
             WindowEvent::Moved(_) => {
                 self.session_changed();
@@ -422,8 +445,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if event.state == winit::event::ElementState::Pressed {
                     self.note_input();
                 }
-                self.on_keyboard(&event, egui_consumed);
-                if self.tabs.is_empty() {
+                if self.on_keyboard(&event, egui_consumed) == app::keyboard::KeyOutcome::Exit
+                    || self.tabs.is_empty()
+                {
                     event_loop.exit();
                 }
             }
@@ -460,8 +484,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.on_wheel(delta, egui_consumed);
             }
             WindowEvent::RedrawRequested => {
-                self.on_redraw();
-                if self.tabs.is_empty() {
+                if self.on_redraw() || self.tabs.is_empty() {
                     event_loop.exit();
                 }
             }
@@ -589,6 +612,8 @@ impl ApplicationHandler<UserEvent> for App {
     /// returns: the session decision and shutdown must not wait for
     /// `main`'s tail (which stays as an idempotent fallback).
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        platform::terminate::mark_exiting();
         // Before the tabs go: they are the snapshot.
         self.finish_session();
         // Request all shutdowns before waiting, so the deadline is shared

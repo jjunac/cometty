@@ -226,6 +226,7 @@ impl App {
         }
         if removed {
             self.reconcile_tab_drag();
+            self.reconcile_confirm_close();
         }
         if removed || cwd_changed {
             self.session_changed();

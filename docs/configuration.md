@@ -68,6 +68,7 @@ restore = "scrollback"
 | `font.underline_factor` | `0.07` | Text underline thickness relative to line height |
 | `window.title` | `"cometty"` | Fallback window title when the shell supplies none |
 | `window.width`, `window.height` | `800`, `600` | Initial logical window size (overridden by a restored session; editing in Settings resizes the live window) |
+| `window.confirm_close` | `"running"` | Confirm before closing tabs, closing the window, or quitting: `running` (only when an active foreground process would be terminated), `always`, or `never` |
 | `cursor.blink_ms` | `530` | Blink interval in milliseconds |
 | `cursor.blink_timeout_ms` | `10000` | Stop blinking this long after the last keyboard, IME, or paste input; `0` blinks forever. Typing or refocusing the window restarts the blink. An unfocused window never blinks and shows a steady cursor (a hollow block for the block shape) |
 | `cursor.default_shape` | `"block"` | `block`, `underline`, or `bar`; applications can change cursor style |

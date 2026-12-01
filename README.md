@@ -150,7 +150,10 @@ every option, custom shortcuts, tab-label templates, and logging filters.
 - **Session scrollback on disk:** At quit, tab history is saved in an owner-only
   state directory and removed after the next launch. Set
   `[session] restore = "tabs"` or `"off"` if history should never touch disk.
-- **Closing tabs:** Closing a tab stops its shell without a confirmation prompt.
+- **Close confirmation:** Closing a tab, closing the window, or quitting prompts
+  for confirmation when an active foreground process (such as `ssh`, `nvim`, a
+  build, or an agent) would be terminated. Configure or disable it with
+  `[window] confirm_close` (`"running"`, `"always"`, or `"never"`).
 - **Current limitations:** No audible/visual bell (unseen tabs glow instead), and
   prebuilt releases are currently macOS-only (ad-hoc signed, not notarized).
 

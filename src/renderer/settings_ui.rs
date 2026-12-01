@@ -636,6 +636,45 @@ fn show_section(
                 1,
                 d.window.height,
             );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let slot = begin_reset_slot(ui);
+                ui.label("Confirm close");
+                egui::ComboBox::from_id_salt("window-confirm-close")
+                    .selected_text(config.window.confirm_close.as_str())
+                    .show_ui(ui, |ui| {
+                        for mode in crate::config::ConfirmCloseMode::ALL {
+                            let label = mode.as_str();
+                            if ui
+                                .selectable_value(
+                                    &mut config.window.confirm_close,
+                                    label.to_string(),
+                                    label,
+                                )
+                                .changed()
+                            {
+                                ed.mark();
+                            }
+                        }
+                    });
+                if end_reset_slot(
+                    ui,
+                    slot,
+                    "confirm close",
+                    config.window.confirm_close != d.window.confirm_close,
+                ) {
+                    config.window.confirm_close = d.window.confirm_close.clone();
+                    ed.mark();
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Ask before closing tabs or quitting: \"running\" prompts only \
+                     when an active foreground process would be terminated.",
+                )
+                .small()
+                .weak(),
+            );
         }
         SettingsSection::Terminal => {
             ui.label("Scrollback and dimensions apply live; running shells keep going.");

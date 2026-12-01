@@ -337,6 +337,58 @@ impl Tab {
         let osc7_local = self.terminal.cwd_host().is_local(local_host);
         local_cwd_for(osc7, osc7_local, self.shell_cwd(), shell_foreground)
     }
+
+    /// Live foreground-job check for close confirmation: returns `Some(cmd)`
+    /// when an active foreground process would be terminated, or `None` when
+    /// the tab is idle at its shell prompt.
+    ///
+    /// Performs a live kernel check (`tcgetpgrp` + `procinfo::command`) rather
+    /// than relying on the output-driven `self.running` cache, so silent
+    /// foreground jobs (`sleep`, hung `ssh`, idle editors) are caught even
+    /// without recent output. Root-owned jobs where `procinfo::command` returns
+    /// `None` still return `Some(None)`. Falls back to cached state only when
+    /// neither OS pid is available (headless stub PTYs in unit tests).
+    pub(crate) fn live_foreground_job(&self) -> Option<Option<String>> {
+        let shell_pid = self.pty.shell_pid();
+        let pgid = self.pty.foreground_pgid();
+        if shell_pid.is_some() || pgid.is_some() {
+            if job_is_running(pgid, shell_pid) {
+                let cmd = pgid.and_then(procinfo::command).or_else(|| {
+                    (pgid == self.foreground.pgid)
+                        .then(|| self.foreground.command.clone())
+                        .flatten()
+                });
+                return Some(cmd);
+            }
+            // When the shell itself owns the TTY (e.g. a directly-configured
+            // OSC 7501 program like `[shell] shell = "opencode"`), also honor
+            // active working/blocked status unless a child job just returned
+            // to the prompt silently.
+            let shell_just_regained =
+                self.running && shell_pid.is_some_and(|pid| pgid == Some(pid));
+            if pgid.is_some() && !shell_just_regained {
+                let status = self.terminal.status().summary();
+                if status.working > 0 || status.blocked > 0 {
+                    let cmd = pgid
+                        .and_then(procinfo::command)
+                        .or_else(|| self.foreground.command.clone());
+                    return Some(cmd);
+                }
+            }
+            return None;
+        }
+        let status = self.terminal.status().summary();
+        if self.running || status.working > 0 || status.blocked > 0 {
+            Some(self.foreground.command.clone())
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cached_command_for_test(&mut self, command: Option<String>) {
+        self.foreground.command = command;
+    }
 }
 
 /// Tab-bar height in logical points for `tab_count` tabs: hidden when
@@ -782,10 +834,13 @@ impl App {
     }
 
     /// Resolved per-frame view for the open tab context menu, or `None` when
-    /// closed, behind settings, on a hidden bar, or targeting a non-foreground
-    /// tab.
+    /// closed, behind settings/confirm modal, on a hidden bar, or targeting a
+    /// non-foreground tab.
     pub(crate) fn tab_context_menu_view(&self) -> Option<crate::tabbar::TabContextMenuView> {
-        if self.settings.open || bar_height_points(self.tabs.len(), &self.config.tabbar) <= 0.0 {
+        if self.settings.open
+            || self.confirm_close.is_some()
+            || bar_height_points(self.tabs.len(), &self.config.tabbar) <= 0.0
+        {
             return None;
         }
         let menu = self.tab_menu?;
@@ -1092,8 +1147,9 @@ impl App {
         self.set_clipboard_text(&path)
     }
 
-    /// Close all foreground tabs other than `id`. Parked background tabs are
-    /// preserved.
+    /// Close all foreground tabs other than `id` directly (unguarded).
+    /// User-initiated closes route through [`Self::request_close_other_tabs`].
+    #[allow(dead_code)]
     pub(crate) fn close_other_tabs(&mut self, id: u64) -> bool {
         let foreground = self.foreground_count();
         let Some(target) = self.tab_index(id).filter(|&i| i < foreground) else {
@@ -1103,8 +1159,9 @@ impl App {
         self.close_foreground_tabs(id, removed)
     }
 
-    /// Close foreground tabs to the right of `id`. Parked background tabs are
-    /// preserved.
+    /// Close foreground tabs to the right of `id` directly (unguarded).
+    /// User-initiated closes route through [`Self::request_close_tabs_to_right`].
+    #[allow(dead_code)]
     pub(crate) fn close_tabs_to_right(&mut self, id: u64) -> bool {
         let foreground = self.foreground_count();
         let Some(target) = self.tab_index(id).filter(|&i| i < foreground) else {
@@ -1114,7 +1171,7 @@ impl App {
         self.close_foreground_tabs(id, removed)
     }
 
-    fn close_foreground_tabs(&mut self, keep_id: u64, removed: Vec<usize>) -> bool {
+    pub(crate) fn close_foreground_tabs(&mut self, keep_id: u64, removed: Vec<usize>) -> bool {
         if removed.is_empty() {
             return false;
         }
@@ -1174,15 +1231,13 @@ impl App {
                 self.copy_tab_path(id);
             }
             crate::tabbar::TabContextAction::Close(id) => {
-                if let Some(i) = self.tab_index(id) {
-                    self.close_tab(i);
-                }
+                self.request_close_tab(id);
             }
             crate::tabbar::TabContextAction::CloseOthers(id) => {
-                self.close_other_tabs(id);
+                self.request_close_other_tabs(id);
             }
             crate::tabbar::TabContextAction::CloseToRight(id) => {
-                self.close_tabs_to_right(id);
+                self.request_close_tabs_to_right(id);
             }
         }
         if !self.tabs.is_empty()
@@ -1453,9 +1508,10 @@ impl App {
         self.sync_tab_sizes();
     }
 
-    /// Close the currently displayed tab (foreground or peeked background),
-    /// for `Cmd+W` / `Ctrl+Shift+W`. Returns true when no tabs remain and
-    /// the caller should exit the event loop.
+    /// Close the currently displayed tab directly (unguarded). User-initiated
+    /// closes route through [`Self::request_close_active_tab`]. Returns true
+    /// when no tabs remain and the caller should exit the event loop.
+    #[allow(dead_code)]
     pub(crate) fn close_active_tab(&mut self) -> bool {
         self.bg_popover_open = false;
         self.tab_menu = None;

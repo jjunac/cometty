@@ -81,6 +81,17 @@ impl NativeMenu {
             Some(Accelerator::new(Some(Modifiers::SUPER), Code::Comma)),
         );
         actions.insert(settings.id().clone(), MenuAction::OpenSettings);
+        // Custom Quit (never `PredefinedMenuItem::quit`, which invokes
+        // `NSApplication::terminate:` directly without key-repeat filtering or
+        // the close-confirmation guard). External `terminate:` paths (Dock Quit,
+        // Cmd+Tab Q) are also intercepted by `platform::terminate`.
+        let quit = MenuItem::with_id(
+            "cometty-quit",
+            "Quit Cometty",
+            true,
+            Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)),
+        );
+        actions.insert(quit.id().clone(), MenuAction::Quit);
 
         let app_submenu = Submenu::new("Cometty", true);
         app_submenu.append_items(&[
@@ -102,7 +113,7 @@ impl NativeMenu {
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::show_all(None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(None),
+            &quit,
         ])?;
 
         // --- Shell ---

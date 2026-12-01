@@ -37,6 +37,9 @@ fn d_window_width() -> u32 {
 fn d_window_height() -> u32 {
     600
 }
+fn d_confirm_close() -> String {
+    ConfirmCloseMode::Running.as_str().to_string()
+}
 fn d_scrollback() -> usize {
     10_000
 }
@@ -258,6 +261,41 @@ impl Default for FontConfig {
     }
 }
 
+/// When closing a tab, window, or the app prompts for confirmation.
+///
+/// Single source of truth for config defaults, sanitization, Settings UI
+/// options, runtime gating, and the macOS termination hook.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConfirmCloseMode {
+    /// Prompt only when an active foreground process would be terminated.
+    #[default]
+    Running,
+    /// Prompt before closing any tab, window, or quitting with open tabs.
+    Always,
+    /// Close tabs and quit immediately without prompting.
+    Never,
+}
+
+impl ConfirmCloseMode {
+    pub const ALL: [Self; 3] = [Self::Running, Self::Always, Self::Never];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+
+    pub fn from_config(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "always" => Self::Always,
+            "never" => Self::Never,
+            _ => Self::Running,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowConfig {
     #[serde(default = "d_window_title")]
@@ -266,6 +304,9 @@ pub struct WindowConfig {
     pub width: u32,
     #[serde(default = "d_window_height")]
     pub height: u32,
+    /// Close confirmation policy: `"running"` (default), `"always"`, or `"never"`.
+    #[serde(default = "d_confirm_close")]
+    pub confirm_close: String,
 }
 
 impl Default for WindowConfig {
@@ -274,7 +315,14 @@ impl Default for WindowConfig {
             title: d_window_title(),
             width: d_window_width(),
             height: d_window_height(),
+            confirm_close: d_confirm_close(),
         }
+    }
+}
+
+impl WindowConfig {
+    pub fn confirm_close_mode(&self) -> ConfirmCloseMode {
+        ConfirmCloseMode::from_config(&self.confirm_close)
     }
 }
 
@@ -919,6 +967,9 @@ impl Config {
         if self.window.height == 0 {
             self.window.height = d_window_height();
         }
+        self.window.confirm_close = ConfirmCloseMode::from_config(&self.window.confirm_close)
+            .as_str()
+            .to_string();
         // Canonical (lowercase) level name so the picker matches the file.
         self.log.level = match self.log.level.parse::<log::LevelFilter>() {
             Ok(level) => level.as_str().to_ascii_lowercase(),
@@ -1000,6 +1051,8 @@ mod tests {
         assert_eq!(c.font.cell_width_factor, 0.602);
         assert_eq!(c.window.title, "cometty");
         assert_eq!((c.window.width, c.window.height), (800, 600));
+        assert_eq!(c.window.confirm_close, "running");
+        assert_eq!(c.window.confirm_close_mode(), ConfirmCloseMode::Running);
         assert_eq!(c.terminal.scrollback_lines, 10_000);
         assert_eq!((c.terminal.min_dim, c.terminal.max_dim), (1, 1024));
         assert_eq!(c.terminal.tab_stop, 8);
@@ -1185,6 +1238,38 @@ mod tests {
         assert!(tabs.restores_tabs() && !tabs.restores_scrollback());
         let bad: Config = toml::from_str("[session]\nrestore=\"all\"\n").unwrap();
         assert_eq!(bad.sanitized().session.restore, "scrollback");
+    }
+
+    #[test]
+    fn window_confirm_close_parses_sanitizes_and_roundtrips() {
+        let missing: Config = toml::from_str("[window]\nwidth=900\n").unwrap();
+        assert_eq!(missing.window.confirm_close, "running");
+        assert_eq!(
+            missing.window.confirm_close_mode(),
+            ConfirmCloseMode::Running
+        );
+
+        let always: Config = toml::from_str("[window]\nconfirm_close=\" ALWAYS \"\n").unwrap();
+        let always = always.sanitized();
+        assert_eq!(always.window.confirm_close, "always");
+        assert_eq!(always.window.confirm_close_mode(), ConfirmCloseMode::Always);
+
+        let never: Config = toml::from_str("[window]\nconfirm_close=\"Never\"\n").unwrap();
+        let never = never.sanitized();
+        assert_eq!(never.window.confirm_close, "never");
+        assert_eq!(never.window.confirm_close_mode(), ConfirmCloseMode::Never);
+
+        let unknown: Config = toml::from_str("[window]\nconfirm_close=\"sometimes\"\n").unwrap();
+        let unknown = unknown.sanitized();
+        assert_eq!(unknown.window.confirm_close, "running");
+        assert_eq!(
+            unknown.window.confirm_close_mode(),
+            ConfirmCloseMode::Running
+        );
+
+        let serialized = toml::to_string_pretty(&never).unwrap();
+        let reloaded: Config = toml::from_str(&serialized).unwrap();
+        assert_eq!(reloaded.window.confirm_close, "never");
     }
 
     #[test]

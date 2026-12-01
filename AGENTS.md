@@ -40,7 +40,7 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 | Transport / shutdown | `src/pty.rs`, `src/pty/`, `src/app/pty_io.rs` | [PTY lifecycle](docs/pty.md) |
 | Text / GPU / chrome | `src/renderer/`, `src/theme.rs`, `src/scrollbar.rs`, `src/tabbar.rs` | [Rendering](docs/rendering.md) |
 | Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml` | [Development](docs/development.md#releasing) |
-| Input / search / links / titles | `src/app/{keyboard,mouse,search,links,tab}.rs`, pure `src/{input,search,selection,links,procinfo}.rs` | [Interaction](docs/interaction.md) |
+| Input / search / links / titles | `src/app/{keyboard,mouse,search,links,tab,confirm}.rs`, pure `src/{input,search,selection,links,procinfo}.rs` | [Interaction](docs/interaction.md) |
 | Storage limits / diagnostics | History, input, parser, search and renderer ownership | [Memory](docs/memory.md), [profiling](docs/performance.md) |
 | Idle CPU / wakeups / energy | `src/perf.rs` counters, `scripts/compare/idle-probe.py` (`make bench-idle`) | [Idle CPU and energy](docs/idle.md) |
 | Auto-update / install | `src/update/`, `src/app/update.rs`, `src/renderer/update_ui.rs` | [Updates](docs/update.md) |
@@ -100,8 +100,9 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   idle must remain reactive. Pointer motion (`CursorMoved`/`CursorLeft`) repaints
   only per `app::mouse::pointer_repaint`: during native tab-strip capture or while
   egui uses the pointer, on any move over the find bar, popover, tab context menu,
-  or an open panel, when the hovered tab/×/↓/+/background tray/visible scrollbar
-  changes, when the hovered update-notice target changes, and once on leaving
+  scrollable confirmation job list, or an open panel, when the hovered
+  tab/×/↓/+/background tray/visible scrollbar changes, when the hovered
+  update-notice or confirmation-modal target changes, and once on leaving
   chrome.
   Coalesce unpainted motion in egui's pending input; selection drags, link cursors
   and mouse reports keep their own paths.

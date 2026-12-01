@@ -19,13 +19,15 @@ pub(crate) const RELEASES_URL: &str = "https://github.com/jjunac/cometty/release
 pub(crate) const ISSUES_URL: &str = "https://github.com/jjunac/cometty/issues/new";
 
 /// Every app-handled menu bar command. Predefined OS commands (About, Services,
-/// Hide, Quit, Minimize, Zoom, Full Screen, Bring All to Front) are dispatched
-/// directly by AppKit and do not pass through this enum.
+/// Hide, Minimize, Zoom, Full Screen, Bring All to Front) are dispatched
+/// directly by AppKit and do not pass through this enum; `Quit` is custom so
+/// `Cmd+Q` routes through the close-confirmation and key-repeat guards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum MenuAction {
     CheckForUpdates,
     OpenSettings,
+    Quit,
     NewTab,
     DuplicateTab,
     ToggleBackgroundTab,
@@ -276,10 +278,13 @@ pub(crate) enum EditTarget {
 
 pub(crate) fn edit_target_for(
     settings_open: bool,
+    confirm_open: bool,
     search_focus_pending: bool,
     text_edit_focused: bool,
 ) -> EditTarget {
-    if text_edit_focused {
+    if confirm_open {
+        EditTarget::None
+    } else if text_edit_focused {
         EditTarget::Egui
     } else if settings_open || search_focus_pending {
         EditTarget::None
@@ -296,6 +301,7 @@ impl App {
             .is_some_and(|r| r.text_edit_focused());
         edit_target_for(
             self.settings.open,
+            self.confirm_close.is_some(),
             self.search_focus_pending(),
             text_edit_focused,
         )
@@ -316,8 +322,14 @@ impl App {
     /// without a GPU renderer.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn menu_state_with_text_edit(&self, text_edit: bool) -> MenuState {
-        let settings_open = self.settings.open;
-        let target = edit_target_for(settings_open, self.search_focus_pending(), text_edit);
+        let confirm_open = self.confirm_close.is_some();
+        let modal_open = self.settings.open || confirm_open;
+        let target = edit_target_for(
+            self.settings.open,
+            confirm_open,
+            self.search_focus_pending(),
+            text_edit,
+        );
         let has_tab = self.active_tab().is_some();
         let foreground = self.foreground_count();
         let background = self.background_count();
@@ -338,25 +350,25 @@ impl App {
             });
 
         MenuState {
-            check_updates_enabled: self.settings.update_status.check_button
-                != CheckButtonState::Unavailable,
-            new_tab_enabled: !settings_open,
-            duplicate_tab_enabled: !settings_open && active_fg.is_some(),
-            toggle_background_enabled: !settings_open && has_tab,
+            check_updates_enabled: !confirm_open
+                && self.settings.update_status.check_button != CheckButtonState::Unavailable,
+            new_tab_enabled: !modal_open,
+            duplicate_tab_enabled: !modal_open && active_fg.is_some(),
+            toggle_background_enabled: !modal_open && has_tab,
             toggle_background_title: if peeking {
                 "Bring Tab to Foreground"
             } else {
                 "Send Tab to Background"
             },
-            peek_background_enabled: !settings_open && (peeking || background > 0),
+            peek_background_enabled: !modal_open && (peeking || background > 0),
             peek_background_title: if peeking {
                 "Return to Foreground Tab"
             } else {
                 "Peek Background Tab"
             },
-            close_tab_enabled: !settings_open && has_tab,
-            close_other_tabs_enabled: !settings_open && active_fg.is_some() && foreground > 1,
-            close_tabs_to_right_enabled: !settings_open
+            close_tab_enabled: !modal_open && has_tab,
+            close_other_tabs_enabled: !modal_open && active_fg.is_some() && foreground > 1,
+            close_tabs_to_right_enabled: !modal_open
                 && active_fg.is_some_and(|i| i + 1 < foreground),
             cut_enabled: target == EditTarget::Egui,
             copy_enabled: target == EditTarget::Egui
@@ -365,29 +377,26 @@ impl App {
                 || (target == EditTarget::Terminal && has_tab),
             select_all_enabled: target == EditTarget::Egui
                 || (target == EditTarget::Terminal && has_tab),
-            copy_path_enabled: !settings_open && active_has_cwd,
-            find_enabled: !settings_open && has_tab,
-            find_step_enabled: !settings_open && search_has_matches,
-            clear_scrollback_enabled: !settings_open
+            copy_path_enabled: !modal_open && active_has_cwd,
+            find_enabled: !modal_open && has_tab,
+            find_step_enabled: !modal_open && search_has_matches,
+            clear_scrollback_enabled: !modal_open
                 && has_tab
                 && !active_is_alt
                 && (scrollback_len > 0 || scroll_offset > 0),
-            theme_enabled: self.settings.cli_theme_override.is_none(),
+            theme_enabled: !confirm_open && self.settings.cli_theme_override.is_none(),
             active_theme: self.theme.name,
-            zoom_in_enabled: !settings_open && self.can_zoom_in(),
-            zoom_out_enabled: !settings_open && self.can_zoom_out(),
-            zoom_reset_enabled: !settings_open && self.is_zoomed(),
-            scroll_to_top_enabled: !settings_open
+            zoom_in_enabled: !modal_open && self.can_zoom_in(),
+            zoom_out_enabled: !modal_open && self.can_zoom_out(),
+            zoom_reset_enabled: !modal_open && self.is_zoomed(),
+            scroll_to_top_enabled: !modal_open
                 && has_tab
                 && !active_is_alt
                 && scroll_offset < scrollback_len,
-            scroll_to_bottom_enabled: !settings_open
-                && has_tab
-                && !active_is_alt
-                && scroll_offset > 0,
-            switch_tab_enabled: !settings_open && (foreground > 1 || peeking),
-            move_tab_left_enabled: !settings_open && active_fg.is_some_and(|i| i > 0),
-            move_tab_right_enabled: !settings_open && active_fg.is_some_and(|i| i + 1 < foreground),
+            scroll_to_bottom_enabled: !modal_open && has_tab && !active_is_alt && scroll_offset > 0,
+            switch_tab_enabled: !modal_open && (foreground > 1 || peeking),
+            move_tab_left_enabled: !modal_open && active_fg.is_some_and(|i| i > 0),
+            move_tab_right_enabled: !modal_open && active_fg.is_some_and(|i| i + 1 < foreground),
         }
     }
 
@@ -560,7 +569,19 @@ impl App {
         action: MenuAction,
         key_repeat: bool,
     ) -> MenuOutcome {
+        // While a close-confirmation modal is open, only Quit / Close Window
+        // may escalate a tab-close prompt; every other menu command is blocked.
+        if self.confirm_close.is_some()
+            && !matches!(action, MenuAction::Quit | MenuAction::CloseWindow)
+        {
+            return MenuOutcome::Continue;
+        }
         match action {
+            MenuAction::Quit => {
+                if !key_repeat && self.request_quit(false) {
+                    return MenuOutcome::Exit;
+                }
+            }
             MenuAction::CheckForUpdates => {
                 if self.settings.update_status.check_button == CheckButtonState::Unavailable {
                     return MenuOutcome::Continue;
@@ -628,7 +649,7 @@ impl App {
                 }
             }
             MenuAction::CloseTab => {
-                if !key_repeat && !self.settings.open && self.close_active_tab() {
+                if !key_repeat && !self.settings.open && self.request_close_active_tab() {
                     return MenuOutcome::Exit;
                 }
             }
@@ -636,18 +657,18 @@ impl App {
                 if !self.settings.open
                     && let Some(id) = self.active_foreground_id()
                 {
-                    self.close_other_tabs(id);
+                    self.request_close_other_tabs(id);
                 }
             }
             MenuAction::CloseTabsToRight => {
                 if !self.settings.open
                     && let Some(id) = self.active_foreground_id()
                 {
-                    self.close_tabs_to_right(id);
+                    self.request_close_tabs_to_right(id);
                 }
             }
             MenuAction::CloseWindow => {
-                if !key_repeat {
+                if !key_repeat && self.request_close_window() {
                     return MenuOutcome::Exit;
                 }
             }
@@ -996,13 +1017,20 @@ mod tests {
     }
 
     #[test]
-    fn edit_target_respects_text_focus_settings_and_pending_search() {
-        assert_eq!(edit_target_for(false, false, false), EditTarget::Terminal);
-        assert_eq!(edit_target_for(false, false, true), EditTarget::Egui);
-        assert_eq!(edit_target_for(true, false, true), EditTarget::Egui);
-        assert_eq!(edit_target_for(true, false, false), EditTarget::None);
-        assert_eq!(edit_target_for(false, true, false), EditTarget::None);
-        assert_eq!(edit_target_for(false, true, true), EditTarget::Egui);
+    fn edit_target_respects_text_focus_settings_confirm_and_pending_search() {
+        assert_eq!(
+            edit_target_for(false, false, false, false),
+            EditTarget::Terminal
+        );
+        assert_eq!(edit_target_for(false, false, false, true), EditTarget::Egui);
+        assert_eq!(edit_target_for(true, false, false, true), EditTarget::Egui);
+        assert_eq!(edit_target_for(true, false, false, false), EditTarget::None);
+        assert_eq!(edit_target_for(false, false, true, false), EditTarget::None);
+        assert_eq!(edit_target_for(false, false, true, true), EditTarget::Egui);
+        // Confirmation modal blocks Edit routing even when a text field underneath had focus.
+        assert_eq!(edit_target_for(false, true, false, false), EditTarget::None);
+        assert_eq!(edit_target_for(false, true, false, true), EditTarget::None);
+        assert_eq!(edit_target_for(true, true, false, true), EditTarget::None);
     }
 
     #[test]
@@ -1184,6 +1212,32 @@ mod tests {
             app.handle_menu_action(MenuAction::CloseWindow, false),
             MenuOutcome::Exit
         );
+
+        // Quit ignores key repeat, exits when idle, and prompts when a tab is running.
+        let mut app = test_app(2, None);
+        assert_eq!(
+            app.handle_menu_action(MenuAction::Quit, true),
+            MenuOutcome::Continue
+        );
+        assert_eq!(
+            app.handle_menu_action(MenuAction::Quit, false),
+            MenuOutcome::Exit
+        );
+
+        let mut app = test_app(2, None);
+        app.tabs[0].running = true;
+        assert_eq!(
+            app.handle_menu_action(MenuAction::Quit, false),
+            MenuOutcome::Continue
+        );
+        assert!(app.confirm_close.is_some());
+        let s = app.menu_state_with_text_edit(true);
+        assert!(!s.new_tab_enabled && !s.close_tab_enabled && !s.theme_enabled);
+        assert!(!s.cut_enabled && !s.copy_enabled && !s.paste_enabled);
+        // Opening Settings/Logs is blocked while the confirmation modal is open.
+        app.handle_menu_action(MenuAction::OpenSettings, false);
+        app.handle_menu_action(MenuAction::OpenLogs, false);
+        assert!(!app.settings.open && !app.logs.open);
     }
 
     #[test]

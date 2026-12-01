@@ -32,7 +32,7 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | --- | --- |
 | [`main.rs`](../src/main.rs) | CLI, startup, winit `ApplicationHandler`, event-loop deadlines, final shutdown |
 | [`app/mod.rs`](../src/app/mod.rs) | App state, cross-subsystem settings application, save/result servicing |
-| [`app/tab.rs`](../src/app/tab.rs) | Tab ownership, spawn/switch/close/reorder, title facts, selection rebasing |
+| [`app/tab.rs`](../src/app/tab.rs), [`app/confirm.rs`](../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, close-confirmation policy/reconciliation, title facts, selection rebasing |
 | [`session.rs`](../src/session.rs), [`app/session.rs`](../src/app/session.rs) | Session snapshot format/validation; snapshot, restore, and exit decision |
 | [`app/keyboard.rs`](../src/app/keyboard.rs), [`app/mouse.rs`](../src/app/mouse.rs) | Input dispatch, local shortcuts/selection, terminal reporting |
 | [`app/pty_io.rs`](../src/app/pty_io.rs), [`app/scheduling.rs`](../src/app/scheduling.rs) | Output drain, fair shared budget, resize, visual wake decisions |
@@ -45,7 +45,7 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | [`update.rs`](../src/update.rs), [`update/`](../src/update), [`app/update.rs`](../src/app/update.rs), [`renderer/update_ui.rs`](../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
 | [`logbuf.rs`](../src/logbuf.rs), [`logging.rs`](../src/logging.rs), [`perf.rs`](../src/perf.rs) | Bounded logs and opt-in aggregate diagnostics |
 | [`tabbar.rs`](../src/tabbar.rs), [`scrollbar.rs`](../src/scrollbar.rs) | Testable chrome geometry and animation decisions |
-| [`procinfo.rs`](../src/procinfo.rs), [`app/menu.rs`](../src/app/menu.rs), [`menu.rs`](../src/menu.rs), [`icon.rs`](../src/icon.rs), [`platform.rs`](../src/platform.rs), [`platform/titlebar.rs`](../src/platform/titlebar.rs) | Best-effort OS integration, macOS menu bar model/adapter, launch-context detection, and app-owned macOS titlebar gestures |
+| [`procinfo.rs`](../src/procinfo.rs), [`app/menu.rs`](../src/app/menu.rs), [`menu.rs`](../src/menu.rs), [`icon.rs`](../src/icon.rs), [`platform.rs`](../src/platform.rs), [`platform/titlebar.rs`](../src/platform/titlebar.rs), [`platform/terminate.rs`](../src/platform/terminate.rs) | Best-effort OS integration, macOS menu bar model/adapter, launch-context detection, app-owned macOS titlebar gestures, and Dock/Cmd+Tab termination guard |
 
 Panel state belongs in `app/`; egui widgets belong in `renderer/`. Platform
 clipboard access stays in the app, not in the terminal parser.
@@ -121,18 +121,20 @@ when chrome under the pointer can look different (`app::mouse::pointer_repaint`)
 
 - while a native tab-strip press captures the pointer, or egui uses it (a
   scrollbar-thumb or panel drag);
-- on every move over the find bar, background-tray popover, tab context menu, or
-  while a settings or log panel is open (their widgets, popups, and tooltips
-  have their own hover states);
+- on every move over the find bar, background-tray popover, tab context menu, a
+  scrollable close-confirmation job list, or while a settings or log panel is
+  open (their widgets, popups, and tooltips have their own hover states);
 - when the hovered element changes among a tab, its close `×` / park `↓`, the
   `+` button, the background-tray badge, the visible scrollbar track, an
-  update-notice target (its body or one of its buttons), and nothing, which
-  includes one frame on leaving chrome to clear its hover.
+  update-notice target (its body or one of its buttons), a close-confirmation
+  modal target, and nothing, which includes one frame on leaving chrome to clear
+  its hover.
 
 The hit tests are explicit: tab-strip, background-tray popover, tab context
-menu, and update-notice rects recorded by the last egui pass (so horizontal
-strip scrolling is included), the scrollbar strip while the track is visible or
-dragged, and the painted find-bar rect. egui's own area rects cannot
+menu, update-notice, and close-confirmation modal rects recorded by the last egui
+pass (so horizontal strip scrolling is included), the scrollbar strip while the
+track is visible or dragged, and the painted find-bar rect. egui's own area rects
+cannot
 tell the grid from chrome, because the scrollbar area spans the window while it
 is shown. Motion that requests no frame is coalesced in egui's pending input to
 the newest pointer event. Keyboard, wheel, button, focus, and other window events
