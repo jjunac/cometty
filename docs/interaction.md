@@ -415,6 +415,42 @@ tab moves the menu there. Headless tests cover clamping, enabled/disabled
 actions, secondary-button non-activation, overlap click absorption, grid-press
 swallowing, and zero focus/idle repaints.
 
+### Tab hover tooltip
+
+Hovering a foreground tab body (`StripTarget::Tab(id)`) or a parked row body
+inside the background-tab popover (`TabbarUi::popover_row_at`, excluding its
+`↑` and `×` buttons) shows a non-interactable, non-focusable `Order::Tooltip`
+card (`TabHoverCardView`) when `[tabbar] hover_tooltip` is enabled (the
+default):
+
+- **Contents:** the full untruncated tab title (`App::full_title_for_tab`,
+  sharing the exact `live_title`/`title_format` logic with `title_for_tab`), a
+  painted running/idle/attention dot plus the foreground process's full command
+  line (`procinfo::command_line` via `KERN_PROCARGS2` on macOS or
+  `/proc/<pid>/cmdline` on Linux, falling back to `procinfo::command` / cached
+  basename), and summed per-core CPU % and decimal SI RAM (`KB`/`MB`/`GB`,
+  macOS `ri_phys_footprint` / Linux RSS) across the tab's live process tree
+  (`procinfo::process_tree_stats`, capped at `MAX_TREE_PIDS` = 256).
+- **Anchoring:** foreground tabs anchor horizontally centered below the hovered
+  tab's visible rect (`tabbar::hover_card_pos`, clamped to window margins);
+  background-popover rows anchor to the left of the popover aligned with the row
+  (`tabbar::popover_hover_card_pos`), falling back below the popover on narrow
+  windows.
+- **Off-paint timing (`app/tab_hover.rs`):** all process syscalls and deadlines
+  stay in `App::tab_hover`, never on paint. Entering a tab takes baseline
+  sample #1 immediately and schedules a single **400 ms** delay; when due,
+  sample #2 computes an accurate CPU % before the card paints for the first
+  time. Leaving a visible card enters a timer-free **300 ms** glide grace window
+  so sweeping across `×`/`↓` into an adjacent tab switches immediately (warming
+  up CPU for **250 ms**). While visible, metrics refresh every **1 s** and skip
+  redraws whenever the formatted card snapshot is unchanged.
+- **Dismissal & suppression:** any mouse press, keyboard/IME input, focus loss,
+  visual suspension, tab drag, strip/popover wheel scroll, opening panels/menus,
+  or tab mutations dismiss the card; clicks and typing suppress re-triggering on
+  that same tab until the pointer moves off it. Headless tests cover parsers,
+  live self/child introspection, anchor clamping, state transitions, click-through,
+  and zero focus/idle timers; native hover feel requires a manual GUI pass.
+
 ## Background tabs and in-place peek
 
 Parked tabs stay in the same `App::tabs` vector (PTY scheduling, resize,

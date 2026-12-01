@@ -70,6 +70,10 @@ selects the file to read and save.
 - Tabs show your foreground command and working directory by default
   (`$command | $cwd`). When a running program sets its own title (for example
   `opencode`), that live title replaces the template while it runs.
+- Hover a tab in the tab bar—or a parked tab row inside the background-tab
+  popover—to see a Chrome-style tooltip with its full untruncated title,
+  running command line, and live process-tree CPU and RAM usage (toggle in
+  **Settings → Tab bar → Show tab hover tooltip** or `[tabbar] hover_tooltip`).
 - Click a tab to switch to it, its **×** (or `Cmd+W` on macOS / `Ctrl+Shift+W`
   on Linux) to close it, or **+** (or `Cmd+T` / `Ctrl+T`) to open a new tab.
 - Right-click any tab in the tab bar for tab actions: **Duplicate Tab** (opens a

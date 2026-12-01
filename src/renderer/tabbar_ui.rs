@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use crate::config::TabbarConfig;
 use crate::progstatus::StatusSummary;
 use crate::tabbar::{
-    self, AttentionMode, BackgroundTabLabel, BadgeKind, DragLayout, StripTarget, TabContextAction,
-    TabContextMenuView, TabDrag, TabLabel, TabMove,
+    self, AttentionMode, BackgroundTabLabel, BadgeKind, DragLayout, HoverAnchor, StripTarget,
+    TabContextAction, TabContextMenuView, TabDrag, TabHoverCardView, TabLabel, TabMove,
 };
 use crate::theme::Theme;
 
@@ -46,6 +46,8 @@ pub(crate) struct TabbarView<'a> {
     pub popover_open: bool,
     /// Open tab right-click context menu, if any.
     pub context_menu: Option<TabContextMenuView>,
+    /// Visible tab hover card (foreground strip tab or background-popover row).
+    pub hover_card: Option<TabHoverCardView>,
     /// Frame time for the attention glow.
     pub now: Instant,
 }
@@ -60,8 +62,14 @@ pub(crate) struct TabbarUi {
     title_font: Option<egui::FontId>,
     /// Painted popover rect (logical points) for pointer hit-testing.
     popover_rect: Option<[f32; 4]>,
+    /// Clipped body rects of visible parked rows inside the popover (excluding
+    /// the right-hand `↑` unpark and `×` close buttons), for hover tooltips.
+    popover_rows: Vec<(u64, [f32; 4])>,
     /// Painted tab context menu rect (logical points) for pointer hit-testing.
     menu_rect: Option<[f32; 4]>,
+    /// Painted hover card rect (logical points), inspected by tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    hover_card_rect: Option<[f32; 4]>,
 }
 
 struct TabCell<'a> {
@@ -101,6 +109,11 @@ struct TabStyle<'a> {
     now: Instant,
     attention: AttentionMode,
 }
+
+/// Font size (logical points) for the hover card's command, CPU, RAM, and
+/// process-count details: larger than egui's 9 pt `TextStyle::Small`, while
+/// remaining subordinate to the 13 pt bold title (`TextStyle::Body`).
+const HOVER_CARD_DETAIL_FONT_SIZE: f32 = 11.5;
 
 fn coords(rect: egui::Rect) -> [f32; 4] {
     [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
@@ -274,7 +287,9 @@ impl TabbarUi {
         self.targets.clear();
         self.rects.clear();
         self.popover_rect = None;
+        self.popover_rows.clear();
         self.menu_rect = None;
+        self.hover_card_rect = None;
     }
 
     pub(crate) fn target_at(&self, x: f32, y: f32) -> StripTarget {
@@ -292,6 +307,16 @@ impl TabbarUi {
     pub(crate) fn popover_contains(&self, x: f32, y: f32) -> bool {
         self.popover_rect
             .is_some_and(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
+    }
+
+    /// Parked tab ID whose clipped body rect in the background-tab popover
+    /// contains logical `(x, y)` (excluding its `↑` and `×` buttons).
+    pub(crate) fn popover_row_at(&self, x: f32, y: f32) -> Option<u64> {
+        self.popover_rows
+            .iter()
+            .rev()
+            .find(|(_, r)| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
+            .map(|(id, _)| *id)
     }
 
     /// True when logical `(x, y)` falls on the painted tab context menu.
@@ -556,6 +581,13 @@ impl TabbarUi {
         {
             self.show_context_menu(ctx, &view, menu, theme, &mut out);
         }
+        if let Some(card) = view.hover_card.as_ref()
+            && view.height > 0.0
+            && view.context_menu.is_none()
+            && !drag.dragging()
+        {
+            self.show_hover_card(ctx, &view, card, theme);
+        }
         if drag.dragging() && drag.captures_pointer() {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         }
@@ -735,6 +767,11 @@ impl TabbarUi {
             egui::pos2(rect.right() - 40.0, rect.top()),
             egui::vec2(20.0, row_h),
         );
+        let row_body = egui::Rect::from_min_max(rect.min, egui::pos2(unpark.left(), rect.bottom()));
+        let clipped_body = row_body.intersect(ui.clip_rect());
+        if clipped_body.is_positive() {
+            self.popover_rows.push((tab.id, coords(clipped_body)));
+        }
         let close_response = ui.interact(
             close,
             egui::Id::new(("bg-tab-close", tab.id)),
@@ -1060,6 +1097,215 @@ impl TabbarUi {
         );
     }
 
+    /// Chrome-style hover card anchored below a foreground tab or beside a
+    /// parked row in the background-tab popover. Non-interactable and
+    /// non-focusable so pointer input and keyboard/IME ownership never change.
+    fn show_hover_card(
+        &mut self,
+        ctx: &egui::Context,
+        view: &TabbarView<'_>,
+        card: &TabHoverCardView,
+        theme: Theme,
+    ) {
+        let margin_h = 12i8;
+        let margin_v = 10i8;
+        let stroke_w = 1.0;
+        let pad_x = f32::from(margin_h) * 2.0 + stroke_w * 2.0;
+        let outer_w =
+            tabbar::HOVER_CARD_WIDTH.min((view.width - 2.0 * tabbar::HOVER_CARD_MARGIN).max(120.0));
+        let inner_w = (outer_w - pad_x).max(80.0);
+        let est_h = 96.0;
+        let anchor = match card.anchor {
+            HoverAnchor::Strip(id) => {
+                if view.popover_open {
+                    return;
+                }
+                let Some((_, tab_rect)) = self
+                    .targets
+                    .iter()
+                    .find(|(target, _)| *target == StripTarget::Tab(id))
+                else {
+                    return;
+                };
+                tabbar::hover_card_pos(
+                    *tab_rect,
+                    view.height,
+                    [view.width, view.screen_height],
+                    [outer_w, est_h],
+                )
+            }
+            HoverAnchor::Popover(id) => {
+                if !view.popover_open {
+                    return;
+                }
+                let Some(popover_rect) = self.popover_rect else {
+                    return;
+                };
+                let Some((_, row_rect)) =
+                    self.popover_rows.iter().find(|(row_id, _)| *row_id == id)
+                else {
+                    return;
+                };
+                tabbar::popover_hover_card_pos(
+                    popover_rect,
+                    *row_rect,
+                    view.height,
+                    [view.width, view.screen_height],
+                    [outer_w, est_h],
+                )
+            }
+        };
+        let bounds = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(view.width.max(1.0), view.screen_height.max(1.0)),
+        );
+        let fg = theme.foreground.as_egui_color();
+        let area = egui::Area::new(egui::Id::new("tab-hover-card"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .movable(false)
+            .fixed_pos(egui::pos2(anchor[0], anchor[1]))
+            .constrain_to(bounds)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.background.as_egui_color())
+                    .stroke(egui::Stroke::new(
+                        stroke_w,
+                        theme.tab_border.as_egui_color(),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(margin_h, margin_v))
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let mut detail_font = egui::TextStyle::Small.resolve(ui.style());
+                        detail_font.size = HOVER_CARD_DETAIL_FONT_SIZE;
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&card.title).strong().color(fg))
+                                .selectable(false)
+                                .wrap(),
+                        );
+                        if let Some(command) = card.command.as_deref() {
+                            ui.add_space(4.0);
+                            let line_h = ui.fonts_mut(|f| f.row_height(&detail_font));
+                            let dot_color = if card.attention {
+                                theme.palette[3]
+                            } else if card.running {
+                                theme.palette[2]
+                            } else {
+                                theme.tab_border
+                            }
+                            .as_egui_color();
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (dot_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(6.0, line_h),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(
+                                    egui::pos2(dot_rect.center().x, dot_rect.center().y),
+                                    3.0,
+                                    dot_color,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(command)
+                                            .font(detail_font.clone())
+                                            .color(fg.gamma_multiply(0.75)),
+                                    )
+                                    .selectable(false)
+                                    .wrap(),
+                                );
+                            });
+                        }
+                        if card.cpu_text.is_some()
+                            || card.ram_text.is_some()
+                            || card.process_count > 0
+                        {
+                            ui.add_space(7.0);
+                            let (sep_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 1.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(sep_rect.left(), sep_rect.center().y),
+                                    egui::pos2(sep_rect.right(), sep_rect.center().y),
+                                ],
+                                egui::Stroke::new(
+                                    1.0,
+                                    theme.tab_border.as_egui_color().gamma_multiply(0.45),
+                                ),
+                            );
+                            ui.add_space(6.0);
+                            let label_color = fg.gamma_multiply(0.55);
+                            let cpu = card.cpu_text.as_deref().unwrap_or("—");
+                            let ram = card.ram_text.as_deref().unwrap_or("—");
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("CPU")
+                                            .font(detail_font.clone())
+                                            .color(label_color),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(cpu)
+                                            .font(detail_font.clone())
+                                            .strong()
+                                            .color(fg),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add_space(10.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("RAM")
+                                            .font(detail_font.clone())
+                                            .color(label_color),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(ram)
+                                            .font(detail_font.clone())
+                                            .strong()
+                                            .color(fg),
+                                    )
+                                    .selectable(false),
+                                );
+                                if card.process_count > 1 {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let procs = if card.truncated {
+                                                format!("{}+ procs", card.process_count)
+                                            } else {
+                                                format!("{} procs", card.process_count)
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(procs)
+                                                        .font(detail_font.clone())
+                                                        .color(fg.gamma_multiply(0.5)),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        },
+                                    );
+                                }
+                            });
+                        }
+                    });
+            });
+        self.hover_card_rect = Some(coords(area.response.rect));
+    }
+
     fn paint_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -1306,6 +1552,7 @@ mod tests {
         peeking: Option<u64>,
         popover_open: bool,
         context_menu: Option<TabContextMenuView>,
+        hover_card: Option<TabHoverCardView>,
         width: f32,
         height: f32,
         time: f64,
@@ -1333,6 +1580,7 @@ mod tests {
                 peeking: None,
                 popover_open: false,
                 context_menu: None,
+                hover_card: None,
                 width,
                 height: 600.0,
                 time: 0.0,
@@ -1401,6 +1649,7 @@ mod tests {
                     peeking: self.peeking,
                     popover_open: self.popover_open,
                     context_menu: self.context_menu.clone(),
+                    hover_card: self.hover_card.clone(),
                     now: self.now,
                 },
                 &mut self.drag,
@@ -2402,6 +2651,197 @@ mod tests {
         assert!(r[0] >= 0.0 && r[2] <= h.width + 1.0, "{r:?}");
         assert!(r[1] >= 0.0 && r[3] <= h.height + 1.0, "{r:?}");
         h.time += 1.0;
+        h.idle();
+    }
+
+    #[test]
+    fn strip_hover_card_paints_full_details_clamps_and_settles_without_focus() {
+        let mut h = Harness::new(3, 800.0);
+        h.hover_card = Some(TabHoverCardView {
+            anchor: HoverAnchor::Strip(110),
+            title: "cargo | ~/dev/perso/cometty/src/renderer/tabbar_ui".into(),
+            command: Some("cargo test --locked".into()),
+            running: true,
+            attention: false,
+            cpu_text: Some("42.5%".into()),
+            ram_text: Some("248 MB".into()),
+            process_count: 5,
+            truncated: false,
+        });
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let card_rect = h.strip.hover_card_rect.expect("hover card painted");
+        let tab_rect = h.rect(110);
+        assert!(
+            card_rect[1] >= h.config.height,
+            "anchored below strip: {card_rect:?}"
+        );
+        assert!(
+            card_rect[0] >= 0.0 && card_rect[2] <= h.width + 1.0,
+            "{card_rect:?}"
+        );
+        let tab_center = (tab_rect[0] + tab_rect[2]) * 0.5;
+        let card_center = (card_rect[0] + card_rect[2]) * 0.5;
+        assert!(
+            (card_center - tab_center).abs() < 1.0,
+            "card centered under tab: card={card_rect:?} (cx={card_center}), tab={tab_rect:?} (cx={tab_center})"
+        );
+        let text_font_size = |h: &Harness, wanted: &str| -> f32 {
+            h.shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == wanted => {
+                        Some(text.galley.job.sections[0].format.font_id.size)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{wanted:?} not painted: {:?}", painted_texts(h)))
+        };
+        let style = h.ctx.global_style();
+        let body_size = egui::TextStyle::Body.resolve(&style).size;
+        let small_size = egui::TextStyle::Small.resolve(&style).size;
+        assert_eq!(
+            text_font_size(&h, "cargo | ~/dev/perso/cometty/src/renderer/tabbar_ui"),
+            body_size,
+            "title keeps Body font size"
+        );
+        assert!(
+            HOVER_CARD_DETAIL_FONT_SIZE > small_size && HOVER_CARD_DETAIL_FONT_SIZE < body_size
+        );
+        for detail in [
+            "cargo test --locked",
+            "CPU",
+            "42.5%",
+            "RAM",
+            "248 MB",
+            "5 procs",
+        ] {
+            assert_eq!(
+                text_font_size(&h, detail),
+                HOVER_CARD_DETAIL_FONT_SIZE,
+                "{detail:?} uses bumped detail font size"
+            );
+        }
+        // Settles cleanly with zero keyboard focus and no ongoing repaint timer.
+        h.time += 1.0;
+        h.idle();
+
+        // Worst-case stats row fits inside HOVER_CARD_WIDTH without widening off-center.
+        h.hover_card = Some(TabHoverCardView {
+            anchor: HoverAnchor::Strip(110),
+            title: "cargo".into(),
+            command: Some("cargo test --locked".into()),
+            running: true,
+            attention: false,
+            cpu_text: Some("340%".into()),
+            ram_text: Some("128.4 GB".into()),
+            process_count: 256,
+            truncated: true,
+        });
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let wide_stats = h.strip.hover_card_rect.expect("worst-case stats card");
+        assert!(
+            wide_stats[2] - wide_stats[0] <= tabbar::HOVER_CARD_WIDTH + 1.0,
+            "worst-case stats do not widen card: {wide_stats:?}"
+        );
+        let wide_center = (wide_stats[0] + wide_stats[2]) * 0.5;
+        assert!(
+            (wide_center - tab_center).abs() < 1.0,
+            "worst-case card stays centered: card={wide_stats:?}, tab={tab_rect:?}"
+        );
+        assert_eq!(
+            text_font_size(&h, "256+ procs"),
+            HOVER_CARD_DETAIL_FONT_SIZE
+        );
+
+        // Compact window still keeps the card inside the viewport.
+        h.width = 320.0;
+        h.height = 240.0;
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let r = h.strip.hover_card_rect.expect("clamped strip card");
+        assert!(r[0] >= 0.0 && r[2] <= h.width + 1.0, "{r:?}");
+        assert!(r[1] >= 0.0 && r[3] <= h.height + 1.0, "{r:?}");
+        h.time += 1.0;
+        h.idle();
+    }
+
+    #[test]
+    fn popover_hover_card_anchors_left_of_popover_and_excludes_row_action_buttons() {
+        let mut h = Harness::new(2, 800.0);
+        h.background = vec![
+            BackgroundTabLabel {
+                id: 900,
+                title: "dev server".into(),
+                running: true,
+                attention: false,
+                ..Default::default()
+            },
+            BackgroundTabLabel {
+                id: 901,
+                title: "watcher".into(),
+                running: false,
+                attention: true,
+                ..Default::default()
+            },
+        ];
+        h.popover_open = true;
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let popover = h.strip.popover_rect.expect("popover painted");
+        // Row body hits the parked tab id; right-hand ↑ and × buttons do not.
+        assert_eq!(
+            h.strip.popover_row_at(popover[0] + 30.0, popover[1] + 16.0),
+            Some(900)
+        );
+        assert_eq!(
+            h.strip.popover_row_at(popover[2] - 30.0, popover[1] + 16.0),
+            None
+        );
+        assert_eq!(
+            h.strip.popover_row_at(popover[2] - 10.0, popover[1] + 16.0),
+            None
+        );
+
+        h.hover_card = Some(TabHoverCardView {
+            anchor: HoverAnchor::Popover(900),
+            title: "npm | ~/dev/app".into(),
+            command: Some("node vite --port 5173".into()),
+            running: true,
+            attention: false,
+            cpu_text: Some("3.2%".into()),
+            ram_text: Some("182 MB".into()),
+            process_count: 2,
+            truncated: false,
+        });
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let card = h.strip.hover_card_rect.expect("popover hover card painted");
+        assert!(
+            card[2] <= popover[0] + 1.0,
+            "wide window places card left of popover: card={card:?}, popover={popover:?}"
+        );
+        let texts = painted_texts(&h);
+        assert!(
+            texts.iter().any(|t| t.contains("node vite --port 5173")),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "3.2%"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "182 MB"), "{texts:?}");
+        h.time += 1.0;
+        h.idle();
+
+        // Clicking a popover row still emits peek even while a hover card is visible.
+        let row = pos2(popover[0] + 30.0, popover[1] + 16.0);
+        h.frame(Harness::button(row, true));
+        let out = h.frame(Harness::button(row, false));
+        assert_eq!(out.peek_tab, Some(900));
         h.idle();
     }
 }

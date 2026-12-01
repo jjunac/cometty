@@ -148,6 +148,18 @@ chrome check; nothing is polled. Headless widget tests check that no repaint is
 scheduled once settled. `make bench-idle` has not been run with a glowing tab,
 so the per-pulse cost is not measured.
 
+### Tab hover tooltip (implemented, not measured)
+
+The tab hover card ([interaction](interaction.md#tab-hover-tooltip)) adds zero
+timers, syscalls, or frames at idle: `TabHoverState::deadline()` is `None`
+whenever the pointer is not resting on a tab body or background-popover row
+(including during its timer-free 300 ms glide grace window). While a card is
+visible, the 1 Hz refresh diffs the formatted card snapshot and skips redraws
+when displayed text is unchanged (for example an idle shell at `0.0%`). Visual
+suspension dismisses the card and clears its timer. Headless state/widget tests
+verify zero idle deadlines and `Duration::MAX` egui settle; `make bench-idle`
+has not been run with an active hovered card.
+
 ## Investigation baseline (before fixes)
 
 Everything from here to the [plan](#plan) describes the code at `c0b0f78` and

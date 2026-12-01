@@ -502,6 +502,10 @@ mod tests {
         new.tabbar.height = 48.0;
         assert!(diff_actions(&old, &new).chrome);
         new = old.clone();
+        new.tabbar.hover_tooltip = false;
+        let a = diff_actions(&old, &new);
+        assert!(a.chrome && a.any && !a.font && !a.theme && !a.terminal);
+        new = old.clone();
         new.log.level = "trace".to_string();
         let a = diff_actions(&old, &new);
         assert!(a.log && a.any);

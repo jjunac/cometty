@@ -566,10 +566,14 @@ impl ApplicationHandler<UserEvent> for App {
             perf::add(perf::Metric::RequestBlink, 1);
             w.request_redraw();
         }
-        if !suspended {
+        if suspended {
+            self.tab_hover.dismiss(false);
+        } else {
             next = app::scheduling::earlier(next, sync_at);
         }
         if !suspended && sync_at.is_none() {
+            self.service_tab_hover(now);
+            next = app::scheduling::earlier(next, self.tab_hover.deadline());
             if self.output_presentation.take_due(now) {
                 if let Some(w) = self.window.as_ref() {
                     perf::add(perf::Metric::RequestOutputDeadline, 1);

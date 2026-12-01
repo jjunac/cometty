@@ -487,6 +487,10 @@ pub struct TabbarConfig {
     /// `"off"`.
     #[serde(default = "d_attention")]
     pub attention: String,
+    /// Show a hover card with the tab's full title, running command, CPU usage,
+    /// and RAM usage when hovering a tab in the tab bar or background popover.
+    #[serde(default = "d_true")]
+    pub hover_tooltip: bool,
 }
 
 impl Default for TabbarConfig {
@@ -507,6 +511,7 @@ impl Default for TabbarConfig {
             title_format: d_title_format(),
             live_title: d_live_title(),
             attention: d_attention(),
+            hover_tooltip: d_true(),
         }
     }
 }
@@ -1143,11 +1148,15 @@ mod tests {
         assert_eq!(c.sanitized().tabbar.title_format, "");
         let d = Config::default();
         assert!(d.tabbar.live_title);
+        assert!(d.tabbar.hover_tooltip);
         assert_eq!(d.tabbar.attention, "pulse");
-        let c: Config =
-            toml::from_str("[tabbar]\nlive_title=false\nattention=\" Static \"\n").unwrap();
+        let c: Config = toml::from_str(
+            "[tabbar]\nlive_title=false\nhover_tooltip=false\nattention=\" Static \"\n",
+        )
+        .unwrap();
         let c = c.sanitized();
         assert!(!c.tabbar.live_title);
+        assert!(!c.tabbar.hover_tooltip);
         assert_eq!(c.tabbar.attention, "static");
         let c: Config = toml::from_str("[tabbar]\nattention=\"blink\"\n").unwrap();
         assert_eq!(c.sanitized().tabbar.attention, "pulse");

@@ -21,6 +21,7 @@ pub mod selection_view;
 pub mod session;
 pub mod settings;
 pub mod tab;
+pub mod tab_hover;
 pub mod update;
 
 pub use geometry::compute_grid_size;
@@ -113,6 +114,8 @@ pub struct App {
     /// Active close-confirmation modal waiting for the user to confirm or
     /// cancel a tab/window/app close.
     pub(crate) confirm_close: Option<confirm::ConfirmClose>,
+    /// Chrome-style tab hover tooltip state machine and cached process stats.
+    pub(crate) tab_hover: tab_hover::TabHoverState,
     /// Stable id of the last foreground tab the user viewed, so leaving a
     /// background peek (or parking the active tab) has a visible home.
     pub(crate) last_foreground_tab: Option<u64>,
@@ -219,6 +222,7 @@ impl App {
             bg_popover_open: false,
             tab_menu: None,
             confirm_close: None,
+            tab_hover: tab_hover::TabHoverState::default(),
             last_foreground_tab: None,
             last_background_tab: None,
             last_click: None,
@@ -275,6 +279,9 @@ impl App {
     pub(crate) fn note_input(&mut self) {
         let now = Instant::now();
         self.last_input = now;
+        // Typing into the terminal dismisses any resting tab hover card so it
+        // never obscures the top rows while the user works.
+        self.dismiss_tab_hover(true);
         if scheduling::blink_restart(now, &mut self.last_blink, &mut self.cursor_visible)
             && let Some(w) = self.window.as_ref()
         {
@@ -425,6 +432,7 @@ impl App {
         }
         self.sync_tab_sizes();
         self.reconcile_tab_menu();
+        self.reconcile_tab_hover();
         self.sync_menu(false);
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
@@ -500,6 +508,10 @@ impl App {
         if actions.font || actions.terminal || old.tabbar.height != self.config.tabbar.height {
             self.sync_tab_sizes();
             self.reconcile_tab_menu();
+            self.reconcile_tab_hover();
+        }
+        if !self.config.tabbar.hover_tooltip {
+            self.tab_hover.dismiss(false);
         }
         if actions.window_size {
             let (w, h) = (self.config.window.width, self.config.window.height);

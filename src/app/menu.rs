@@ -589,6 +589,7 @@ impl App {
                 self.cancel_tab_drag();
                 self.bg_popover_open = false;
                 self.tab_menu = None;
+                self.tab_hover.dismiss(false);
                 if !self.settings.open
                     && let Some(r) = self.renderer.as_mut()
                 {
@@ -606,6 +607,7 @@ impl App {
                 self.cancel_tab_drag();
                 self.bg_popover_open = false;
                 self.tab_menu = None;
+                self.tab_hover.dismiss(false);
                 if !self.settings.open
                     && let Some(r) = self.renderer.as_mut()
                 {
@@ -621,6 +623,7 @@ impl App {
                 self.cancel_tab_drag();
                 self.bg_popover_open = false;
                 self.tab_menu = None;
+                self.tab_hover.dismiss(false);
                 self.logs.show();
                 if let Some(w) = self.window.as_ref() {
                     w.request_redraw();

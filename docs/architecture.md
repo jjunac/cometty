@@ -32,7 +32,7 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | --- | --- |
 | [`main.rs`](../src/main.rs) | CLI, startup, winit `ApplicationHandler`, event-loop deadlines, final shutdown |
 | [`app/mod.rs`](../src/app/mod.rs) | App state, cross-subsystem settings application, save/result servicing |
-| [`app/tab.rs`](../src/app/tab.rs), [`app/confirm.rs`](../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, close-confirmation policy/reconciliation, title facts, selection rebasing |
+| [`app/tab.rs`](../src/app/tab.rs), [`app/tab_hover.rs`](../src/app/tab_hover.rs), [`app/confirm.rs`](../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, hover-card state & process sampling, close-confirmation policy/reconciliation, title facts, selection rebasing |
 | [`session.rs`](../src/session.rs), [`app/session.rs`](../src/app/session.rs) | Session snapshot format/validation; snapshot, restore, and exit decision |
 | [`app/keyboard.rs`](../src/app/keyboard.rs), [`app/mouse.rs`](../src/app/mouse.rs) | Input dispatch, local shortcuts/selection, terminal reporting |
 | [`app/pty_io.rs`](../src/app/pty_io.rs), [`app/scheduling.rs`](../src/app/scheduling.rs) | Output drain, fair shared budget, resize, visual wake decisions |

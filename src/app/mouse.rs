@@ -520,12 +520,13 @@ impl App {
     fn update_chrome_hover(&mut self, pos: Option<(f32, f32)>) {
         let current = pos.map_or(ChromeHover::None, |(x, y)| self.chrome_hover_at(x, y));
         let previous = std::mem::replace(&mut self.chrome_hover, current);
+        let hover_repaint = self.sync_tab_hover(pos);
         let using = self.tab_drag.captures_pointer()
             || self
                 .renderer
                 .as_ref()
                 .is_some_and(|r| r.egui_is_using_pointer());
-        if pointer_repaint(previous, current, using) {
+        if pointer_repaint(previous, current, using) || hover_repaint {
             if let Some(w) = self.window.as_ref() {
                 crate::perf::add(crate::perf::Metric::RequestPointer, 1);
                 w.request_redraw();
@@ -551,6 +552,7 @@ impl App {
             self.tab_drag.focus_lost();
             self.bg_popover_open = false;
             self.tab_menu = None;
+            self.tab_hover.dismiss(false);
             self.last_mouse_report = None;
             self.mouse_pressed = 0;
             self.mouse_reported = None;
@@ -605,6 +607,7 @@ impl App {
             return false;
         }
         self.bg_popover_open = false;
+        self.tab_hover.dismiss(false);
         self.tab_menu = Some(crate::tabbar::TabContextMenu { tab_id, pos });
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
@@ -642,6 +645,11 @@ impl App {
         cell: Option<(usize, usize)>,
         clamped_cell: Option<(usize, usize)>,
     ) {
+        // Any mouse press dismisses the tab hover tooltip cleanly and keeps it
+        // suppressed on the clicked tab until the pointer moves away.
+        if state == ElementState::Pressed {
+            self.dismiss_tab_hover(true);
+        }
         // Tab context menu owns presses over its own rect (before tab-bar drag
         // or titlebar drag can inspect the same coordinates). Outside presses
         // re-open on another right-clicked tab, let left-clicks on interactive
@@ -1112,6 +1120,7 @@ impl App {
                     .is_some_and(|r| r.over_tab_bar(y, self.tabs.len()))
             })
         {
+            self.dismiss_tab_hover(false);
             return;
         }
         // Scrolling over the open settings panel scrolls the panel.
@@ -1127,6 +1136,7 @@ impl App {
                     .is_some_and(|r| r.over_tab_popover(x, y))
             })
         {
+            self.dismiss_tab_hover(false);
             return;
         }
         // Wheel over the find bar belongs to the bar (nothing scrollable

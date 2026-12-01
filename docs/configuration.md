@@ -91,6 +91,7 @@ restore = "scrollback"
 | `tabbar.title_format` | `"$command \| $cwd"` | Tab-label template |
 | `tabbar.live_title` | `true` | A running program's own title replaces the template |
 | `tabbar.attention` | `"pulse"` | Unseen-tab highlight: `pulse`, `static`, or `off` (unknown values fall back to `pulse`) |
+| `tabbar.hover_tooltip` | `true` | Show a hover card with the tab's full title, running command, CPU %, and RAM usage over foreground tabs and background-popover rows |
 | `tabbar.corner_radius_tab`, `tabbar.corner_radius_bar` | `8`, `10` | Tab/container corner radii |
 | `tabbar.inset_x` | `38.0` | Empty chrome before the tabs (after macOS traffic lights) and after `+`, for window dragging |
 | `tabbar.inset_y` | `5.0` | Vertical strip inset |

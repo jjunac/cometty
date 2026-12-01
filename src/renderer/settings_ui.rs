@@ -1115,6 +1115,16 @@ fn show_section(
                 "Unseen tabs glow when they ring the bell, send a notification, \
                  or their program starts waiting on you or finishes.",
             );
+            ed.flag(
+                ui,
+                "Show tab hover tooltip",
+                &mut config.tabbar.hover_tooltip,
+                d.tabbar.hover_tooltip,
+            );
+            ui.weak(
+                "Hover a tab in the tab bar or background tray to inspect its full \
+                 title, running command, CPU usage, and RAM usage.",
+            );
         }
         SettingsSection::Input => {
             for (label, value, fallback) in [

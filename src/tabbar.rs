@@ -222,6 +222,183 @@ pub const CONTEXT_MENU_ROW_HEIGHT: f32 = 26.0;
 /// Separator height (logical points) between context menu groups.
 pub const CONTEXT_MENU_SEP_HEIGHT: f32 = 9.0;
 
+/// Which UI surface owns a hovered tab: a foreground strip cell or a parked
+/// row inside the background-tab tray popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoverAnchor {
+    Strip(u64),
+    Popover(u64),
+}
+
+impl HoverAnchor {
+    pub fn tab_id(self) -> u64 {
+        match self {
+            Self::Strip(id) | Self::Popover(id) => id,
+        }
+    }
+}
+
+/// Per-frame snapshot for rendering the Chrome-style tab hover tooltip.
+/// `PartialEq` lets live 1 Hz refreshes skip redraws when displayed text did
+/// not change (e.g. an idle shell sitting at `0.0%`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabHoverCardView {
+    pub anchor: HoverAnchor,
+    /// Full untruncated tab title (capped for vertical card bounds).
+    pub title: String,
+    /// Full foreground command line (or fallback executable basename).
+    pub command: Option<String>,
+    /// True when a foreground job (not the shell prompt) owns the terminal.
+    pub running: bool,
+    /// True when a parked tab finished a job while unseen.
+    pub attention: bool,
+    /// Formatted CPU percentage (`"0.0%"`, `"14.2%"`, `"340%"`), or `None`
+    /// while warming up on an immediate glide or on unsupported platforms.
+    pub cpu_text: Option<String>,
+    /// Formatted decimal RAM (`"840 KB"`, `"42.5 MB"`, `"1.42 GB"`), or `None`
+    /// on unsupported platforms.
+    pub ram_text: Option<String>,
+    /// Number of live processes summed into the CPU/RAM reading.
+    pub process_count: usize,
+    /// True when the process-tree walk hit `procinfo::MAX_TREE_PIDS`.
+    pub truncated: bool,
+}
+
+/// Nominal width (logical points) of the tab hover card.
+pub const HOVER_CARD_WIDTH: f32 = 280.0;
+/// Margin (logical points) kept between the tab hover card and window edges.
+pub const HOVER_CARD_MARGIN: f32 = 6.0;
+/// Vertical gap (logical points) below the tab strip.
+pub const HOVER_CARD_GAP: f32 = 4.0;
+/// Gap (logical points) between the background-tab popover and its hover card.
+pub const HOVER_CARD_POPOVER_GAP: f32 = 6.0;
+/// Max characters kept in the hover card's title line.
+pub const HOVER_CARD_MAX_TITLE_CHARS: usize = 200;
+/// Max characters kept in the hover card's running-command line.
+pub const HOVER_CARD_MAX_CMD_CHARS: usize = 160;
+
+fn clamp_card_axis(pos: f32, limit: f32, size: f32, min_margin: f32) -> f32 {
+    if !pos.is_finite() || !limit.is_finite() || !size.is_finite() || !min_margin.is_finite() {
+        return HOVER_CARD_MARGIN;
+    }
+    let max = (limit - size - HOVER_CARD_MARGIN).max(min_margin);
+    pos.clamp(min_margin, max)
+}
+
+/// Anchor a strip tab's hover card horizontally centered beneath its visible
+/// rect, clamped inside a window of `screen` logical points.
+pub fn hover_card_pos(
+    tab_rect: [f32; 4],
+    bar_h: f32,
+    screen: [f32; 2],
+    card: [f32; 2],
+) -> [f32; 2] {
+    let centered_x = (tab_rect[0] + tab_rect[2] - card[0]) * 0.5;
+    [
+        clamp_card_axis(centered_x, screen[0], card[0], HOVER_CARD_MARGIN),
+        clamp_card_axis(
+            bar_h + HOVER_CARD_GAP,
+            screen[1],
+            card[1],
+            HOVER_CARD_MARGIN,
+        ),
+    ]
+}
+
+/// Anchor a background-popover row's hover card to the left of the popover,
+/// vertically aligned with the hovered row so gliding down the list never
+/// obscures sibling rows. In narrow windows where there is not enough room on
+/// the left, fall back below the popover.
+pub fn popover_hover_card_pos(
+    popover: [f32; 4],
+    row: [f32; 4],
+    bar_h: f32,
+    screen: [f32; 2],
+    card: [f32; 2],
+) -> [f32; 2] {
+    let left_x = popover[0] - card[0] - HOVER_CARD_POPOVER_GAP;
+    let min_y = if bar_h.is_finite() {
+        (bar_h + HOVER_CARD_GAP).max(HOVER_CARD_MARGIN)
+    } else {
+        HOVER_CARD_MARGIN
+    };
+    if left_x.is_finite() && left_x >= HOVER_CARD_MARGIN {
+        [
+            clamp_card_axis(left_x, screen[0], card[0], HOVER_CARD_MARGIN),
+            clamp_card_axis(row[1], screen[1], card[1], min_y),
+        ]
+    } else {
+        // Narrow window: place beneath the popover, right-aligned with it.
+        let x = popover[2] - card[0];
+        let y = popover[3] + HOVER_CARD_POPOVER_GAP;
+        [
+            clamp_card_axis(x, screen[0], card[0], HOVER_CARD_MARGIN),
+            clamp_card_axis(y, screen[1], card[1], HOVER_CARD_MARGIN),
+        ]
+    }
+}
+
+/// Compute per-core CPU percentage (`100%` = 1 full core) from two cumulative
+/// CPU-nanosecond readings separated by `elapsed` wall time.
+pub fn compute_cpu_percent(prev_cpu_ns: u64, next_cpu_ns: u64, elapsed: Duration) -> Option<f32> {
+    let wall_ns = elapsed.as_nanos();
+    if wall_ns == 0 {
+        return None;
+    }
+    let delta_ns = next_cpu_ns.saturating_sub(prev_cpu_ns) as f64;
+    let pct = (delta_ns / wall_ns as f64) * 100.0;
+    pct.is_finite().then_some(pct.max(0.0) as f32)
+}
+
+/// Format CPU percentage cleanly (`"0.0%"`, `"14.2%"`, `"100%"`, `"340%"`).
+pub fn format_cpu_percent(percent: f32) -> String {
+    let pct = if percent.is_finite() && percent > 0.0 {
+        percent
+    } else {
+        0.0
+    };
+    if pct >= 99.95 {
+        format!("{pct:.0}%")
+    } else {
+        format!("{pct:.1}%")
+    }
+}
+
+/// Format memory usage in decimal SI units matching Chrome and macOS Activity
+/// Monitor (`1 KB = 1,000 B`, `1 MB = 1,000,000 B`, `1 GB = 1,000,000,000 B`).
+pub fn format_memory_bytes(bytes: u64) -> String {
+    const KB: f64 = 1_000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    if bytes < 1_000 {
+        format!("{bytes} B")
+    } else if bytes < 999_500 {
+        format!("{:.0} KB", bytes as f64 / KB)
+    } else if bytes < 99_950_000 {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else if bytes < 999_500_000 {
+        format!("{:.0} MB", bytes as f64 / MB)
+    } else if bytes < 99_950_000_000 {
+        format!("{:.2} GB", bytes as f64 / GB)
+    } else {
+        format!("{:.1} GB", bytes as f64 / GB)
+    }
+}
+
+/// Ellipsis-truncate text for hover card labels on a Unicode scalar boundary.
+pub fn truncate_card_text(text: &str, max_chars: usize) -> String {
+    let max_chars = max_chars.max(1);
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut kept: String = text.chars().take(max_chars - 1).collect();
+    while kept.ends_with(' ') {
+        kept.pop();
+    }
+    kept.push('…');
+    kept
+}
+
 /// Clamp a context menu's top-left corner inside a window of `screen` points
 /// so right-clicks near the right or bottom edge stay visible on the first
 /// frame.
@@ -1372,5 +1549,108 @@ mod tests {
         input.background_super = true;
         input.background_key = "   ".into();
         assert_eq!(park_shortcut_label(&input), None);
+    }
+
+    #[test]
+    fn hover_card_pos_anchors_below_tab_and_clamps_to_edges() {
+        let card = [HOVER_CARD_WIDTH, 96.0];
+        let screen = [800.0, 600.0];
+        // Tab narrower than card: centered under tab directly under the bar.
+        // Tab center = 220, card half-width = 140 => x = 80.
+        assert_eq!(
+            hover_card_pos([120.0, 5.0, 320.0, 33.0], 38.0, screen, card),
+            [80.0, 38.0 + HOVER_CARD_GAP]
+        );
+        // Tab wider than card: centered under tab.
+        // Tab center = 300, card half-width = 140 => x = 160.
+        assert_eq!(
+            hover_card_pos([100.0, 5.0, 500.0, 33.0], 38.0, screen, card),
+            [160.0, 38.0 + HOVER_CARD_GAP]
+        );
+        // Leftmost narrow tab: clamped so the card stays inside the left margin.
+        assert_eq!(
+            hover_card_pos([10.0, 5.0, 130.0, 33.0], 38.0, screen, card),
+            [HOVER_CARD_MARGIN, 42.0]
+        );
+        // Rightmost tab: clamped so the card stays inside the right margin.
+        assert_eq!(
+            hover_card_pos([640.0, 5.0, 760.0, 33.0], 38.0, screen, card),
+            [800.0 - HOVER_CARD_WIDTH - HOVER_CARD_MARGIN, 42.0]
+        );
+        // Non-finite inputs (either tab edge or bar height) fall back safely.
+        assert_eq!(
+            hover_card_pos([f32::NAN, 0.0, 100.0, 38.0], f32::INFINITY, screen, card),
+            [HOVER_CARD_MARGIN, HOVER_CARD_MARGIN]
+        );
+        assert_eq!(
+            hover_card_pos([100.0, 0.0, f32::NAN, 38.0], 38.0, screen, card),
+            [HOVER_CARD_MARGIN, 42.0]
+        );
+    }
+
+    #[test]
+    fn popover_hover_card_pos_places_left_of_popover_or_below_on_narrow_windows() {
+        let card = [HOVER_CARD_WIDTH, 96.0];
+        // Wide window: popover on the right, card sits to its left aligned to row.
+        let popover = [490.0, 44.0, 762.0, 200.0];
+        let row = [496.0, 100.0, 720.0, 126.0];
+        assert_eq!(
+            popover_hover_card_pos(popover, row, 38.0, [800.0, 600.0], card),
+            [490.0 - HOVER_CARD_WIDTH - HOVER_CARD_POPOVER_GAP, 100.0]
+        );
+        // Row near the bottom of a short window clamps vertically above bottom edge.
+        let low_row = [496.0, 560.0, 720.0, 586.0];
+        assert_eq!(
+            popover_hover_card_pos(popover, low_row, 38.0, [800.0, 600.0], card),
+            [
+                490.0 - HOVER_CARD_WIDTH - HOVER_CARD_POPOVER_GAP,
+                600.0 - 96.0 - HOVER_CARD_MARGIN
+            ]
+        );
+        // Narrow window where left placement won't fit: falls back below popover.
+        let narrow_popover = [140.0, 44.0, 412.0, 180.0];
+        assert_eq!(
+            popover_hover_card_pos(narrow_popover, row, 38.0, [450.0, 600.0], card),
+            [412.0 - HOVER_CARD_WIDTH, 180.0 + HOVER_CARD_POPOVER_GAP]
+        );
+    }
+
+    #[test]
+    fn cpu_and_memory_formatting_matches_chrome_si_conventions() {
+        assert_eq!(
+            compute_cpu_percent(100_000_000, 150_000_000, Duration::from_secs(1)),
+            Some(5.0)
+        );
+        // Multi-core load exceeds 100% per-core.
+        assert_eq!(
+            compute_cpu_percent(0, 3_400_000_000, Duration::from_secs(1)),
+            Some(340.0)
+        );
+        // Decreasing counters (reparented orphan exit) clamp to 0%.
+        assert_eq!(
+            compute_cpu_percent(500, 200, Duration::from_secs(1)),
+            Some(0.0)
+        );
+        assert_eq!(compute_cpu_percent(0, 100, Duration::ZERO), None);
+
+        assert_eq!(format_cpu_percent(0.0), "0.0%");
+        assert_eq!(format_cpu_percent(-1.0), "0.0%");
+        assert_eq!(format_cpu_percent(f32::NAN), "0.0%");
+        assert_eq!(format_cpu_percent(14.24), "14.2%");
+        assert_eq!(format_cpu_percent(99.96), "100%");
+        assert_eq!(format_cpu_percent(340.4), "340%");
+
+        assert_eq!(format_memory_bytes(0), "0 B");
+        assert_eq!(format_memory_bytes(512), "512 B");
+        assert_eq!(format_memory_bytes(840_000), "840 KB");
+        assert_eq!(format_memory_bytes(999_600), "1.0 MB");
+        assert_eq!(format_memory_bytes(42_500_000), "42.5 MB");
+        assert_eq!(format_memory_bytes(248_000_000), "248 MB");
+        assert_eq!(format_memory_bytes(999_600_000), "1.00 GB");
+        assert_eq!(format_memory_bytes(1_420_000_000), "1.42 GB");
+        assert_eq!(format_memory_bytes(128_400_000_000), "128.4 GB");
+
+        assert_eq!(truncate_card_text("hello", 10), "hello");
+        assert_eq!(truncate_card_text("hello world", 6), "hello…");
     }
 }

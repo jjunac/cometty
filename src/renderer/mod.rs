@@ -177,6 +177,8 @@ pub struct ScrollCtx<'a> {
     pub bg_popover_open: bool,
     /// Open tab right-click context menu view, if any.
     pub tab_menu: Option<crate::tabbar::TabContextMenuView>,
+    /// Visible tab hover card snapshot (strip tab or background-popover row).
+    pub tab_hover_card: Option<crate::tabbar::TabHoverCardView>,
     pub tab_drag: &'a mut crate::tabbar::TabDrag,
     pub settings: &'a mut crate::app::settings::SettingsPanel,
     pub config: &'a mut Config,
@@ -887,6 +889,15 @@ impl Renderer {
         let scale = self.scale_factor.max(1.0);
         self.tabbar_ui
             .popover_contains(x_phys / scale, y_phys / scale)
+    }
+
+    /// Parked tab ID whose body rect in the open background-tab popover lies
+    /// under physical `(x, y)` (excluding the row's `↑` unpark and `×` close
+    /// buttons).
+    pub fn popover_tab_at(&self, x_phys: f32, y_phys: f32) -> Option<u64> {
+        let scale = self.scale_factor.max(1.0);
+        self.tabbar_ui
+            .popover_row_at(x_phys / scale, y_phys / scale)
     }
 
     /// True when physical `(x, y)` falls on the open tab context menu.

@@ -168,6 +168,7 @@ impl App {
         // App-wide, not per-tab: the same notice shows over every tab.
         let update_notice = self.update.notice();
         let tab_menu = self.tab_context_menu_view();
+        let tab_hover_card = self.tab_hover_card_view();
         self.settings.history_usage = self.tabs.get(active).map(|tab| {
             let grid = tab.terminal.grid();
             (
@@ -235,6 +236,7 @@ impl App {
                         && !self.logs.open
                         && self.confirm_close.is_none(),
                     tab_menu,
+                    tab_hover_card,
                     tab_drag: &mut self.tab_drag,
                     settings: &mut self.settings,
                     config: &mut self.config,
@@ -353,6 +355,7 @@ impl App {
         }
         if output.toggle_bg_popover {
             self.tab_menu = None;
+            self.tab_hover.dismiss(false);
             self.bg_popover_open = !self.bg_popover_open && self.background_count() > 0;
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();

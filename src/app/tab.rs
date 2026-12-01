@@ -298,6 +298,12 @@ impl Tab {
         self.foreground.cwd.as_deref().or(self.spawn_cwd.as_deref())
     }
 
+    /// Last cached foreground command basename (fallback for hover tooltips
+    /// when full command-line introspection is unavailable).
+    pub(crate) fn cached_command(&self) -> Option<&str> {
+        self.foreground.command.as_deref()
+    }
+
     /// Current working directory for user actions (such as "Copy Path"):
     /// follows the same live-OSC-7 vs shell-cwd precedence as `$cwd` labels,
     /// returning the full unshortened path and falling back to `spawn_cwd`
@@ -436,15 +442,10 @@ pub struct TitleVars<'a> {
     pub tab: usize,
 }
 
-/// Render `[tabbar] title_format` for one tab.
-///
-/// Literal text (separators, brackets, spacing) is preserved verbatim;
-/// `$title` / `$command` / `$cwd` / `$tab` are interpolated and missing
-/// sources expand to nothing. When the template references variables but
-/// none has a value (a fresh tab before its shell reports anything, or a
-/// platform without process introspection), the label falls back to
-/// `Tab N`; `max_label_chars` truncation is applied last.
-pub fn format_title(vars: &TitleVars, config: &TabbarConfig) -> String {
+/// Render `[tabbar] title_format` without `max_label_chars` truncation, along
+/// with whether it fell back to `"Tab N"`. Shared by [`format_title`] and the
+/// tab hover tooltip so both follow the exact same variable/fallback rules.
+fn format_title_parts(vars: &TitleVars, config: &TabbarConfig) -> (String, bool) {
     let tab = (vars.tab + 1).to_string();
     let rendered = interpolate(
         &config.title_format,
@@ -457,9 +458,26 @@ pub fn format_title(vars: &TitleVars, config: &TabbarConfig) -> String {
     );
     let text = rendered.text.trim();
     if text.is_empty() || (rendered.referenced > 0 && rendered.filled == 0) {
-        return format!("Tab {}", vars.tab + 1);
+        return (format!("Tab {}", vars.tab + 1), true);
     }
-    truncate_label(text, config.max_label_chars)
+    (text.to_string(), false)
+}
+
+/// Render `[tabbar] title_format` for one tab.
+///
+/// Literal text (separators, brackets, spacing) is preserved verbatim;
+/// `$title` / `$command` / `$cwd` / `$tab` are interpolated and missing
+/// sources expand to nothing. When the template references variables but
+/// none has a value (a fresh tab before its shell reports anything, or a
+/// platform without process introspection), the label falls back to
+/// `Tab N`; `max_label_chars` truncation is applied last.
+pub fn format_title(vars: &TitleVars, config: &TabbarConfig) -> String {
+    let (text, fallback) = format_title_parts(vars, config);
+    if fallback {
+        text
+    } else {
+        truncate_label(&text, config.max_label_chars)
+    }
 }
 
 /// [`interpolate`] result: rendered text plus how many known variables the
@@ -813,6 +831,7 @@ impl App {
         self.active = crate::tabbar::index_after_move(self.active, from, to);
         self.pty_schedule.moved(from, to);
         self.tab_menu = None;
+        self.tab_hover.dismiss(false);
         self.session_changed();
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
@@ -892,7 +911,7 @@ impl App {
         self.tab_drag.retain_source(valid);
     }
 
-    pub(crate) fn title_for_tab(&self, i: usize, t: &Tab) -> String {
+    fn resolved_title_for_tab(&self, i: usize, t: &Tab, truncate: bool) -> String {
         // Shell-reported OSC 7 (only while it is live for the
         // current job) or the shell process's kernel cwd, picked by
         // who owns the terminal (see `preferred_cwd`); shortened at
@@ -922,20 +941,33 @@ impl App {
                 t.terminal.title().trim(),
             )
         {
-            return truncate_label(
-                t.terminal.title().trim(),
-                self.config.tabbar.max_label_chars,
-            );
+            let trimmed = t.terminal.title().trim();
+            return if truncate {
+                truncate_label(trimmed, self.config.tabbar.max_label_chars)
+            } else {
+                trimmed.to_string()
+            };
         }
-        format_title(
-            &TitleVars {
-                title: t.terminal.title(),
-                command: t.foreground.command.as_deref(),
-                cwd: cwd.as_deref(),
-                tab: i,
-            },
-            &self.config.tabbar,
-        )
+        let vars = TitleVars {
+            title: t.terminal.title(),
+            command: t.foreground.command.as_deref(),
+            cwd: cwd.as_deref(),
+            tab: i,
+        };
+        if truncate {
+            format_title(&vars, &self.config.tabbar)
+        } else {
+            format_title_parts(&vars, &self.config.tabbar).0
+        }
+    }
+
+    /// Full untruncated tab title (for the hover card).
+    pub(crate) fn full_title_for_tab(&self, i: usize, t: &Tab) -> String {
+        self.resolved_title_for_tab(i, t, false)
+    }
+
+    pub(crate) fn title_for_tab(&self, i: usize, t: &Tab) -> String {
+        self.resolved_title_for_tab(i, t, true)
     }
 
     /// Push the active tab's OSC title to the OS window chrome.
@@ -1041,6 +1073,7 @@ impl App {
         self.cancel_tab_drag();
         self.bg_popover_open = false;
         self.tab_menu = None;
+        self.tab_hover.dismiss(false);
         // New foreground tabs stay inside the foreground prefix so parked tabs
         // remain contiguous behind it.
         let foreground = self.foreground_count();
@@ -1187,6 +1220,7 @@ impl App {
         }
         self.pty_schedule.removed(&removed, self.tabs.len());
         self.reconcile_tab_drag();
+        self.reconcile_tab_hover();
         self.session_changed();
         // Keep the surviving active tab (including a background peek); when the
         // active tab was among the closed ones, focus the tab acted on.
@@ -1292,6 +1326,7 @@ impl App {
         }
         self.bg_popover_open = false;
         self.tab_menu = None;
+        self.tab_hover.dismiss(false);
         self.session_changed();
         log::debug!("switched to tab {index}");
         // Two tabs can share a grid version while holding different
@@ -1464,6 +1499,7 @@ impl App {
         }
         self.reconcile_tab_drag();
         self.tab_menu = None;
+        self.tab_hover.dismiss(false);
         self.session_changed();
         log::debug!("parked tab {id} ({} background)", self.background_count());
         if let Some(r) = self.renderer.as_mut() {
@@ -1493,6 +1529,7 @@ impl App {
         self.last_foreground_tab = Some(id);
         self.bg_popover_open = false;
         self.tab_menu = None;
+        self.tab_hover.dismiss(false);
         self.pty_schedule.moved(from, insert);
         if self.background_count() == 0 {
             self.last_background_tab = None;
@@ -1531,6 +1568,7 @@ impl App {
         self.pty_schedule.removed(&[index], self.tabs.len());
         self.reconcile_tab_drag();
         self.reconcile_tab_menu();
+        self.reconcile_tab_hover();
         self.session_changed();
         if self.tabs.is_empty() {
             return true;
