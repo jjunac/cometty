@@ -13,9 +13,12 @@
 use std::collections::HashMap;
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{AboutMetadata, CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{
+    AboutMetadata, CheckMenuItem, IconMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+};
 
 use crate::app::menu::{MenuAction, MenuKey, MenuShortcut, MenuShortcuts, MenuState};
+use crate::pane_icon::PaneIcon;
 use crate::theme::Theme;
 
 /// Owned native menu bar. Must stay alive for the app lifetime: dropping it
@@ -37,6 +40,10 @@ pub struct NativeMenu {
     toggle_background: MenuItem,
     peek_background: MenuItem,
     close_tab: MenuItem,
+    split_right: IconMenuItem,
+    split_down: IconMenuItem,
+    zoom_pane: IconMenuItem,
+    equalize_panes: IconMenuItem,
     close_other_tabs: MenuItem,
     close_tabs_to_right: MenuItem,
     cut: MenuItem,
@@ -153,8 +160,45 @@ impl NativeMenu {
             shortcuts.peek_background,
             MenuAction::TogglePeekBackground,
         );
+        let split_right = icon_menu_item(
+            &mut actions,
+            "cometty-split-right",
+            "Split Pane Right",
+            true,
+            shortcuts.split_right,
+            MenuAction::SplitRight,
+            PaneIcon::SplitRight,
+        );
+        let split_down = icon_menu_item(
+            &mut actions,
+            "cometty-split-down",
+            "Split Pane Down",
+            true,
+            shortcuts.split_down,
+            MenuAction::SplitDown,
+            PaneIcon::SplitDown,
+        );
+        let zoom_pane = icon_menu_item(
+            &mut actions,
+            "cometty-zoom-pane",
+            "Zoom Pane",
+            false,
+            shortcuts.zoom_pane,
+            MenuAction::TogglePaneZoom,
+            PaneIcon::Zoom,
+        );
+        let equalize_panes = icon_menu_item(
+            &mut actions,
+            "cometty-equalize-panes",
+            "Equalize Panes",
+            false,
+            shortcuts.equalize_panes,
+            MenuAction::EqualizePanes,
+            PaneIcon::Equalize,
+        );
         // Custom Close Tab (never `PredefinedMenuItem::close_window`, which
-        // wires Cmd+W to `performClose:` and closes the entire window).
+        // wires Cmd+W to `performClose:` and closes the entire window). It
+        // closes the focused pane first in a split tab ("Close Pane").
         let close_tab = menu_item(
             &mut actions,
             "cometty-close-tab",
@@ -192,6 +236,11 @@ impl NativeMenu {
         shell_submenu.append_items(&[
             &new_tab,
             &duplicate_tab,
+            &PredefinedMenuItem::separator(),
+            &split_right,
+            &split_down,
+            &zoom_pane,
+            &equalize_panes,
             &PredefinedMenuItem::separator(),
             &toggle_background,
             &peek_background,
@@ -515,6 +564,10 @@ impl NativeMenu {
             toggle_background,
             peek_background,
             close_tab,
+            split_right,
+            split_down,
+            zoom_pane,
+            equalize_panes,
             close_other_tabs,
             close_tabs_to_right,
             cut,
@@ -551,6 +604,7 @@ impl NativeMenu {
         self.menu.init_for_nsapp();
         self.window_submenu.set_as_windows_menu_for_nsapp();
         self.help_submenu.set_as_help_menu_for_nsapp();
+        mark_icons_as_templates();
     }
 
     pub fn shortcuts(&self) -> &MenuShortcuts {
@@ -610,6 +664,32 @@ impl NativeMenu {
             &self.close_tab,
             prev.map(|p| p.close_tab_enabled),
             next.close_tab_enabled,
+        );
+        if prev.map(|p| p.close_tab_title) != Some(next.close_tab_title) {
+            self.close_tab.set_text(next.close_tab_title);
+        }
+        sync_icon_enabled(
+            &self.split_right,
+            prev.map(|p| p.split_enabled),
+            next.split_enabled,
+        );
+        sync_icon_enabled(
+            &self.split_down,
+            prev.map(|p| p.split_enabled),
+            next.split_enabled,
+        );
+        sync_icon_enabled(
+            &self.zoom_pane,
+            prev.map(|p| p.zoom_pane_enabled),
+            next.zoom_pane_enabled,
+        );
+        if prev.map(|p| p.zoom_pane_title) != Some(next.zoom_pane_title) {
+            self.zoom_pane.set_text(next.zoom_pane_title);
+        }
+        sync_icon_enabled(
+            &self.equalize_panes,
+            prev.map(|p| p.equalize_panes_enabled),
+            next.equalize_panes_enabled,
         );
         sync_enabled(
             &self.close_other_tabs,
@@ -761,6 +841,53 @@ fn menu_item(
     entry
 }
 
+/// `muda` hands AppKit plain (non-template) images, which would stay black on
+/// a dark menu. Flag every menu item image as a template so macOS tints it for
+/// the current appearance, like the system's own menu glyphs. No-op off the
+/// main thread or before the main menu exists.
+fn mark_icons_as_templates() {
+    fn walk(menu: &objc2_app_kit::NSMenu) {
+        for item in menu.itemArray() {
+            if let Some(image) = item.image() {
+                image.setTemplate(true);
+            }
+            if let Some(submenu) = item.submenu() {
+                walk(&submenu);
+            }
+        }
+    }
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    if let Some(main) = objc2_app_kit::NSApplication::sharedApplication(mtm).mainMenu() {
+        walk(&main);
+    }
+}
+
+/// Pane-group item with a template glyph (see [`mark_icons_as_templates`]).
+fn icon_menu_item(
+    actions: &mut HashMap<MenuId, MenuAction>,
+    id: &str,
+    title: &str,
+    enabled: bool,
+    shortcut: Option<MenuShortcut>,
+    action: MenuAction,
+    icon: PaneIcon,
+) -> IconMenuItem {
+    // 2x of a 16pt glyph, so Retina menus stay sharp.
+    const PX: u32 = 32;
+    let icon = muda::Icon::from_rgba(icon.rasterize(PX), PX, PX).ok();
+    let entry = IconMenuItem::with_id(id, title, enabled, icon, to_accelerator(shortcut));
+    actions.insert(entry.id().clone(), action);
+    entry
+}
+
+fn sync_icon_enabled(item: &IconMenuItem, prev: Option<bool>, next: bool) {
+    if prev != Some(next) {
+        item.set_enabled(next);
+    }
+}
+
 fn sync_enabled(item: &MenuItem, prev: Option<bool>, next: bool) {
     if prev != Some(next) {
         item.set_enabled(next);
@@ -773,6 +900,7 @@ fn to_accelerator(shortcut: Option<MenuShortcut>) -> Option<Accelerator> {
         MenuKey::Char(ch) => code_for_char(ch)?,
         MenuKey::ArrowUp => Code::ArrowUp,
         MenuKey::ArrowDown => Code::ArrowDown,
+        MenuKey::Enter => Code::Enter,
     };
     let mods = if shortcut.shift {
         Modifiers::SUPER | Modifiers::SHIFT

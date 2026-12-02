@@ -245,6 +245,17 @@ fn valid_text(encoded: &[u8], max_encoded: usize, max_decoded: usize) -> Result<
     Ok(())
 }
 
+impl StatusSummary {
+    /// Add another pane's counts (a split tab shows one combined badge).
+    pub fn merge(&mut self, other: StatusSummary) {
+        self.blocked += other.blocked;
+        self.working += other.working;
+        self.idle += other.idle;
+        self.done += other.done;
+        self.error += other.error;
+    }
+}
+
 /// Record counts by state, for the tab badge. When a program reports child
 /// records the root is its summary of them, so only children are counted;
 /// a program reporting just its own state is counted through the root.

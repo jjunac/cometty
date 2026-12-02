@@ -189,6 +189,10 @@ pub struct TabContextMenu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabContextAction {
     Duplicate(u64),
+    /// Split the tab's focused pane, new pane on the right.
+    SplitRight(u64),
+    /// Split the tab's focused pane, new pane below.
+    SplitDown(u64),
     Park(u64),
     MoveLeft(u64),
     MoveRight(u64),
@@ -208,6 +212,10 @@ pub struct TabContextMenuView {
     pub can_move_left: bool,
     pub can_move_right: bool,
     pub has_path: bool,
+    /// Whether the tab's focused pane has room for a split to the right /
+    /// below (pane cap, minimum pane size).
+    pub can_split_right: bool,
+    pub can_split_down: bool,
     pub can_close_others: bool,
     pub can_close_right: bool,
     pub park_shortcut: Option<String>,
@@ -215,6 +223,10 @@ pub struct TabContextMenuView {
 
 /// Nominal width (logical points) of the tab right-click context menu.
 pub const CONTEXT_MENU_WIDTH: f32 = 228.0;
+/// Side (logical points) of a pane glyph in the tab context menu.
+pub const CONTEXT_MENU_ICON_SIZE: f32 = 14.0;
+/// Left gutter (logical points) every context menu label reserves for glyphs.
+pub const CONTEXT_MENU_ICON_GUTTER: f32 = 22.0;
 /// Margin (logical points) kept between the tab context menu and window edges.
 pub const CONTEXT_MENU_MARGIN: f32 = 6.0;
 /// Row height (logical points) for each context menu item.

@@ -184,8 +184,17 @@ fn d_key_b() -> String {
 fn d_key_f() -> String {
     "f".to_string()
 }
+fn d_key_d() -> String {
+    "d".to_string()
+}
 /// Ctrl+F opens the find bar only off macOS; there Cmd+F is the terminal
 /// convention and Ctrl+F belongs to the shell (readline forward-char).
+fn d_panes_ctrl_shift() -> bool {
+    // Alt+Shift+Arrow is word selection in many TUIs; on macOS the Cmd set
+    // covers panes, so the Ctrl+Shift set stays opt-in there.
+    !cfg!(target_os = "macos")
+}
+
 fn d_search_ctrl() -> bool {
     !cfg!(target_os = "macos")
 }
@@ -678,6 +687,21 @@ pub struct InputConfig {
     /// Park the active tab into the background tray (`Cmd+B` / `Ctrl+Shift+B`).
     #[serde(default = "d_key_b")]
     pub background_key: String,
+    /// Split the focused pane (`Cmd+D` right / `Cmd+Shift+D` down, or
+    /// `Ctrl+Shift+D` right / `Ctrl+Shift+Alt+D` down).
+    #[serde(default = "d_key_d")]
+    pub split_key: String,
+    /// Pane shortcuts on `Cmd`: split (`Cmd+D`, `Cmd+Shift+D`), focus
+    /// (`Cmd+Alt+Arrow`), resize (`Cmd+Ctrl+Arrow`), zoom
+    /// (`Cmd+Shift+Enter`), and equalize (`Cmd+Shift+E`).
+    #[serde(default = "d_true")]
+    pub panes_super: bool,
+    /// Pane shortcuts for keyboards without Cmd/Super: split
+    /// (`Ctrl+Shift+D`, `Ctrl+Shift+Alt+D`), focus (`Alt+Shift+Arrow`),
+    /// resize (`Ctrl+Alt+Shift+Arrow`), zoom (`Ctrl+Shift+Enter`), and
+    /// equalize (`Ctrl+Shift+E`).
+    #[serde(default = "d_panes_ctrl_shift")]
+    pub panes_ctrl_shift: bool,
     #[serde(default = "d_true")]
     pub copy_ctrl_shift: bool,
     #[serde(default = "d_true")]
@@ -748,6 +772,9 @@ impl Default for InputConfig {
             close_tab_key: d_key_w(),
             search_key: d_key_f(),
             background_key: d_key_b(),
+            split_key: d_key_d(),
+            panes_super: true,
+            panes_ctrl_shift: d_panes_ctrl_shift(),
             copy_ctrl_shift: true,
             copy_super: true,
             paste_ctrl_shift: true,
@@ -869,6 +896,59 @@ impl SessionConfig {
     }
 }
 
+/// Split-pane appearance and behavior. Shortcuts live in `[input]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PanesConfig {
+    /// Divider thickness between panes, in logical points (`0` = none;
+    /// panes then touch and the focus border is the only separator).
+    #[serde(default = "d_pane_divider")]
+    pub divider_width: f32,
+    /// How much unfocused panes are dimmed, `0.0` (not at all) to `0.8`.
+    #[serde(default = "d_pane_dim")]
+    pub inactive_dim: f32,
+    /// Outline the focused pane with the theme's accent color.
+    #[serde(default = "d_true")]
+    pub focus_border: bool,
+    /// Cells moved per keyboard resize step.
+    #[serde(default = "d_pane_step")]
+    pub resize_step: usize,
+    /// A new split starts its shell in the focused pane's working directory
+    /// (otherwise `[shell] cwd` applies).
+    #[serde(default = "d_true")]
+    pub inherit_cwd: bool,
+}
+
+impl Default for PanesConfig {
+    fn default() -> Self {
+        Self {
+            divider_width: d_pane_divider(),
+            inactive_dim: d_pane_dim(),
+            focus_border: true,
+            resize_step: d_pane_step(),
+            inherit_cwd: true,
+        }
+    }
+}
+
+/// Largest accepted `[panes] divider_width` in logical points.
+pub const MAX_PANE_DIVIDER: f32 = 8.0;
+/// Largest accepted `[panes] inactive_dim`.
+pub const MAX_PANE_DIM: f32 = 0.8;
+/// Largest accepted `[panes] resize_step` in cells.
+pub const MAX_PANE_STEP: usize = 64;
+
+fn d_pane_divider() -> f32 {
+    1.0
+}
+
+fn d_pane_dim() -> f32 {
+    0.35
+}
+
+fn d_pane_step() -> usize {
+    2
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateConfig {
     /// Check GitHub for new releases at launch and daily; in an `.app`
@@ -915,6 +995,8 @@ pub struct Config {
     pub log: LogConfig,
     #[serde(default)]
     pub update: UpdateConfig,
+    #[serde(default)]
+    pub panes: PanesConfig,
 }
 
 impl Config {
@@ -1040,6 +1122,17 @@ impl Config {
             known @ ("scrollback" | "tabs" | "off") => known.to_string(),
             _ => d_session_restore(),
         };
+        self.panes.divider_width = if self.panes.divider_width.is_finite() {
+            self.panes.divider_width.clamp(0.0, MAX_PANE_DIVIDER)
+        } else {
+            d_pane_divider()
+        };
+        self.panes.inactive_dim = if self.panes.inactive_dim.is_finite() {
+            self.panes.inactive_dim.clamp(0.0, MAX_PANE_DIM)
+        } else {
+            d_pane_dim()
+        };
+        self.panes.resize_step = self.panes.resize_step.clamp(1, MAX_PANE_STEP);
         self.log.buffer_lines = self
             .log
             .buffer_lines
@@ -1154,6 +1247,32 @@ mod tests {
         let serialized = toml::to_string_pretty(&c).unwrap();
         let reloaded: Config = toml::from_str(&serialized).unwrap();
         assert_eq!(reloaded.theme, c.theme);
+    }
+
+    #[test]
+    fn panes_defaults_parse_and_sanitize() {
+        let d = Config::default().panes;
+        assert_eq!(d.divider_width, 1.0);
+        assert_eq!(d.inactive_dim, 0.35);
+        assert!(d.focus_border && d.inherit_cwd);
+        assert_eq!(d.resize_step, 2);
+        let parsed: Config = toml::from_str(
+            "[panes]\ndivider_width = 99.0\ninactive_dim = -3.0\nresize_step = 0\ninherit_cwd = false\n",
+        )
+        .unwrap();
+        let p = parsed.sanitized().panes;
+        assert_eq!(p.divider_width, MAX_PANE_DIVIDER);
+        assert_eq!(p.inactive_dim, 0.0);
+        assert_eq!(p.resize_step, 1);
+        assert!(!p.inherit_cwd);
+        let nan: Config = toml::from_str(
+            "[panes]\ndivider_width = nan\ninactive_dim = inf\nresize_step = 9999\n",
+        )
+        .unwrap();
+        let p = nan.sanitized().panes;
+        assert_eq!(p.divider_width, 1.0);
+        assert_eq!(p.inactive_dim, 0.35);
+        assert_eq!(p.resize_step, MAX_PANE_STEP);
     }
 
     #[test]

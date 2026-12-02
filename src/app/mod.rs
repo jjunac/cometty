@@ -12,6 +12,7 @@ pub mod links;
 pub mod logs;
 pub mod menu;
 pub mod mouse;
+pub mod panes;
 pub mod persistence;
 pub mod pty_io;
 pub mod redraw;
@@ -27,6 +28,7 @@ pub mod update;
 pub use geometry::compute_grid_size;
 pub use geometry::is_fullscreen_like;
 pub use logs::LogsPanel;
+pub use panes::PaneSnapshot;
 pub use settings::{AppStartup, SettingsPanel};
 pub use tab::Tab;
 
@@ -130,6 +132,12 @@ pub struct App {
     /// zoom. Separate from grid `last_click` (cell-based word select).
     pub(crate) last_titlebar_click: Option<Instant>,
     pub(crate) mouse_pressed: u8,
+    /// A divider drag between panes holds the pointer until release.
+    pub(crate) pane_drag: Option<panes::PaneDrag>,
+    /// Pane ratios changed (drag, key resize): resize terminals and PTYs on
+    /// the next redraw, coalescing a burst of pointer moves like a window
+    /// resize.
+    pub(crate) pane_layout_dirty: bool,
     pub(crate) mouse_reported: Option<mouse::ReportedMouse>,
     pub(crate) last_mouse_report: Option<mouse::MotionState>,
     /// Last cursor icon pushed to the window (link hover changes it).
@@ -160,12 +168,10 @@ pub struct App {
     pub(crate) log_buffer: Arc<Mutex<LogBuffer>>,
     #[cfg(target_os = "macos")]
     pub(crate) menu: Option<crate::menu::NativeMenu>,
-    /// Version-gated grid snapshot: idle blink frames reuse the last clone
-    /// instead of re-cloning `rows x cols` Cells every frame.
-    pub(crate) snapshot_rows: Vec<Vec<crate::grid::Cell>>,
-    pub(crate) snapshot_version: u64,
-    pub(crate) snapshot_tab: Option<u64>,
-    pub(crate) snapshot_keys: Vec<(u64, u64, u64)>,
+    /// Version-gated grid snapshots of the visible panes, keyed by pane ID:
+    /// idle blink frames reuse the last clone instead of re-cloning
+    /// `rows x cols` Cells every frame.
+    pub(crate) snapshots: std::collections::HashMap<u64, PaneSnapshot>,
     /// Update checking, staging state, and the job channel; see
     /// [`update::UpdateController`].
     pub(crate) update: update::UpdateController,
@@ -228,6 +234,8 @@ impl App {
             last_click: None,
             last_titlebar_click: None,
             mouse_pressed: 0,
+            pane_drag: None,
+            pane_layout_dirty: false,
             mouse_reported: None,
             last_mouse_report: None,
             cursor_icon: winit::window::CursorIcon::Default,
@@ -245,10 +253,7 @@ impl App {
             log_buffer,
             #[cfg(target_os = "macos")]
             menu: None,
-            snapshot_rows: Vec::new(),
-            snapshot_version: u64::MAX,
-            snapshot_tab: None,
-            snapshot_keys: Vec::new(),
+            snapshots: std::collections::HashMap::new(),
             update,
         }
     }
@@ -480,19 +485,19 @@ impl App {
             if live_theme {
                 self.theme = theme;
             }
-            for tab in &mut self.tabs {
+            for pane in self.tabs.iter_mut().flat_map(|tab| tab.panes.iter_mut()) {
                 if actions.terminal {
-                    let dropped = tab.terminal.grid().history_dropped();
-                    tab.terminal.apply_config(theme, &self.config);
-                    tab.rebase_selection(
-                        tab.terminal
-                            .grid()
-                            .history_dropped()
-                            .saturating_sub(dropped) as usize,
-                    );
-                    tab.pty.apply_terminal_config(&self.config.terminal);
+                    let dropped = pane.terminal.grid().history_dropped();
+                    pane.terminal.apply_config(theme, &self.config);
+                    let evicted = pane
+                        .terminal
+                        .grid()
+                        .history_dropped()
+                        .saturating_sub(dropped) as usize;
+                    pane.rebase_selection(evicted);
+                    pane.pty.apply_terminal_config(&self.config.terminal);
                 } else {
-                    tab.terminal.set_theme(theme);
+                    pane.terminal.set_theme(theme);
                 }
             }
         }
@@ -507,7 +512,11 @@ impl App {
                 r.apply_config(&self.config, effective_font_size);
             }
         }
-        if actions.font || actions.terminal || old.tabbar.height != self.config.tabbar.height {
+        if actions.font
+            || actions.terminal
+            || old.tabbar.height != self.config.tabbar.height
+            || actions.panes
+        {
             self.sync_tab_sizes();
             self.reconcile_tab_menu();
             self.reconcile_tab_hover();

@@ -33,6 +33,10 @@ pub(crate) enum MenuAction {
     ToggleBackgroundTab,
     TogglePeekBackground,
     CloseTab,
+    SplitRight,
+    SplitDown,
+    TogglePaneZoom,
+    EqualizePanes,
     CloseOtherTabs,
     CloseTabsToRight,
     CloseWindow,
@@ -82,6 +86,7 @@ pub(crate) enum MenuKey {
     Char(char),
     ArrowUp,
     ArrowDown,
+    Enter,
 }
 
 /// A `Cmd` (Super) menu accelerator, optionally with `Shift`.
@@ -114,6 +119,10 @@ impl MenuShortcut {
 pub(crate) struct MenuShortcuts {
     pub(crate) new_tab: Option<MenuShortcut>,
     pub(crate) close_tab: Option<MenuShortcut>,
+    pub(crate) split_right: Option<MenuShortcut>,
+    pub(crate) split_down: Option<MenuShortcut>,
+    pub(crate) zoom_pane: Option<MenuShortcut>,
+    pub(crate) equalize_panes: Option<MenuShortcut>,
     pub(crate) close_window: Option<MenuShortcut>,
     pub(crate) toggle_background: Option<MenuShortcut>,
     pub(crate) peek_background: Option<MenuShortcut>,
@@ -154,6 +163,10 @@ impl MenuShortcuts {
             false,
             &input.close_tab_key,
         );
+        let split_right = claim(&mut used, input.panes_super, false, &input.split_key);
+        let split_down = claim(&mut used, input.panes_super, true, &input.split_key);
+        let zoom_pane = claim_key(&mut used, input.panes_super, true, MenuKey::Enter);
+        let equalize_panes = claim(&mut used, input.panes_super, true, "e");
         let toggle_background = claim(
             &mut used,
             input.background_super,
@@ -192,6 +205,10 @@ impl MenuShortcuts {
         Self {
             new_tab,
             close_tab,
+            split_right,
+            split_down,
+            zoom_pane,
+            equalize_panes,
             close_window,
             toggle_background,
             peek_background,
@@ -276,6 +293,13 @@ pub(crate) struct MenuState {
     pub(crate) peek_background_enabled: bool,
     pub(crate) peek_background_title: &'static str,
     pub(crate) close_tab_enabled: bool,
+    /// `Close Pane` while the tab is split (`Cmd+W` closes the pane first),
+    /// else `Close Tab`.
+    pub(crate) close_tab_title: &'static str,
+    pub(crate) split_enabled: bool,
+    pub(crate) zoom_pane_enabled: bool,
+    pub(crate) zoom_pane_title: &'static str,
+    pub(crate) equalize_panes_enabled: bool,
     pub(crate) close_other_tabs_enabled: bool,
     pub(crate) close_tabs_to_right_enabled: bool,
     pub(crate) cut_enabled: bool,
@@ -368,6 +392,9 @@ impl App {
             text_edit,
         );
         let has_tab = self.active_tab().is_some();
+        let (pane_count, pane_zoomed) = self
+            .active_tab()
+            .map_or((0, false), |t| (t.panes.len(), t.tree.zoomed().is_some()));
         let foreground = self.foreground_count();
         let background = self.background_count();
         let peeking = self.is_peeking();
@@ -412,6 +439,19 @@ impl App {
                 "Peek Background Tab"
             },
             close_tab_enabled: !modal_open && has_tab,
+            close_tab_title: if pane_count > 1 {
+                "Close Pane"
+            } else {
+                "Close Tab"
+            },
+            split_enabled: !modal_open && has_tab,
+            zoom_pane_enabled: !modal_open && pane_count > 1,
+            zoom_pane_title: if pane_zoomed {
+                "Restore Panes"
+            } else {
+                "Zoom Pane"
+            },
+            equalize_panes_enabled: !modal_open && pane_count > 1,
             close_other_tabs_enabled: !modal_open && active_fg.is_some() && foreground > 1,
             close_tabs_to_right_enabled: !modal_open
                 && active_fg.is_some_and(|i| i + 1 < foreground),
@@ -709,8 +749,28 @@ impl App {
                 }
             }
             MenuAction::CloseTab => {
-                if !key_repeat && !self.settings.open && self.request_close_active_tab() {
+                if !key_repeat && !self.settings.open && self.request_close_active_pane() {
                     return MenuOutcome::Exit;
+                }
+            }
+            MenuAction::SplitRight => {
+                if !key_repeat && !self.settings.open {
+                    self.run_pane_command(crate::input::PaneShortcut::SplitRight);
+                }
+            }
+            MenuAction::SplitDown => {
+                if !key_repeat && !self.settings.open {
+                    self.run_pane_command(crate::input::PaneShortcut::SplitDown);
+                }
+            }
+            MenuAction::TogglePaneZoom => {
+                if !key_repeat && !self.settings.open {
+                    self.run_pane_command(crate::input::PaneShortcut::ToggleZoom);
+                }
+            }
+            MenuAction::EqualizePanes => {
+                if !key_repeat && !self.settings.open {
+                    self.run_pane_command(crate::input::PaneShortcut::Equalize);
                 }
             }
             MenuAction::CloseOtherTabs => {

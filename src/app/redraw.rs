@@ -16,6 +16,23 @@ fn egui_deadline(now: Instant, delay: Duration) -> Option<Instant> {
     }
 }
 
+/// Per-pane scalars gathered for one frame, so the heavy row snapshots can
+/// stay borrowed in `App::snapshots` while panes are borrowed mutably.
+struct PaneFrame {
+    id: u64,
+    rect: crate::panes::Rect,
+    cursor: (usize, usize),
+    cursor_visible: bool,
+    cursor_shape: crate::grid::CursorShape,
+    total: usize,
+    visible: usize,
+    offset: usize,
+    is_alt: bool,
+    selection: Option<((usize, usize), (usize, usize))>,
+    prompts: Option<crate::prompt::PromptMarksView>,
+    attention: bool,
+}
+
 impl App {
     /// Render one frame and apply returned overlay actions. Returns `true` when
     /// an action (such as confirming Quit / Close Window, or closing the last
@@ -37,29 +54,52 @@ impl App {
             let scale = self.pending_scale.take().unwrap_or(current_scale);
             self.apply_resize(w, h, scale);
         }
+        // Divider drags / key resizes changed pane ratios: resize terminals
+        // and PTYs once per frame, before any output is fed for it.
+        if std::mem::take(&mut self.pane_layout_dirty) {
+            self.sync_tab_sizes();
+        }
         // Preserve resize-before-feed ordering for visible frames.
         if self.drain_pty_before_frame() {
             return true;
         }
-        if let Some(tab) = self.active_tab_mut() {
+        // Where each visible pane goes; none before the window exists.
+        let Some(layout) = self.visible_layout() else {
+            return self.tabs.is_empty();
+        };
+        let active = self.active;
+        let Some(focus_id) = self.tabs.get(active).map(|tab| tab.tree.focus()) else {
+            return self.tabs.is_empty();
+        };
+        // Synchronized output holds a pane's presentation: every source of
+        // RedrawRequested observes it, including blink/chrome events, and the
+        // explicit, bounded sync deadline releases it even if the end marker
+        // is missing. A held pane keeps its last snapshot while the others
+        // update; only when every visible pane is held is the frame skipped.
+        let mut held: Vec<u64> = Vec::new();
+        if let Some(tab) = self.tabs.get_mut(active) {
             let now = Instant::now();
-            tab.sync.update(tab.terminal.in_sync(), now);
-            if tab.sync.blocked(now) {
-                // Every source of RedrawRequested observes synchronization,
-                // including blink/chrome events. The explicit, bounded sync
-                // deadline releases presentation even if the end is missing.
-                crate::perf::add(crate::perf::Metric::Skipped, 1);
-                return false;
+            for &(id, _) in &layout.panes {
+                if let Some(pane) = tab.pane_mut(id) {
+                    pane.sync.update(pane.terminal.in_sync(), now);
+                    if pane.sync.blocked(now) {
+                        held.push(id);
+                    }
+                }
             }
+        }
+        if !layout.panes.is_empty() && held.len() == layout.panes.len() {
+            crate::perf::add(crate::perf::Metric::Skipped, 1);
+            return false;
         }
         let frame_start = Instant::now();
         // Defensive: alt switches always drop the selection.
-        if let Some(tab) = self.active_tab() {
-            let alt_now = tab.terminal.grid().is_alt();
-            if alt_now != tab.is_alt {
-                self.clear_selection();
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.is_alt = alt_now;
+        if let Some(tab) = self.tabs.get_mut(active) {
+            for pane in &mut tab.panes {
+                let alt_now = pane.terminal.grid().is_alt();
+                if alt_now != pane.is_alt {
+                    pane.clear_selection();
+                    pane.is_alt = alt_now;
                 }
             }
         }
@@ -72,106 +112,85 @@ impl App {
         // Link hint underlines for this frame (owned snapshot; `None` when
         // the hint modifier is not held and `underline = "hover"`).
         let link_hints = self.link_hint_view();
-
-        let active = self.active;
-        let Some((tab_id, version)) = self
-            .tabs
-            .get(active)
-            .map(|t| (t.id, t.terminal.grid().version))
-        else {
-            return self.tabs.is_empty();
-        };
-        // Version-gated snapshot: idle blink frames reuse the last clone
-        // instead of re-cloning `rows x cols` Cells every frame. A tab
-        // switch changes `active`, so two tabs sharing a version still
-        // rebuild (their content differs).
-        if self.snapshot_tab != Some(tab_id) || self.snapshot_version != version {
-            let _timing = crate::perf::measure(crate::perf::Metric::Snapshot);
-            let rows = self.tabs[active].terminal.grid().view_rows();
-            self.snapshot_rows.resize_with(rows.len(), Vec::new);
-            self.snapshot_keys.truncate(rows.len());
-            for (i, row) in rows.iter().enumerate() {
-                let key = row.identity();
-                if self.snapshot_tab == Some(tab_id) && self.snapshot_keys.get(i) == Some(&key) {
-                    continue;
-                }
-                let dst = &mut self.snapshot_rows[i];
-                row.copy_into(dst);
-                crate::perf::add(crate::perf::Metric::SnapshotCells, row.len());
-                if i < self.snapshot_keys.len() {
-                    self.snapshot_keys[i] = key;
-                } else {
-                    self.snapshot_keys.push(key);
-                }
-            }
-            self.snapshot_version = version;
-            self.snapshot_tab = Some(tab_id);
-        }
-
-        // Small owned fields; the heavy `rows` stay in the cache above and
-        // are borrowed for `render` (disjoint from the `&mut` borrows below).
-        let (
-            cursor,
-            effective_cursor,
-            cursor_shape,
-            total,
-            visible,
-            offset,
-            is_alt,
-            selection_view,
-        ) = match self.tabs.get(active) {
-            Some(tab) => {
-                let grid = tab.terminal.grid();
-                let cursor = grid.cursor();
-                let style = tab.terminal.cursor_style();
-                // Steady cursors (DECSCUSR 2/4/6) ignore the blink phase;
-                // blinking shapes follow `self.cursor_visible`.
-                let effective_cursor = tab.terminal.cursor_visible()
-                    && tab.terminal.scroll_offset() == 0
-                    && (!style.blinking || self.cursor_visible);
-                let total = grid.scrollback_len() + grid.rows();
-                let selection_view = tab.selection.as_ref().and_then(|sel| {
-                    crate::selection::selection_to_view(
-                        sel,
-                        grid.scrollback_len(),
-                        grid.scroll_offset(),
-                        grid.rows(),
-                    )
-                });
-                (
-                    cursor,
-                    effective_cursor,
-                    style.shape,
-                    total,
-                    grid.rows(),
-                    tab.terminal.scroll_offset(),
-                    grid.is_alt(),
-                    selection_view,
-                )
-            }
-            None => return self.tabs.is_empty(),
-        };
         // Highlight snapshot for the find bar (owned, so the tab can be
         // borrowed mutably for the overlay below).
         let search_view = self.search_view();
-        // Visible OSC 133 prompt exit-status indicators and gutter hover tooltip.
         let prompt_mode = self.prompt_indicator_mode();
-        let prompt_marks = self
+
+        // Version-gated snapshots and the small per-pane scalars. The heavy
+        // `rows` stay in `self.snapshots` and are borrowed for `render`
+        // (disjoint from the `&mut` borrows below). A held pane keeps the
+        // snapshot it already has.
+        let mut frames: Vec<PaneFrame> = Vec::with_capacity(layout.panes.len());
+        if let Some(tab) = self.tabs.get(active) {
+            for &(id, rect) in &layout.panes {
+                let Some(pane) = tab.pane(id) else {
+                    continue;
+                };
+                let grid = pane.terminal.grid();
+                let snapshot = self.snapshots.entry(id).or_default();
+                if !held.contains(&id) || snapshot.version == u64::MAX {
+                    snapshot.refresh(grid);
+                }
+                let cursor = grid.cursor();
+                let style = pane.terminal.cursor_style();
+                // Steady cursors (DECSCUSR 2/4/6) ignore the blink phase;
+                // blinking shapes follow `self.cursor_visible`.
+                let cursor_visible = pane.terminal.cursor_visible()
+                    && pane.terminal.scroll_offset() == 0
+                    // An unfocused pane keeps a steady (hollow) cursor.
+                    && (!style.blinking || self.cursor_visible || id != focus_id);
+                frames.push(PaneFrame {
+                    id,
+                    rect,
+                    cursor: (cursor.x, cursor.y),
+                    cursor_visible,
+                    cursor_shape: style.shape,
+                    total: grid.scrollback_len() + grid.rows(),
+                    visible: grid.rows(),
+                    offset: pane.terminal.scroll_offset(),
+                    is_alt: grid.is_alt(),
+                    selection: pane.selection.as_ref().and_then(|sel| {
+                        crate::selection::selection_to_view(
+                            sel,
+                            grid.scrollback_len(),
+                            grid.scroll_offset(),
+                            grid.rows(),
+                        )
+                    }),
+                    prompts: Some(pane.terminal.prompt_marks_view(prompt_mode))
+                        .filter(|view| !view.is_empty()),
+                    attention: pane.pane_attention,
+                });
+            }
+        }
+        // Panes no longer on screen release their copies.
+        self.snapshots
+            .retain(|id, _| layout.panes.iter().any(|(pane, _)| pane == id));
+        let pane_zoomed = self
             .tabs
             .get(active)
-            .map(|tab| tab.terminal.prompt_marks_view(prompt_mode))
-            .filter(|view| !view.is_empty());
-        let prompt_hover = match self.chrome_hover {
-            super::mouse::ChromeHover::PromptGutter(view_row) => self
+            .is_some_and(|tab| tab.tree.zoomed().is_some());
+        let focus_rect = layout.rect_of(focus_id);
+        // Visible OSC 133 gutter tooltip (focused pane).
+        let prompt_hover = match (self.chrome_hover, focus_rect) {
+            (super::mouse::ChromeHover::PromptGutter(view_row), Some(rect)) => self
                 .tabs
                 .get(active)
-                .and_then(|tab| tab.terminal.prompt_hover_at(view_row, prompt_mode)),
+                .and_then(|tab| tab.terminal.prompt_hover_at(view_row, prompt_mode))
+                .map(|hover| (hover, rect)),
             _ => None,
         };
-        // Keep the OS chrome in sync with the active tab's OSC title.
+        let divider_rects: Vec<crate::panes::Rect> =
+            layout.dividers.iter().map(|d| d.rect).collect();
+        let (pane_dim, pane_focus_border) = (
+            self.config.panes.inactive_dim,
+            self.config.panes.focus_border,
+        );
+        // Keep the OS chrome in sync with the focused pane's OSC title.
         self.sync_window_title();
         // Owned: the overlay borrows titles while also taking
-        // `&mut` to the active tab's scrollbar. Parked tabs are listed by
+        // `&mut` to each pane's scrollbar. Parked tabs are listed by
         // the tray popover instead of the main strip.
         let labels = self.tab_labels();
         let background_labels = self.background_labels();
@@ -201,9 +220,9 @@ impl App {
         } else {
             None
         };
-        // Same idea for the find bar: the query field mutates `tab.search`
-        // in place during the frame; a change re-matches on the next redraw.
-        // Closed bars can't edit, so skip that `String` clone too.
+        // Same idea for the find bar: the query field mutates the focused
+        // pane's search in place during the frame; a change re-matches on the
+        // next redraw. Closed bars can't edit, so skip that `String` clone too.
         let search_query_before: Option<String> = if self.search_open() {
             self.tabs.get(active).map(|t| t.search.query.clone())
         } else {
@@ -218,29 +237,67 @@ impl App {
             let Some(tab) = self.tabs.get_mut(active) else {
                 return self.tabs.is_empty();
             };
-            let rows = &self.snapshot_rows;
+            let mut views: Vec<renderer::PaneView<'_>> = Vec::with_capacity(frames.len());
+            let mut search_panel = None;
+            let mut input_notice = None;
+            for pane in tab.panes.iter_mut() {
+                let Some(frame) = frames.iter().find(|f| f.id == pane.id) else {
+                    continue;
+                };
+                let Some(snapshot) = self.snapshots.get(&pane.id) else {
+                    continue;
+                };
+                let focused = pane.id == focus_id;
+                if focused {
+                    search_panel = Some(&mut pane.search);
+                    input_notice = pane.input_notice.as_deref();
+                }
+                views.push(renderer::PaneView {
+                    id: pane.id,
+                    rect: frame.rect,
+                    rows: &snapshot.rows,
+                    version: snapshot.version,
+                    cursor: renderer::CursorCtx {
+                        pos: frame.cursor,
+                        visible: frame.cursor_visible,
+                        shape: frame.cursor_shape,
+                        focused: self.focused && focused,
+                    },
+                    highlights: renderer::HighlightCtx {
+                        selection: frame.selection,
+                        search: if focused {
+                            search_view.as_deref()
+                        } else {
+                            None
+                        },
+                        links: if focused { link_hints.as_ref() } else { None },
+                        prompts: frame.prompts.as_ref(),
+                    },
+                    focused,
+                    attention: frame.attention,
+                    scroll: renderer::PaneScroll {
+                        ui: &mut pane.scrollbar,
+                        total: frame.total,
+                        visible: frame.visible,
+                        offset: frame.offset,
+                        is_alt: frame.is_alt,
+                    },
+                });
+            }
+            let Some(search_panel) = search_panel else {
+                return false;
+            };
             let result = renderer.render(
-                rows,
-                renderer::CursorCtx {
-                    pos: (cursor.x, cursor.y),
-                    visible: effective_cursor,
-                    shape: cursor_shape,
-                    focused: self.focused,
-                },
-                version,
-                renderer::HighlightCtx {
-                    selection: selection_view,
-                    search: search_view.as_deref(),
-                    links: link_hints.as_ref(),
-                    prompts: prompt_marks.as_ref(),
+                &mut views,
+                renderer::PaneChrome {
+                    dividers: &divider_rects,
+                    dim: pane_dim,
+                    focus_border: pane_focus_border,
+                    zoomed: pane_zoomed,
                 },
                 renderer::ScrollCtx {
                     window,
-                    ui: &mut tab.scrollbar,
-                    total,
-                    visible,
-                    offset,
-                    is_alt,
+                    pane_zoomed,
                     tabs: &labels,
                     background_tabs: &background_labels,
                     active_tab: active_foreground,
@@ -257,8 +314,8 @@ impl App {
                     config: &mut self.config,
                     logs: &mut self.logs,
                     log_buffer: &self.log_buffer,
-                    search: &mut tab.search,
-                    input_notice: tab.input_notice.as_deref(),
+                    search: search_panel,
+                    input_notice,
                     update_notice: update_notice.as_ref(),
                     confirm_close: self.confirm_close.as_ref(),
                     prompt_hover: (self.confirm_close.is_none())
@@ -301,10 +358,22 @@ impl App {
         if output.presented
             && let Some(tab) = self.tabs.get_mut(active)
         {
-            tab.visual_dirty = false;
-            if let Some(t) = tab.last_output.take() {
-                let elapsed = t.elapsed();
-                crate::perf::tab_duration(tab.id, crate::perf::TabMetric::OutputPresent, elapsed);
+            for frame in &frames {
+                if held.contains(&frame.id) {
+                    continue;
+                }
+                let Some(pane) = tab.pane_mut(frame.id) else {
+                    continue;
+                };
+                pane.visual_dirty = false;
+                if let Some(t) = pane.last_output.take() {
+                    let elapsed = t.elapsed();
+                    crate::perf::tab_duration(
+                        pane.id,
+                        crate::perf::TabMetric::OutputPresent,
+                        elapsed,
+                    );
+                }
             }
         }
 
@@ -355,9 +424,9 @@ impl App {
             self.update_link_cursor();
         }
 
-        if let Some(target) = output.scroll_to
-            && let Some(tab) = self.active_tab_mut()
-            && tab.terminal.scroll_to_offset(target)
+        if let Some((pane_id, target)) = output.scroll_to
+            && let Some(pane) = self.active_tab_mut().and_then(|tab| tab.pane_mut(pane_id))
+            && pane.terminal.scroll_to_offset(target)
             && let Some(w) = self.window.as_ref()
         {
             w.request_redraw();

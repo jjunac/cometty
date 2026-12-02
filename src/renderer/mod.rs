@@ -6,6 +6,7 @@ mod frame;
 mod gpu_tests;
 mod log_ui;
 mod overlay;
+mod pane_slot;
 mod search_ui;
 mod settings_ui;
 mod tabbar_ui;
@@ -15,13 +16,16 @@ pub(crate) mod update_ui;
 
 use background::{BG_SHADER, BgVertex};
 
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
-use cosmic_text::{Buffer, Metrics, Wrap};
+use cosmic_text::Metrics;
+#[cfg(test)]
+use cosmic_text::{Buffer, Wrap};
 use glyphon::{
     Cache, FontSystem, Resolution, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer,
     Viewport,
@@ -159,11 +163,6 @@ fn terminal_ime_step(
 /// Grouped so `render` stays under the clippy arg limit.
 pub struct ScrollCtx<'a> {
     pub window: &'a winit::window::Window,
-    pub ui: &'a mut crate::scrollbar::ScrollbarUi,
-    pub total: usize,
-    pub visible: usize,
-    pub offset: usize,
-    pub is_alt: bool,
     /// Foreground tabs only (the main strip).
     pub tabs: &'a [crate::tabbar::TabLabel],
     /// Parked tabs shown by the tray popover.
@@ -192,8 +191,54 @@ pub struct ScrollCtx<'a> {
     pub update_notice: Option<&'a crate::update::state::UpdateNotice>,
     /// Active close-confirmation modal (drawn by `confirm_ui`); `None` hides it.
     pub confirm_close: Option<&'a crate::app::confirm::ConfirmClose>,
-    /// Hovered prompt indicator in the left gutter (passive tooltip); `None` hides it.
-    pub prompt_hover: Option<crate::prompt::PromptGutterHover>,
+    /// A pane of this tab is zoomed: show the "Zoomed" badge.
+    pub pane_zoomed: bool,
+    /// Hovered prompt indicator in the left gutter (passive tooltip) and the
+    /// rect of the pane it belongs to; `None` hides it.
+    pub prompt_hover: Option<(crate::prompt::PromptGutterHover, crate::panes::Rect)>,
+}
+
+/// Scrollbar inputs for one pane.
+pub struct PaneScroll<'a> {
+    pub ui: &'a mut crate::scrollbar::ScrollbarUi,
+    pub total: usize,
+    pub visible: usize,
+    pub offset: usize,
+    pub is_alt: bool,
+}
+
+/// Everything [`Renderer::render`] needs to draw one pane: where it goes,
+/// what it shows, and how it is highlighted. A frame draws every visible pane
+/// of the active tab; the renderer keeps shaped text and background geometry
+/// per `id`, so only panes whose `version` moved are reshaped.
+pub struct PaneView<'a> {
+    /// Session-unique pane ID (the key of the renderer's per-pane caches).
+    pub id: u64,
+    /// The pane's rectangle in device pixels, including its prompt gutter.
+    pub rect: crate::panes::Rect,
+    /// Snapshot of the pane's visible rows.
+    pub rows: &'a [Vec<Cell>],
+    pub version: u64,
+    pub cursor: CursorCtx,
+    pub highlights: HighlightCtx<'a>,
+    /// This pane receives keyboard input.
+    pub focused: bool,
+    /// Something in this pane wanted attention while it was unseen.
+    pub attention: bool,
+    pub scroll: PaneScroll<'a>,
+}
+
+/// Pane dividers and decoration for one frame.
+pub struct PaneChrome<'a> {
+    /// Divider strips between panes (empty for a single pane).
+    pub dividers: &'a [crate::panes::Rect],
+    /// Unfocused-pane dimming, `0.0..=1.0` (ignored for a single pane).
+    pub dim: f32,
+    /// Outline the focused pane.
+    pub focus_border: bool,
+    /// The one visible pane is a zoomed split (outlined and badged so the
+    /// hidden panes are not forgotten).
+    pub zoomed: bool,
 }
 
 /// Highlight inputs for [`Renderer::render`]: text selection + find
@@ -225,7 +270,8 @@ pub struct CursorCtx {
 pub struct RenderOutput {
     /// True only after a frame was actually submitted and presented.
     pub presented: bool,
-    pub scroll_to: Option<usize>,
+    /// Scrollbar interaction this frame: the pane and its new scroll offset.
+    pub scroll_to: Option<(u64, usize)>,
     pub selected_tab: Option<u64>,
     pub close_tab: Option<u64>,
     /// Move this foreground tab into the background tray (strip `↓`).
@@ -253,15 +299,19 @@ pub struct RenderOutput {
     pub retry_after: Option<Duration>,
 }
 
-/// All inputs baked into glyphon's prepared instances. The revision belongs
-/// to the shared shaped buffer, not a tab's (possibly equal) grid counter.
+/// All inputs baked into glyphon's prepared instances for one pane. The
+/// revision belongs to the pane's shaped buffer, not its grid counter; the
+/// frame's keys (one per pane, in draw order) are compared as a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PreparedTextKey {
+    id: u64,
     revision: u64,
     width: u32,
     height: u32,
     left: u32,
     top: u32,
+    right: u32,
+    bottom: u32,
     default_color: glyphon::Color,
 }
 
@@ -276,12 +326,20 @@ pub struct Renderer {
     viewport: Viewport,
     atlas: TextAtlas,
     text_renderer: TextRenderer,
-    buffer: Buffer,
     bg_pipeline: wgpu::RenderPipeline,
-    bg_vertex_buf: wgpu::Buffer,
-    bg_vertex_capacity: usize,
-    /// Retained cell quads plus this frame's cursor (see `background`).
-    bg: background::BgGeometry,
+    /// Per-pane shaped text, retained background geometry, and vertex
+    /// buffers, keyed by pane ID (see [`pane_slot::PaneSlot`]).
+    slots: HashMap<u64, pane_slot::PaneSlot>,
+    /// Frame counter stamping each slot's last use, for bounded eviction.
+    frame_no: u64,
+    /// Slot IDs and vertex counts drawn this frame, in pane order.
+    pane_draws: Vec<(u64, u32)>,
+    /// Dividers and borders (small, shared by all panes) and what the GPU
+    /// buffer last received.
+    chrome_buf: wgpu::Buffer,
+    chrome_capacity: usize,
+    chrome_verts: Vec<BgVertex>,
+    chrome_uploaded: Vec<BgVertex>,
     theme: Theme,
     user_config: Config,
     base_font_size: f32,
@@ -303,7 +361,6 @@ pub struct Renderer {
     /// Painted close-confirmation modal rects (logical points) from the last pass.
     confirm_close_rects: confirm_ui::ConfirmRects,
     tabbar_ui: tabbar_ui::TabbarUi,
-    last_grid_version: u64,
     /// Cached "terminal forced window IME on" state (see
     /// [`Self::ensure_terminal_ime`]). Cleared while egui owns a text field
     /// or the settings panel, so the hand-off re-asserts when control
@@ -315,14 +372,11 @@ pub struct Renderer {
     /// Natural-advance cache for fixed-cell normalization (see
     /// `renderer::text::AdvanceCache`); cleared when family/size changes.
     advance_cache: text::AdvanceCache,
-    /// Per-row text hashes for the last shaped frame (see
-    /// `renderer::text::diff_rows`): typing re-shapes only changed lines.
-    /// Cleared with `last_grid_version` whenever metrics/theme/size change
-    /// (a hash hit is only valid under identical shaping inputs); kept
-    /// across `invalidate()` so content-identical frames skip layout.
-    shaped_hashes: Vec<u64>,
-    text_revision: u64,
-    prepared_text: Option<PreparedTextKey>,
+    /// Keys of the glyph instances last prepared, one per pane in draw
+    /// order (`None` = nothing valid is prepared).
+    prepared_text: Option<Vec<PreparedTextKey>>,
+    /// Scratch for this frame's keys, reused to avoid a per-frame allocation.
+    text_keys: Vec<PreparedTextKey>,
     /// Last slow-frame log (see `slow_log_due`): rate-limits the
     /// debug probes so a sustained slowdown can't flood the log panel.
     last_slow_log: Option<Instant>,
@@ -433,10 +487,6 @@ impl Renderer {
         let mut atlas = TextAtlas::new(&device, &queue, &cache, format);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, MultisampleState::default(), None);
-        let metrics = Metrics::new(font_size, line_height);
-        let mut buffer = Buffer::new(&mut font_system, metrics);
-        buffer.set_wrap(Wrap::None);
-        buffer.set_size(Some(clamped_w as f32), Some(clamped_h as f32));
         // Fixed-cell advances come from per-span `letter_spacing` (see
         // `renderer::text`); `monospace_width` rounding stays off.
 
@@ -475,13 +525,8 @@ impl Renderer {
             cache: None,
         });
 
-        let bg_vertex_capacity = 1024;
-        let bg_vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bg verts"),
-            size: (bg_vertex_capacity * std::mem::size_of::<BgVertex>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let chrome_capacity = CHROME_VERTEX_CAPACITY;
+        let chrome_buf = pane_slot::new_vertex_buffer(&device, chrome_capacity);
 
         let egui_ctx = egui::Context::default();
         egui_ctx.set_visuals(theme.to_egui_visuals());
@@ -510,11 +555,14 @@ impl Renderer {
             viewport,
             atlas,
             text_renderer,
-            buffer,
             bg_pipeline,
-            bg_vertex_buf,
-            bg_vertex_capacity,
-            bg: background::BgGeometry::default(),
+            slots: HashMap::new(),
+            frame_no: 0,
+            pane_draws: Vec::new(),
+            chrome_buf,
+            chrome_capacity,
+            chrome_verts: Vec::new(),
+            chrome_uploaded: Vec::new(),
             theme,
             user_config: user_config.clone(),
             base_font_size,
@@ -532,17 +580,13 @@ impl Renderer {
             update_notice_rects: update_ui::NoticeRects::default(),
             confirm_close_rects: confirm_ui::ConfirmRects::default(),
             tabbar_ui: tabbar_ui::TabbarUi::default(),
-            last_grid_version: u64::MAX,
             ime_terminal_enabled: false,
             egui_ctx,
             egui_state,
             egui_renderer,
             advance_cache: text::AdvanceCache::new(),
-            // Empty: the first render takes the full path below, which
-            // fills it; every config change clears it for the same reason.
-            shaped_hashes: Vec::new(),
-            text_revision: 0,
             prepared_text: None,
+            text_keys: Vec::new(),
             last_slow_log: None,
             surface_failures: 0,
             device_lost,
@@ -571,9 +615,8 @@ impl Renderer {
             );
             self.theme = theme;
             self.egui_ctx.set_visuals(theme.to_egui_visuals());
-            self.last_grid_version = u64::MAX;
             // Span colors changed: hashes would falsely hit.
-            self.shaped_hashes.clear();
+            self.reset_shaping();
         }
     }
 
@@ -599,8 +642,7 @@ impl Renderer {
         self.advance_cache.clear();
         self.font_system.shape_run_cache.clear();
         // Metrics feed every span's advance: hashes would falsely hit.
-        self.shaped_hashes.clear();
-        self.last_grid_version = u64::MAX;
+        self.reset_shaping();
     }
 
     /// Update the live logical font size (session zoom). Re-derives scaled cell
@@ -624,8 +666,7 @@ impl Renderer {
         self.cell_width = cell_width;
         self.advance_cache.clear();
         self.font_system.shape_run_cache.clear();
-        self.shaped_hashes.clear();
-        self.last_grid_version = u64::MAX;
+        self.reset_shaping();
         true
     }
 
@@ -706,8 +747,7 @@ impl Renderer {
         self.advance_cache.clear();
         self.font_system.shape_run_cache.clear();
         // Metrics feed every span's advance: hashes would falsely hit.
-        self.shaped_hashes.clear();
-        self.last_grid_version = u64::MAX;
+        self.reset_shaping();
         true
     }
 
@@ -716,12 +756,17 @@ impl Renderer {
         self.height = height.max(1);
         // CPU layout changes immediately. The glyphon uniform upload waits
         // until acquisition succeeds, so resize/restore failures cannot queue
-        // unsubmitted writes outside the frame cleanup boundary.
-        self.buffer
-            .set_size(Some(self.width as f32), Some(self.height as f32));
-        // A new size can reflow layout: hashes would falsely hit.
-        self.shaped_hashes.clear();
-        self.last_grid_version = u64::MAX;
+        // unsubmitted writes outside the frame cleanup boundary. Each pane's
+        // buffer is resized from its own rect at the next frame.
+        self.reset_shaping();
+    }
+
+    /// No shaped row hash may be trusted: metrics, theme, scale, or size
+    /// changed, so every pane reshapes on its next frame.
+    fn reset_shaping(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.reset_shaping();
+        }
     }
 
     /// Resize the surface. `fullscreen` marks a drawable that covers the
@@ -759,15 +804,6 @@ impl Renderer {
         self.update_viewport(surf_w, surf_h);
     }
 
-    pub fn cols_for_width(&self, width: u32) -> usize {
-        let term_w = (width as f32 - self.prompt_gutter_px()).max(1.0);
-        ((term_w / self.cell_width).floor() as usize).max(1)
-    }
-
-    pub fn rows_for_height(&self, height: u32) -> usize {
-        ((height as f32 / self.line_height).floor() as usize).max(1)
-    }
-
     /// Current DPI scale factor (for tab-bar / grid-size math in `App`).
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
@@ -788,44 +824,28 @@ impl Renderer {
     /// Required on tab switch: two tabs can share a version counter while
     /// holding different content.
     pub fn invalidate(&mut self) {
-        self.last_grid_version = u64::MAX;
-        self.bg.invalidate();
+        for slot in self.slots.values_mut() {
+            slot.invalidate();
+        }
     }
 
-    /// Rows available to the terminal grid (window minus tab bar).
-    pub fn term_rows(&self, tab_count: usize) -> usize {
-        let h = (self.height as f32 - self.tab_bar_px(tab_count)).max(1.0) as u32;
-        self.rows_for_height(h)
-    }
-
-    /// Visible view row under physical `(x, y)` inside the left prompt gutter,
-    /// or `None` when outside the gutter or when the gutter is disabled.
-    pub fn prompt_gutter_row_at(&self, x: f32, y: f32, tab_count: usize) -> Option<usize> {
+    /// Map physical pixels to a visible `(col, row)` cell of the pane that
+    /// occupies `rect` and shows a `cols` x `rows` grid. `None` outside it
+    /// (including its prompt gutter).
+    pub fn cell_in_pane(
+        &self,
+        rect: crate::panes::Rect,
+        (cols, rows): (usize, usize),
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, usize)> {
         let gutter = self.prompt_gutter_px();
-        if gutter <= 0.0 || !x.is_finite() || !y.is_finite() || x < 0.0 || x >= gutter {
+        if x < rect.x as f32 + gutter || y < rect.y as f32 {
             return None;
         }
-        let tab_bar = self.tab_bar_px(tab_count);
-        if y < tab_bar || !self.line_height.is_finite() || self.line_height <= 0.0 {
-            return None;
-        }
-        let row = ((y - tab_bar) / self.line_height).floor() as usize;
-        (row < self.term_rows(tab_count)).then_some(row)
-    }
-
-    /// Map physical pixels to a visible `(col, row)` cell in the terminal
-    /// area. Returns `None` on the tab bar, left gutter, or outside the grid.
-    pub fn cell_at_pos(&self, x: f32, y: f32, tab_count: usize) -> Option<(usize, usize)> {
-        let tab_bar = self.tab_bar_px(tab_count);
-        let gutter = self.prompt_gutter_px();
-        if y < tab_bar || x < gutter {
-            return None;
-        }
-        let cols = self.cols_for_width(self.width);
-        let rows = self.term_rows(tab_count);
         crate::selection::cell_at_pos(
-            x - gutter,
-            y - tab_bar,
+            x - rect.x as f32 - gutter,
+            y - rect.y as f32,
             self.cell_width,
             self.line_height,
             cols,
@@ -833,36 +853,64 @@ impl Renderer {
         )
     }
 
-    /// Like [`Self::cell_at_pos`], clamping out-of-bounds positions (tab bar,
-    /// gutter, margins) to the nearest grid edge.
-    pub fn cell_at_pos_clamped(&self, x: f32, y: f32, tab_count: usize) -> Option<(usize, usize)> {
-        let tab_bar = self.tab_bar_px(tab_count);
+    /// Like [`Self::cell_in_pane`], clamping to the pane's nearest edge cell.
+    pub fn cell_in_pane_clamped(
+        &self,
+        rect: crate::panes::Rect,
+        (cols, rows): (usize, usize),
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, usize)> {
         let gutter = self.prompt_gutter_px();
-        let cols = self.cols_for_width(self.width);
-        let rows = self.term_rows(tab_count);
         crate::selection::cell_at_pos_clamped(
-            x - gutter,
-            y - tab_bar,
+            x - rect.x as f32 - gutter,
+            y - rect.y as f32,
             self.cell_width,
             self.line_height,
             cols,
             rows,
         )
+    }
+
+    /// Visible view row under physical `(x, y)` inside the prompt gutter of
+    /// the pane at `rect` showing `rows` rows.
+    pub fn prompt_gutter_row_in(
+        &self,
+        rect: crate::panes::Rect,
+        rows: usize,
+        x: f32,
+        y: f32,
+    ) -> Option<usize> {
+        let gutter = self.prompt_gutter_px();
+        if gutter <= 0.0 || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let (left, top) = (rect.x as f32, rect.y as f32);
+        if x < left || x >= left + gutter || y < top {
+            return None;
+        }
+        if !self.line_height.is_finite() || self.line_height <= 0.0 {
+            return None;
+        }
+        let row = ((y - top) / self.line_height).floor() as usize;
+        (row < rows).then_some(row)
+    }
+
+    /// True when physical `x` is on the scrollbar strip at the right edge of
+    /// the pane at `rect`.
+    pub fn over_scrollbar_in(&self, rect: crate::panes::Rect, x_phys: f32) -> bool {
+        let scale = self.scale_factor.max(1.0);
+        let (left, right) = (rect.x as f32 / scale, rect.right() as f32 / scale);
+        let x = x_phys / scale;
+        x >= left
+            && x < right
+            && crate::scrollbar::hit_test(x - left, right - left, &self.user_config.scrollbar)
     }
 
     /// True when physical `y` falls on the tab-bar chrome (never when the
     /// bar is hidden, e.g. a single tab off macOS).
     pub fn over_tab_bar(&self, y_phys: f32, tab_count: usize) -> bool {
         y_phys.is_finite() && y_phys < self.tab_bar_px(tab_count)
-    }
-
-    /// True when physical `x` falls on the overlay scrollbar strip.
-    /// Callers use this (not egui's `consumed` flag) to decide whether a
-    /// press belongs to scrollbar chrome or terminal selection.
-    pub fn over_scrollbar(&self, x_phys: f32) -> bool {
-        let scale = self.scale_factor.max(1.0);
-        let screen_w_pts = self.width as f32 / scale;
-        crate::scrollbar::hit_test(x_phys / scale, screen_w_pts, &self.user_config.scrollbar)
     }
 
     /// True when physical `(x, y)` falls on the painted find bar (only
@@ -954,17 +1002,16 @@ impl Renderer {
     /// Thin orchestrator: rebuild text on version change, paint bg +
     /// overlay, then submit the frame. Heavy lifting lives in
     /// `text` / `background` / `overlay`.
+    /// Draw one frame: every pane of the active tab in its own rectangle,
+    /// the dividers between them, and the egui chrome.
     pub fn render(
         &mut self,
-        grid_rows: &[Vec<Cell>],
-        cursor: CursorCtx,
-        grid_version: u64,
-        highlights: HighlightCtx<'_>,
+        panes: &mut [PaneView<'_>],
+        chrome: PaneChrome<'_>,
         scroll: ScrollCtx<'_>,
     ) -> anyhow::Result<RenderOutput> {
         let mut result = frame::run(self, |renderer, frame| {
-            let result =
-                renderer.render_frame(grid_rows, cursor, grid_version, highlights, scroll, frame);
+            let result = renderer.render_frame(panes, &chrome, scroll, frame);
             if result.is_err() {
                 // An error can leave atlas/instance state partially replaced.
                 renderer.prepared_text = None;
@@ -982,37 +1029,89 @@ impl Renderer {
         result
     }
 
+    /// Theme a pane is shaped and painted under: the session theme, dimmed
+    /// for unfocused panes of a split tab.
+    fn pane_theme(&self, focused: bool, dim: f32) -> Theme {
+        if focused || dim <= 0.0 {
+            self.theme
+        } else {
+            self.theme.with_pane_dim(dim)
+        }
+    }
+
+    /// Create `id`'s slot on first use.
+    fn ensure_slot(&mut self, id: u64, theme: Theme) {
+        let metrics = Metrics::new(self.font_size, self.line_height);
+        let (device, font_system) = (&self.device, &mut self.font_system);
+        self.slots
+            .entry(id)
+            .or_insert_with(|| pane_slot::PaneSlot::new(device, font_system, metrics, theme));
+    }
+
+    /// Keep the most recently used slots of panes that were not drawn this
+    /// frame (a quick tab switch back reuses their shaped rows) and drop the
+    /// rest, so memory follows what the user can reach, not what ever existed.
+    fn evict_idle_slots(&mut self) {
+        let frame = self.frame_no;
+        let mut idle: Vec<(u64, u64)> = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.last_used != frame)
+            .map(|(id, slot)| (slot.last_used, *id))
+            .collect();
+        if idle.len() <= MAX_IDLE_SLOTS {
+            return;
+        }
+        idle.sort_unstable();
+        let drop = idle.len() - MAX_IDLE_SLOTS;
+        for (_, id) in idle.into_iter().take(drop) {
+            self.slots.remove(&id);
+        }
+    }
+
     fn render_frame(
         &mut self,
-        grid_rows: &[Vec<Cell>],
-        cursor: CursorCtx,
-        grid_version: u64,
-        highlights: HighlightCtx<'_>,
+        panes: &mut [PaneView<'_>],
+        chrome: &PaneChrome<'_>,
         scroll: ScrollCtx<'_>,
         frame_uploads: &mut frame::Frame,
     ) -> anyhow::Result<RenderOutput> {
         // Latency probe: per-keystroke reshape + submit cost. Slow-only,
         // rate-limited debug logs; the fast path stays silent.
         let render_start = Instant::now();
-        let rebuild_elapsed = if grid_version != self.last_grid_version {
-            let _timing = crate::perf::measure(crate::perf::Metric::Rebuild);
-            let rebuild_start = Instant::now();
-            if self.rebuild_buffer(grid_rows) {
-                self.text_revision = self.text_revision.wrapping_add(1);
+        let dim = if panes.len() > 1 { chrome.dim } else { 0.0 };
+        let gutter = self.prompt_gutter_px();
+        self.frame_no = self.frame_no.wrapping_add(1);
+        let rebuild_start = Instant::now();
+        for view in panes.iter() {
+            let theme = self.pane_theme(view.focused, dim);
+            self.ensure_slot(view.id, theme);
+            let size = pane_text_size(view.rect, gutter);
+            let frame_no = self.frame_no;
+            let Some(slot) = self.slots.get_mut(&view.id) else {
+                continue;
+            };
+            slot.last_used = frame_no;
+            // A new theme (focus change) or size can reflow layout: hashes
+            // would falsely hit.
+            if slot.theme != theme || slot.size != size {
+                slot.theme = theme;
+                slot.size = size;
+                slot.reset_shaping();
             }
-            let rebuild_elapsed = rebuild_start.elapsed();
-            if rebuild_elapsed >= Duration::from_millis(8)
-                && slow_log_due(&mut self.last_slow_log, Instant::now())
-            {
-                log::debug!("slow text rebuild {rebuild_elapsed:?}");
+            if view.version != slot.last_version {
+                let _timing = crate::perf::measure(crate::perf::Metric::Rebuild);
+                self.rebuild_pane_text(view.id, view.version, view.rows);
             }
-            self.last_grid_version = grid_version;
-            rebuild_elapsed
-        } else {
-            Duration::ZERO
-        };
+        }
+        self.evict_idle_slots();
+        let rebuild_elapsed = rebuild_start.elapsed();
+        if rebuild_elapsed >= Duration::from_millis(8)
+            && slow_log_due(&mut self.last_slow_log, Instant::now())
+        {
+            log::debug!("slow text rebuild {rebuild_elapsed:?}");
+        }
 
-        let tab_count = scroll.total_tabs;
         let overlay_start = Instant::now();
         let overlay_timing = crate::perf::measure(crate::perf::Metric::Overlay);
         let overlay::OverlayOutput {
@@ -1033,7 +1132,7 @@ impl Renderer {
             screen_descriptor,
             textures_delta,
             egui_repaint_delay,
-        } = self.paint_overlay(scroll);
+        } = self.paint_overlay(panes, scroll);
         drop(overlay_timing);
         let overlay_elapsed = overlay_start.elapsed();
 
@@ -1107,7 +1206,8 @@ impl Renderer {
 
         let bg_start = Instant::now();
         let bg_timing = crate::perf::measure(crate::perf::Metric::Background);
-        let Some(vert_count) = frame_uploads.upload(self, |renderer| {
+        let panes_ro: &[PaneView<'_>] = panes;
+        let Some(()) = frame_uploads.upload(self, |renderer| {
             renderer.viewport.update(
                 &renderer.queue,
                 Resolution {
@@ -1115,7 +1215,7 @@ impl Renderer {
                     height: renderer.height,
                 },
             );
-            renderer.paint_bg(grid_rows, grid_version, &cursor, &highlights, tab_count)
+            renderer.paint_panes(panes_ro, chrome, dim);
         }) else {
             out.egui_repaint_delay = Duration::MAX;
             return Ok(out);
@@ -1123,17 +1223,28 @@ impl Renderer {
         drop(bg_timing);
         let bg_elapsed = bg_start.elapsed();
 
-        let left = self.prompt_gutter_px();
-        let top = self.tab_bar_px(tab_count);
-        let key = PreparedTextKey {
-            revision: self.text_revision,
-            width: self.width,
-            height: self.height,
-            left: left.to_bits(),
-            top: top.to_bits(),
-            default_color: self.theme.foreground.as_glyphon_color(),
-        };
-        let prepare_elapsed = if self.prepared_text != Some(key) {
+        // One key per pane, in draw order. Changing any pane's shaped text,
+        // rectangle, or the surface re-prepares every glyph instance (they
+        // share one prepare call and one atlas).
+        let mut keys = std::mem::take(&mut self.text_keys);
+        keys.clear();
+        for view in panes_ro {
+            let Some(slot) = self.slots.get(&view.id) else {
+                continue;
+            };
+            keys.push(PreparedTextKey {
+                id: view.id,
+                revision: slot.revision,
+                width: self.width,
+                height: self.height,
+                left: (view.rect.x as f32 + gutter).to_bits(),
+                top: (view.rect.y as f32).to_bits(),
+                right: view.rect.right(),
+                bottom: view.rect.bottom(),
+                default_color: slot.theme.foreground.as_glyphon_color(),
+            });
+        }
+        let prepare_elapsed = if self.prepared_text.as_deref() != Some(keys.as_slice()) {
             // This atlas is private to this one TextRenderer. Keep the last
             // preparation's glyphs pinned for every reuse frame; only unpin
             // immediately before replacing ALL instances. No atlas writes or
@@ -1146,26 +1257,33 @@ impl Renderer {
             let prepare_start = Instant::now();
             let _timing = crate::perf::measure(crate::perf::Metric::Prepare);
             let Some(prepared) = frame_uploads.upload(self, |renderer| {
+                let areas: Vec<TextArea<'_>> = panes_ro
+                    .iter()
+                    .filter_map(|view| {
+                        let slot = renderer.slots.get(&view.id)?;
+                        Some(TextArea {
+                            buffer: &slot.buffer,
+                            left: view.rect.x as f32 + gutter,
+                            top: view.rect.y as f32,
+                            scale: 1.0,
+                            bounds: TextBounds {
+                                left: view.rect.x as i32,
+                                top: view.rect.y as i32,
+                                right: view.rect.right() as i32,
+                                bottom: view.rect.bottom() as i32,
+                            },
+                            default_color: slot.theme.foreground.as_glyphon_color(),
+                            custom_glyphs: &[],
+                        })
+                    })
+                    .collect();
                 renderer.text_renderer.prepare(
                     &renderer.device,
                     &renderer.queue,
                     &mut renderer.font_system,
                     &mut renderer.atlas,
                     &renderer.viewport,
-                    [TextArea {
-                        buffer: &renderer.buffer,
-                        left,
-                        top,
-                        scale: 1.0,
-                        bounds: TextBounds {
-                            left: left as i32,
-                            top: 0,
-                            right: renderer.width as i32,
-                            bottom: renderer.height as i32,
-                        },
-                        default_color: key.default_color,
-                        custom_glyphs: &[],
-                    }],
+                    areas,
                     &mut renderer.swash_cache,
                 )
             }) else {
@@ -1173,12 +1291,13 @@ impl Renderer {
                 return Ok(out);
             };
             prepared?;
-            self.prepared_text = Some(key);
+            self.prepared_text = Some(keys.clone());
             prepare_start.elapsed()
         } else {
             crate::perf::add(crate::perf::Metric::PrepareReuse, 1);
             Duration::ZERO
         };
+        self.text_keys = keys;
 
         let encode_start = Instant::now();
         let encode_timing = crate::perf::measure(crate::perf::Metric::EncodeSubmit);
@@ -1222,10 +1341,22 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if vert_count > 0 {
-                pass.set_pipeline(&self.bg_pipeline);
-                pass.set_vertex_buffer(0, self.bg_vertex_buf.slice(..));
-                pass.draw(0..vert_count as u32, 0..1);
+            // Pane backgrounds, then dividers/borders over them; text and
+            // the egui chrome draw above both.
+            pass.set_pipeline(&self.bg_pipeline);
+            for &(id, count) in &self.pane_draws {
+                if count == 0 {
+                    continue;
+                }
+                let Some(slot) = self.slots.get(&id) else {
+                    continue;
+                };
+                pass.set_vertex_buffer(0, slot.vertex_buf.slice(..));
+                pass.draw(0..count, 0..1);
+            }
+            if !self.chrome_uploaded.is_empty() {
+                pass.set_vertex_buffer(0, self.chrome_buf.slice(..));
+                pass.draw(0..self.chrome_uploaded.len() as u32, 0..1);
             }
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)?;
@@ -1264,6 +1395,16 @@ impl Renderer {
     }
 }
 
+/// Idle (undrawn) pane slots kept for a quick tab switch back.
+const MAX_IDLE_SLOTS: usize = 4;
+/// Initial vertex capacity of the shared divider/border buffer.
+const CHROME_VERTEX_CAPACITY: usize = 1024;
+
+/// Text layout size for a pane: its rect minus the left prompt gutter.
+fn pane_text_size(rect: crate::panes::Rect, gutter: f32) -> (u32, u32) {
+    ((rect.w as f32 - gutter).max(1.0) as u32, rect.h.max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1272,11 +1413,14 @@ mod tests {
     #[test]
     fn prepared_text_key_ignores_grid_counters_and_tracks_baked_inputs() {
         let key = PreparedTextKey {
+            id: 1,
             revision: 1,
             width: 800,
             height: 600,
             left: 6.0_f32.to_bits(),
             top: 38.0_f32.to_bits(),
+            right: 800,
+            bottom: 600,
             default_color: glyphon::Color::rgb(255, 255, 255),
         };
         let prepared = Some(key);
@@ -1294,7 +1438,10 @@ mod tests {
         );
         assert_eq!(prepared, Some(key));
         for changed in [
+            PreparedTextKey { id: 2, ..key },
             PreparedTextKey { revision: 2, ..key },
+            PreparedTextKey { right: 400, ..key },
+            PreparedTextKey { bottom: 300, ..key },
             PreparedTextKey { width: 801, ..key },
             PreparedTextKey { height: 601, ..key },
             PreparedTextKey {

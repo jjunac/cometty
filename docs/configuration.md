@@ -147,6 +147,8 @@ Super/Windows key elsewhere. The default shortcuts are listed in the
 | --- | --- | --- |
 | `input.copy_key`, `input.paste_key` | `"c"`, `"v"` | Copy/paste shortcut letters |
 | `input.new_tab_key`, `input.close_tab_key`, `input.search_key` | `"t"`, `"w"`, `"f"` | New-tab/close-tab/search shortcut letters |
+| `input.split_key` | `"d"` | Split shortcut letter (`Cmd+<key>` right, `Cmd+Shift+<key>` down) |
+| `input.panes_super`, `input.panes_ctrl_shift` | `true`, `true` (second is `false` on macOS) | Enable the `Cmd` / `Ctrl+Shift` pane shortcuts: split, focus, resize, zoom, equalize. In a single-pane tab only the split keys are taken; the rest reach the shell (see [usage](usage.md#split-panes)) |
 | `input.background_key` | `"b"` | Park/unpark and peek background tab shortcut letter |
 | `input.copy_ctrl_shift`, `input.paste_ctrl_shift` | `true`, `true` | Enable Ctrl+Shift copy/paste |
 | `input.copy_super`, `input.paste_super` | `true`, `true` | Enable Super copy/paste |
@@ -209,6 +211,19 @@ programs to set it but not read it. OSC 52 transfers are limited to 1 MiB of tex
 normal copy/paste is separate. An input-full/oversized-paste notice means that
 input was not sent; wait for the program to read and retry with a smaller paste.
 
+## Split panes
+
+| Section / key | Default | Meaning |
+| --- | --- | --- |
+| `panes.divider_width` | `1.0` | Divider thickness in logical points, `0`–`8`; `0` makes panes touch |
+| `panes.inactive_dim` | `0.35` | How far unfocused panes fade toward the background, `0.0`–`0.8` (applies to truecolor text too) |
+| `panes.focus_border` | `true` | Outline the focused pane (and the zoomed pane) |
+| `panes.resize_step` | `2` | Cells moved per keyboard resize step, `1`–`64` |
+| `panes.inherit_cwd` | `true` | A new split starts in the focused pane's working directory instead of `shell.cwd` |
+
+Invalid values are clamped when the file loads. Divider width changes resize
+panes immediately; the rest repaint.
+
 ## Session restore
 
 | Section / key | Default | Meaning |
@@ -226,7 +241,10 @@ restores tabs without them. While one cometty instance is running, other
 instances start fresh and do not change its saved session. The snapshot lives in
 `${XDG_STATE_HOME:-$HOME/.local/state}/cometty/session.toml`, and scrollback
 dumps in the owner-only `scrollback/` directory next to it; dumps are deleted
-once no snapshot references them.
+once no snapshot references them. Split tabs save their layout, the focused and
+zoomed pane, and one working directory and scrollback dump per pane (format
+version 2; version 1 files still load as single-pane tabs, but older builds do
+not read version 2).
 
 ## Logs
 

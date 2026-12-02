@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::config::TabbarConfig;
+use crate::pane_icon::{self, PaneIcon};
 use crate::progstatus::StatusSummary;
 use crate::tabbar::{
     self, AttentionMode, BackgroundTabLabel, BadgeKind, DragLayout, HoverAnchor, StripTarget,
@@ -88,6 +89,8 @@ struct MenuItem<'a> {
     shortcut: Option<&'a str>,
     enabled: bool,
     action: TabContextAction,
+    /// Glyph drawn in the left gutter; labels stay aligned either way.
+    icon: Option<PaneIcon>,
 }
 
 struct BackgroundRow<'a> {
@@ -888,9 +891,9 @@ impl TabbarUi {
     ) {
         let menu_w = tabbar::CONTEXT_MENU_WIDTH
             .min((view.width - 2.0 * tabbar::CONTEXT_MENU_MARGIN).max(120.0));
-        // 8 rows + 3 separators + vertical popup padding.
+        // 10 rows + 4 separators + vertical popup padding.
         let est_h =
-            8.0 * tabbar::CONTEXT_MENU_ROW_HEIGHT + 3.0 * tabbar::CONTEXT_MENU_SEP_HEIGHT + 16.0;
+            10.0 * tabbar::CONTEXT_MENU_ROW_HEIGHT + 4.0 * tabbar::CONTEXT_MENU_SEP_HEIGHT + 16.0;
         let anchor = tabbar::context_menu_pos(
             menu.pos,
             [view.width, view.screen_height],
@@ -921,6 +924,7 @@ impl TabbarUi {
                                 shortcut: None,
                                 enabled: true,
                                 action: TabContextAction::Duplicate(id),
+                                icon: None,
                             },
                             theme,
                             &font,
@@ -934,6 +938,36 @@ impl TabbarUi {
                                 shortcut: menu.park_shortcut.as_deref(),
                                 enabled: true,
                                 action: TabContextAction::Park(id),
+                                icon: None,
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_separator(ui, theme);
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "split-right",
+                                label: "Split Right",
+                                shortcut: None,
+                                enabled: menu.can_split_right,
+                                action: TabContextAction::SplitRight(id),
+                                icon: Some(PaneIcon::SplitRight),
+                            },
+                            theme,
+                            &font,
+                            out,
+                        );
+                        Self::paint_menu_item(
+                            ui,
+                            MenuItem {
+                                key: "split-down",
+                                label: "Split Down",
+                                shortcut: None,
+                                enabled: menu.can_split_down,
+                                action: TabContextAction::SplitDown(id),
+                                icon: Some(PaneIcon::SplitDown),
                             },
                             theme,
                             &font,
@@ -948,6 +982,7 @@ impl TabbarUi {
                                 shortcut: None,
                                 enabled: menu.can_move_left,
                                 action: TabContextAction::MoveLeft(id),
+                                icon: None,
                             },
                             theme,
                             &font,
@@ -961,6 +996,7 @@ impl TabbarUi {
                                 shortcut: None,
                                 enabled: menu.can_move_right,
                                 action: TabContextAction::MoveRight(id),
+                                icon: None,
                             },
                             theme,
                             &font,
@@ -975,6 +1011,7 @@ impl TabbarUi {
                                 shortcut: None,
                                 enabled: menu.has_path,
                                 action: TabContextAction::CopyPath(id),
+                                icon: None,
                             },
                             theme,
                             &font,
@@ -989,6 +1026,7 @@ impl TabbarUi {
                                 shortcut: None,
                                 enabled: true,
                                 action: TabContextAction::Close(id),
+                                icon: None,
                             },
                             theme,
                             &font,
@@ -1002,6 +1040,7 @@ impl TabbarUi {
                                 shortcut: None,
                                 enabled: menu.can_close_others,
                                 action: TabContextAction::CloseOthers(id),
+                                icon: None,
                             },
                             theme,
                             &font,
@@ -1015,6 +1054,7 @@ impl TabbarUi {
                                 shortcut: None,
                                 enabled: menu.can_close_right,
                                 action: TabContextAction::CloseToRight(id),
+                                icon: None,
                             },
                             theme,
                             &font,
@@ -1056,8 +1096,26 @@ impl TabbarUi {
         } else {
             fg.gamma_multiply(0.35)
         };
+        if let Some(icon) = item.icon {
+            let side = tabbar::CONTEXT_MENU_ICON_SIZE;
+            let origin = egui::pos2(rect.left() + 10.0, rect.center().y - side / 2.0);
+            let scale = side / pane_icon::GRID;
+            for [x0, y0, x1, y1] in icon.rects() {
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        origin + egui::vec2(x0 * scale, y0 * scale),
+                        origin + egui::vec2(x1 * scale, y1 * scale),
+                    ),
+                    0.0,
+                    text_color,
+                );
+            }
+        }
         painter.text(
-            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::pos2(
+                rect.left() + 10.0 + tabbar::CONTEXT_MENU_ICON_GUTTER,
+                rect.center().y,
+            ),
             egui::Align2::LEFT_CENTER,
             item.label,
             font.clone(),
@@ -2488,6 +2546,8 @@ mod tests {
             can_move_left: true,
             can_move_right: true,
             has_path: true,
+            can_split_right: true,
+            can_split_down: true,
             can_close_others: true,
             can_close_right: true,
             park_shortcut: Some("⌘B".into()),
@@ -2526,6 +2586,8 @@ mod tests {
         // Every enabled item emits its exact action with the stable tab ID.
         for (label, expected) in [
             ("Duplicate Tab", TabContextAction::Duplicate(target_id)),
+            ("Split Right", TabContextAction::SplitRight(target_id)),
+            ("Split Down", TabContextAction::SplitDown(target_id)),
             ("Send to Background", TabContextAction::Park(target_id)),
             ("Move Left", TabContextAction::MoveLeft(target_id)),
             ("Move Right", TabContextAction::MoveRight(target_id)),
@@ -2557,12 +2619,16 @@ mod tests {
             can_move_left: false,
             can_move_right: false,
             has_path: false,
+            can_split_right: false,
+            can_split_down: false,
             can_close_others: false,
             can_close_right: false,
             park_shortcut: None,
         });
         h.frame(Vec::new());
         for label in [
+            "Split Right",
+            "Split Down",
             "Move Left",
             "Move Right",
             "Copy Path",
@@ -2595,6 +2661,8 @@ mod tests {
             can_move_left: false,
             can_move_right: true,
             has_path: false,
+            can_split_right: true,
+            can_split_down: true,
             can_close_others: true,
             can_close_right: true,
             park_shortcut: None,
@@ -2633,13 +2701,15 @@ mod tests {
         // Right-clicking near the right/bottom edge of a compact window keeps
         // the painted menu inside the viewport.
         h.width = 360.0;
-        h.height = 300.0;
+        h.height = 340.0;
         h.context_menu = Some(TabContextMenuView {
             tab_id: 110,
-            pos: [350.0, 290.0],
+            pos: [350.0, 330.0],
             can_move_left: true,
             can_move_right: true,
             has_path: true,
+            can_split_right: true,
+            can_split_down: true,
             can_close_others: true,
             can_close_right: true,
             park_shortcut: None,

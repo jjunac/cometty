@@ -140,10 +140,17 @@ impl App {
                     .hit(row, col, 1)
             })
         });
-        let desired = if gutter_pointer || link_pointer {
-            CursorIcon::Pointer
-        } else {
-            CursorIcon::Default
+        // A divider (hovered or held) shows its resize cursor.
+        let resize = match (self.pane_drag, self.chrome_hover) {
+            (Some(drag), _) => Some(drag.axis),
+            (None, super::mouse::ChromeHover::Divider(axis)) => Some(axis),
+            _ => None,
+        };
+        let desired = match resize {
+            Some(crate::panes::Axis::Columns) => CursorIcon::ColResize,
+            Some(crate::panes::Axis::Rows) => CursorIcon::RowResize,
+            None if gutter_pointer || link_pointer => CursorIcon::Pointer,
+            None => CursorIcon::Default,
         };
         self.set_link_cursor_icon(desired);
     }

@@ -86,12 +86,12 @@ impl App {
     /// Writes are gated by `[clipboard] osc52` (`off` drops them), reads
     /// only work in `read-write` — a `?` request is how an app would
     /// exfiltrate the clipboard, so it is opt-in and logged at debug when
-    /// denied. Replies go to the tab that asked.
-    pub(crate) fn handle_clipboard_ops(&mut self, ops: Vec<(usize, ClipboardOp)>) {
+    /// denied. Replies go to the pane that asked.
+    pub(crate) fn handle_clipboard_ops(&mut self, ops: Vec<(usize, u64, ClipboardOp)>) {
         let write_ok = self.config.clipboard.allows_write();
         let read_ok = self.config.clipboard.allows_read();
         let mut denied_read_logged = false;
-        for (tab, op) in ops {
+        for (tab, pane, op) in ops {
             match op {
                 ClipboardOp::Set(text) => {
                     if write_ok {
@@ -127,8 +127,8 @@ impl App {
                         continue;
                     }
                     log::debug!("OSC 52 clipboard read reply ({} bytes)", text.len());
-                    if let Some(tab) = self.tabs.get_mut(tab) {
-                        tab.pty.write(crate::term::osc52_reply(&text));
+                    if let Some(pane) = self.tabs.get_mut(tab).and_then(|tab| tab.pane_mut(pane)) {
+                        pane.pty.write(crate::term::osc52_reply(&text));
                     }
                 }
             }

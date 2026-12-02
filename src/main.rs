@@ -8,6 +8,8 @@ mod logbuf;
 mod logging;
 #[cfg(target_os = "macos")]
 mod menu;
+mod pane_icon;
+mod panes;
 mod perf;
 #[cfg(test)]
 mod perf_bench;
@@ -532,9 +534,16 @@ impl ApplicationHandler<UserEvent> for App {
         // Spawns a check job when due; never blocks. Independent of visuals.
         self.service_update(now, SystemTime::now());
         let suspended = self.visuals_suspended();
+        // Every visible pane's synchronized-output hold has its own bounded
+        // deadline; the earliest one drives the wake.
         let (sync_repaint, sync_at) = self.active_tab_mut().map_or((false, None), |tab| {
-            let repaint = tab.sync.release_due(now);
-            (repaint, tab.sync.deadline())
+            let mut repaint = false;
+            let mut earliest = None;
+            for pane in &mut tab.panes {
+                repaint |= pane.sync.release_due(now);
+                earliest = app::scheduling::earlier(earliest, pane.sync.deadline());
+            }
+            (repaint, earliest)
         });
         if sync_repaint
             && !suspended

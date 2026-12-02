@@ -77,8 +77,9 @@ selects the file to read and save.
 - Click a tab to switch to it, its **×** (or `Cmd+W` on macOS / `Ctrl+Shift+W`
   on Linux) to close it, or **+** (or `Cmd+T` / `Ctrl+T`) to open a new tab.
 - Right-click any tab in the tab bar for tab actions: **Duplicate Tab** (opens a
-  new tab beside it in the same directory), **Send to Background**, **Move
-  Left** / **Move Right**, **Copy Path**, **Close Tab**, **Close Other Tabs**,
+  new tab beside it in the same directory), **Split Right** / **Split Down**
+  (split that tab's focused pane without switching to it), **Send to
+  Background**, **Move Left** / **Move Right**, **Copy Path**, **Close Tab**, **Close Other Tabs**,
   and **Close Tabs to the Right** (bulk closes affect foreground tabs only and
   leave parked background tabs untouched).
 - Drag a tab left or right to reorder it; hold near either edge of a crowded tab
@@ -121,6 +122,34 @@ that you want to keep alive without taking up a slot in the tab strip:
 - **Last visible tab:** Parking the only visible foreground tab opens a fresh
   shell prompt in the same working directory so the window always keeps one
   foreground tab. Parked tabs are saved with your session.
+
+### Split panes
+
+Split the focused pane with `Cmd+D` (right) or `Cmd+Shift+D` (down); off macOS
+use `Ctrl+Shift+D` and `Ctrl+Shift+Alt+D`. Each pane has its own shell,
+scrollback, selection, and find bar, and a new pane starts in the focused
+pane's working directory (`[panes] inherit_cwd`).
+
+- **Focus:** click a pane, or `Cmd+Alt+Arrow` (`Alt+Shift+Arrow`). The focused
+  pane is outlined and the others are dimmed (`[panes] inactive_dim`, `0.35` by
+  default).
+- **Resize:** drag a divider, or move the nearest divider with `Cmd+Ctrl+Arrow`
+  (`Ctrl+Alt+Shift+Arrow`) by `[panes] resize_step` cells. **Equalize Panes**
+  (`Cmd+Shift+E`) gives panes equal space. Panes never shrink below one cell.
+- **Zoom:** `Cmd+Shift+Enter` (`Ctrl+Shift+Enter`) makes the focused pane fill
+  the tab behind a "Zoomed" badge; the other panes keep running. Press it again,
+  split, or move focus to another pane to restore the layout.
+- **Close:** `Cmd+W` closes the focused pane, and closes the tab when it is the
+  last one. A pane whose shell exits closes by itself. Closing a pane or tab
+  with a running program in any pane asks first, per `[window] confirm_close`.
+- **Attention:** a bell or program result in a pane you are not typing in
+  outlines it in yellow until you focus it; the tab glows if it is not on screen.
+  A tab's badge counts program status across all its panes.
+- **Wheel and clicks:** the wheel scrolls the pane under the pointer without
+  moving focus; a click focuses the pane first, then acts there.
+
+A tab holds at most 16 panes. Splitting needs room for two panes of at least
+one cell each.
 
 ## Search, selection, and clickable links
 
@@ -251,6 +280,7 @@ file opening completely, set `[links] open_files = false`.
   [Configuration → Logs](configuration.md#logs).
 - On macOS, the menu bar exposes **Cometty** (About, Check for Updates…,
   Settings…, Services, Hide, Quit), **Shell** (New/Duplicate/Close Tab,
+  Split Pane Right/Down, Zoom Pane and Equalize Panes (with small layout icons),
   Background/Peek tab actions, bulk foreground closes, Close Window `Cmd+Shift+W`),
   **Edit** (Cut/Copy/Paste/Select All, Select/Copy Command Output, Copy Path,
   Find submenu, Clear Scrollback), **View** (Theme quick-switcher, Zoom
@@ -277,6 +307,8 @@ Quitting with tabs open (`Cmd+Q` or closing the window) saves your window size
 and position, tab order (including parked tabs), each tab's working directory,
 and its scrollback so they reopen on the next launch.
 
+- Split tabs restore their layout (split directions, sizes, which pane was
+  focused or zoomed) with each pane's working directory and scrollback.
 - Each restored tab shows its previous contents above a highlighted
   `Session restored: <date>` block.
 - Closing every tab yourself ends the session so the next launch starts fresh
@@ -387,6 +419,10 @@ update from the releases page.
 - **Session restore edge cases:** Scrollback is captured only on a normal quit
   (after a crash, tabs restore without their previous contents). Restoring into
   a narrower window re-wraps long lines.
+- **Split panes:** Link underlines, the prompt-gutter tooltip, and the find bar
+  act on the focused pane; hovering another pane does not show them. Pane
+  shortcuts have no native menu accelerator for focus and resize (they work from
+  the keyboard). A saved layout from this version is not read by older builds.
 - **Memory caps:** Large scrollbacks, many open tabs, and dense searches can use
   significant memory; scrollback limits apply per tab, not as an application-wide
   RAM ceiling.

@@ -1162,6 +1162,46 @@ fn show_section(
                  title, running command, CPU usage, and RAM usage.",
             );
         }
+        SettingsSection::Panes => {
+            ed.f32_or_zero(
+                ui,
+                "Divider width",
+                &mut config.panes.divider_width,
+                0.0..=crate::config::MAX_PANE_DIVIDER,
+                d.panes.divider_width,
+            );
+            ed.f32_or_zero(
+                ui,
+                "Inactive dimming",
+                &mut config.panes.inactive_dim,
+                0.0..=crate::config::MAX_PANE_DIM,
+                d.panes.inactive_dim,
+            );
+            ed.flag(
+                ui,
+                "Outline the focused pane",
+                &mut config.panes.focus_border,
+                d.panes.focus_border,
+            );
+            ed.usize(
+                ui,
+                "Resize step (cells)",
+                &mut config.panes.resize_step,
+                1..=crate::config::MAX_PANE_STEP,
+                1,
+                d.panes.resize_step,
+            );
+            ed.flag(
+                ui,
+                "New splits inherit the working directory",
+                &mut config.panes.inherit_cwd,
+                d.panes.inherit_cwd,
+            );
+            ui.weak(
+                "Split, focus, resize, zoom, and equalize shortcuts are under Input. \
+                 Dragging a divider with the mouse also resizes panes.",
+            );
+        }
         SettingsSection::Input => {
             for (label, value, fallback) in [
                 (

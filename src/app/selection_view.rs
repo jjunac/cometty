@@ -15,16 +15,18 @@ impl App {
     /// `None` on chrome (tab bar / scrollbar) or outside the grid.
     pub(crate) fn cell_under_cursor(&self) -> Option<(usize, usize)> {
         let (x, y) = self.cursor_pos?;
-        let tab_count = self.tabs.len();
-        self.renderer.as_ref()?.cell_at_pos(x, y, tab_count)
+        let (rect, dims) = self.target_pane_geometry()?;
+        self.renderer.as_ref()?.cell_in_pane(rect, dims, x, y)
     }
 
     /// Visible `(col, view_row)` clamped to the nearest grid edge, or `None`
     /// when the cursor position is unknown or the renderer is unavailable.
     pub(crate) fn clamped_cell_under_cursor(&self) -> Option<(usize, usize)> {
         let (x, y) = self.cursor_pos?;
-        let tab_count = self.tabs.len();
-        self.renderer.as_ref()?.cell_at_pos_clamped(x, y, tab_count)
+        let (rect, dims) = self.target_pane_geometry()?;
+        self.renderer
+            .as_ref()?
+            .cell_in_pane_clamped(rect, dims, x, y)
     }
 
     pub(crate) fn prompt_indicator_mode(&self) -> crate::prompt::PromptIndicatorMode {
@@ -34,9 +36,10 @@ impl App {
     /// Visible view row under the cursor inside the left prompt gutter, if any.
     pub(crate) fn prompt_gutter_row_under_cursor(&self) -> Option<usize> {
         let (x, y) = self.cursor_pos?;
+        let (rect, (_, rows)) = self.target_pane_geometry()?;
         self.renderer
             .as_ref()?
-            .prompt_gutter_row_at(x, y, self.tabs.len())
+            .prompt_gutter_row_in(rect, rows, x, y)
     }
 
     /// Scroll the active tab up to the previous `OSC 133` prompt mark.
@@ -170,11 +173,17 @@ impl App {
         {
             return true;
         }
+        self.over_target_scrollbar(x_phys)
+    }
+    /// True when physical `x` is on the visible scrollbar of the pane pointer
+    /// input targets.
+    pub(crate) fn over_target_scrollbar(&self, x_phys: f32) -> bool {
         self.scrollbar_visible()
-            && self
-                .renderer
-                .as_ref()
-                .is_some_and(|r| r.over_scrollbar(x_phys))
+            && self.target_pane_geometry().is_some_and(|(rect, _)| {
+                self.renderer
+                    .as_ref()
+                    .is_some_and(|r| r.over_scrollbar_in(rect, x_phys))
+            })
     }
 
     pub(crate) fn view_to_global(&self, view_row: usize) -> Option<usize> {
@@ -187,12 +196,10 @@ impl App {
         ))
     }
 
+    #[allow(dead_code)] // Focused-pane convenience; per-pane paths use `Pane::clear_selection`.
     pub(crate) fn clear_selection(&mut self) {
         if let Some(tab) = self.active_tab_mut() {
-            tab.selection = None;
-            tab.selecting = false;
-            tab.select_mode = crate::selection::SelectMode::Char;
-            tab.select_anchor = None;
+            tab.clear_selection();
         }
     }
 
@@ -200,6 +207,7 @@ impl App {
     /// An in-progress drag (`selecting`) survives: clearing it mid-drag
     /// makes selecting under streaming output impossible. A completed
     /// selection still clears on the next burst.
+    #[allow(dead_code)] // Per-pane drain uses `should_clear_selection_for` directly.
     pub(crate) fn should_clear_selection(&self) -> bool {
         should_clear_selection_for(self.active_tab().is_some_and(|t| t.selecting))
     }

@@ -95,7 +95,11 @@ package prerequisites and build instructions.
 | Action | macOS | Linux |
 | --- | --- | --- |
 | New tab | `Cmd+T` | `Ctrl+T` |
-| Close tab | `Cmd+W` | `Ctrl+Shift+W` |
+| Close pane, then tab | `Cmd+W` | `Ctrl+Shift+W` |
+| Split right / down | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
+| Focus pane | `Cmd+Alt+Arrows` | `Alt+Shift+Arrows` |
+| Resize pane | `Cmd+Ctrl+Arrows` | `Ctrl+Alt+Shift+Arrows` |
+| Zoom pane / equalize panes | `Cmd+Shift+Enter` / `Cmd+Shift+E` | `Ctrl+Shift+Enter` / `Ctrl+Shift+E` |
 | Close window | `Cmd+Shift+W` | — |
 | Copy / paste | `Cmd+C` / `Cmd+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
 | Select all | `Cmd+A` | `Super+A` |
@@ -121,6 +125,9 @@ package prerequisites and build instructions.
   capturing the mouse.
 - **Links:** Hold `Cmd` (macOS) or `Ctrl` (Linux) and click any URL or existing
   local path to open it.
+- **Split panes:** Split any tab right or down; every pane runs its own shell.
+  Click a pane or use the focus shortcuts to move between them, drag a divider
+  to resize, and zoom one pane to fill the tab.
 - **Tabs:** Click `+` for a new tab, `×` to close, `↓` to park, or drag tabs to
   reorder. On macOS, drag the empty space around the tabs to move the window.
 

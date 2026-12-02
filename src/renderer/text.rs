@@ -441,15 +441,22 @@ pub(crate) fn diff_rows(
 }
 
 impl Renderer {
-    /// Whether any shaped line/layout input was replaced. Presentation-only
-    /// grid changes must not invalidate prepared GPU glyph instances.
-    pub(crate) fn rebuild_buffer(&mut self, rows: &[Vec<Cell>]) -> bool {
+    /// Shape pane `id`'s rows into its slot's buffer under the slot's theme.
+    /// Records `version` as shaped and bumps the slot's revision only when any
+    /// shaped line/layout input was replaced, so presentation-only grid
+    /// changes never invalidate prepared GPU glyph instances.
+    pub(crate) fn rebuild_pane_text(&mut self, id: u64, version: u64, rows: &[Vec<Cell>]) -> bool {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return false;
+        };
+        slot.last_version = version;
+        let theme = slot.theme;
         // Partial path: a matching hash count means metrics, theme, and
         // size are unchanged too (every change to those clears the hashes),
         // so only re-shape rows whose text hash moved. Typing touches one
         // line; unchanged lines keep their layout. A count mismatch (first
         // frame, resize, scrollback growth) takes the full path below.
-        if let Some(changed) = diff_rows(&mut self.shaped_hashes, rows, &self.theme) {
+        if let Some(changed) = diff_rows(&mut slot.hashes, rows, &theme) {
             let text_changed = !changed.is_empty();
             if !changed.is_empty() {
                 crate::perf::add(crate::perf::Metric::ShapedRows, changed.len());
@@ -469,24 +476,25 @@ impl Renderer {
                             font_system: &mut self.font_system,
                             cache: &mut self.advance_cache,
                         };
-                        build_buffer_line(&rows[i], &self.theme, &mut ctx)
+                        build_buffer_line(&rows[i], &theme, &mut ctx)
                     };
                     // `ctx` (and its font-system/cache borrows) ends here;
                     // the buffer mutation below no longer aliases it.
-                    self.buffer.lines[i] = line;
-                    self.buffer.line_layout(&mut self.font_system, i);
+                    slot.buffer.lines[i] = line;
+                    slot.buffer.line_layout(&mut self.font_system, i);
                 }
+                slot.revision = slot.revision.wrapping_add(1);
             }
             return text_changed;
         }
         // Full path: reshape every line and re-sync the hash cache.
         crate::perf::add(crate::perf::Metric::ShapedRows, rows.len());
         let metrics = Metrics::new(self.font_size, self.line_height);
-        self.buffer.set_metrics(metrics);
+        slot.buffer.set_metrics(metrics);
         // Fixed-cell advances come from per-span `letter_spacing` (see
         // `build_buffer_lines`); cosmic-text's `monospace_width` rounding
         // only quantizes to a sub-pixel grid and must stay off.
-        self.buffer.set_monospace_width(None);
+        slot.buffer.set_monospace_width(None);
         // Shared shaping inputs (family/features resolved once per rebuild).
         let family = font_family(&self.resolved_font);
         let features = terminal_font_features();
@@ -501,28 +509,26 @@ impl Renderer {
             font_system: &mut self.font_system,
             cache: &mut self.advance_cache,
         };
-        let lines = build_buffer_lines(rows, &self.theme, &mut ctx);
+        let lines = build_buffer_lines(rows, &theme, &mut ctx);
         // `ctx` (and its font-system/cache borrows) ends here; the buffer
         // mutation below no longer aliases it.
-        self.buffer.lines.clear();
+        slot.buffer.lines.clear();
         for line in lines {
-            self.buffer.lines.push(line);
+            slot.buffer.lines.push(line);
         }
-        self.buffer
-            .set_size(Some(self.width as f32), Some(self.height as f32));
+        slot.buffer
+            .set_size(Some(slot.size.0 as f32), Some(slot.size.1 as f32));
         // `lines` was mutated directly, bypassing `Buffer`'s dirty flags, so
         // `shape_until_scroll` alone would early-return via `resolve_dirty`.
         // Lay out each line explicitly so `TextRenderer::prepare` finds glyphs.
-        let n = self.buffer.lines.len();
+        let n = slot.buffer.lines.len();
         for i in 0..n {
-            self.buffer.line_layout(&mut self.font_system, i);
+            slot.buffer.line_layout(&mut self.font_system, i);
         }
         // Keep wrap mode pinned (Buffer::new defaults could change).
-        self.buffer.set_wrap(Wrap::None);
-        self.shaped_hashes = rows
-            .iter()
-            .map(|row| row_text_hash(row, &self.theme))
-            .collect();
+        slot.buffer.set_wrap(Wrap::None);
+        slot.hashes = rows.iter().map(|row| row_text_hash(row, &theme)).collect();
+        slot.revision = slot.revision.wrapping_add(1);
         true
     }
 }

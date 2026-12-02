@@ -32,20 +32,20 @@ pub enum Color {
 impl Color {
     /// Resolve as a foreground (or explicit underline) color under `theme`.
     pub fn resolve_fg(self, theme: &Theme) -> Rgb {
-        match self {
+        theme.tint(match self {
             Self::Default => theme.foreground,
             Self::Indexed(idx) => theme.palette_color(idx),
             Self::Rgb(rgb) => rgb,
-        }
+        })
     }
 
     /// Resolve as a background color under `theme`.
     pub fn resolve_bg(self, theme: &Theme) -> Rgb {
-        match self {
+        theme.tint(match self {
             Self::Default => theme.background,
             Self::Indexed(idx) => theme.palette_color(idx),
             Self::Rgb(rgb) => rgb,
-        }
+        })
     }
 }
 
@@ -161,6 +161,10 @@ pub struct Theme {
     /// VS Code. Defaults to `true` across all built-in themes and can be
     /// overridden via `[theme] bold_is_bright`.
     pub bold_is_bright: bool,
+    /// Blend every resolved cell color this many percent (`0..=100`) toward
+    /// the background: how unfocused split panes are dimmed. Applied where
+    /// colors resolve, so truecolor cells dim too. `0` leaves colors alone.
+    pub pane_dim_pct: u8,
 }
 
 impl Theme {
@@ -185,6 +189,7 @@ impl Theme {
             // `terminal.ansiBlue` brightened for a thin underline.
             link: Rgb::new(0x37, 0x94, 0xFF),
             bold_is_bright: true,
+            pane_dim_pct: 0,
             palette: [
                 Rgb::new(0x00, 0x00, 0x00), // black
                 Rgb::new(0xCD, 0x31, 0x31), // red
@@ -227,6 +232,7 @@ impl Theme {
             // Palette blue, the theme's own hyperlink hue.
             link: Rgb::new(0x7A, 0xA2, 0xF7),
             bold_is_bright: true,
+            pane_dim_pct: 0,
             palette: [
                 Rgb::new(0x15, 0x16, 0x1E), // black
                 Rgb::new(0xF7, 0x76, 0x8E), // red
@@ -266,6 +272,7 @@ impl Theme {
             // Palette blue, as in the other themes.
             link: Rgb::new(0x81, 0xA2, 0xBE),
             bold_is_bright: true,
+            pane_dim_pct: 0,
             palette: [
                 Rgb::new(0x1D, 0x1F, 0x21),
                 Rgb::new(0xCC, 0x66, 0x66),
@@ -307,6 +314,7 @@ impl Theme {
             search_active: Rgb::new(0x6B, 0x53, 0x00), // NvimDarkYellow
             link: Rgb::new(0xA6, 0xDB, 0xFF),          // NvimLightBlue
             bold_is_bright: true,
+            pane_dim_pct: 0,
             palette: [
                 Rgb::new(0x07, 0x08, 0x0D), // black (NvimDarkGrey1)
                 Rgb::new(0xFF, 0xC0, 0xB9), // red (NvimLightRed)
@@ -348,6 +356,7 @@ impl Theme {
             search_active: Rgb::new(0x85, 0x68, 0x00),
             link: Rgb::new(0x55, 0x99, 0xFF),
             bold_is_bright: true,
+            pane_dim_pct: 0,
             palette: [
                 Rgb::new(0x00, 0x00, 0x00), // black
                 Rgb::new(0xBB, 0x00, 0x00), // red
@@ -381,6 +390,31 @@ impl Theme {
         }
     }
 
+    /// Return this theme dimmed by `dim` (`0.0..=1.0`, rounded to whole
+    /// percent): see [`Theme::pane_dim_pct`].
+    pub fn with_pane_dim(mut self, dim: f32) -> Self {
+        self.pane_dim_pct = if dim.is_finite() {
+            (dim.clamp(0.0, 1.0) * 100.0).round() as u8
+        } else {
+            0
+        };
+        self
+    }
+    /// Blend `color` toward the background by [`Theme::pane_dim_pct`].
+    pub fn tint(&self, color: Rgb) -> Rgb {
+        let pct = u32::from(self.pane_dim_pct.min(100));
+        if pct == 0 {
+            return color;
+        }
+        let mix = |from: u8, to: u8| {
+            ((u32::from(from) * (100 - pct) + u32::from(to) * pct + 50) / 100) as u8
+        };
+        Rgb::new(
+            mix(color.r, self.background.r),
+            mix(color.g, self.background.g),
+            mix(color.b, self.background.b),
+        )
+    }
     /// Return this theme with `bold_is_bright` set to `bold_is_bright`.
     pub const fn with_bold_is_bright(mut self, bold_is_bright: bool) -> Self {
         self.bold_is_bright = bold_is_bright;
@@ -651,5 +685,36 @@ mod tests {
         let rgb = Rgb::new(10, 20, 30);
         assert_eq!(Color::Rgb(rgb).resolve_fg(&a), rgb);
         assert_eq!(Color::Rgb(rgb).resolve_bg(&b), rgb);
+    }
+}
+
+#[cfg(test)]
+mod dim_tests {
+    use super::*;
+
+    #[test]
+    fn pane_dim_blends_every_resolved_color_toward_the_background() {
+        let theme = Theme::default();
+        let dim = theme.with_pane_dim(0.5);
+        assert_eq!(dim.pane_dim_pct, 50);
+        // Default, indexed and truecolor all dim; the background is a fixed point.
+        let truecolor = Color::Rgb(Rgb::new(255, 255, 255));
+        let bright = truecolor.resolve_fg(&theme);
+        let dimmed = truecolor.resolve_fg(&dim);
+        assert!(dimmed.r < bright.r || theme.background.r >= bright.r);
+        assert_eq!(Color::Default.resolve_bg(&dim), theme.background);
+        assert_ne!(Color::Default.resolve_fg(&dim), theme.foreground);
+        assert_ne!(
+            Color::Indexed(1).resolve_fg(&dim),
+            Color::Indexed(1).resolve_fg(&theme)
+        );
+        // Zero is the identity and extremes saturate.
+        assert_eq!(theme.with_pane_dim(0.0), theme);
+        assert_eq!(theme.with_pane_dim(f32::NAN), theme);
+        assert_eq!(theme.with_pane_dim(9.0).pane_dim_pct, 100);
+        assert_eq!(
+            Color::Default.resolve_fg(&theme.with_pane_dim(1.0)),
+            theme.background
+        );
     }
 }

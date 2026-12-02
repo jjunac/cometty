@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::config::Config;
-use crate::session::{self, Session, TabState, WindowState};
+use crate::session::{self, PaneState, Session, TabState, WindowState};
 
 use super::App;
 use super::persistence::{SessionJob, SessionSaver};
@@ -77,6 +77,48 @@ impl SessionState {
     }
 }
 
+/// The split tree to install for a restored tab: `live` lists the saved
+/// pane indices that actually spawned with their new IDs (in saved order).
+/// With every pane alive the saved layout, focus, and zoom come back; if some
+/// failed to spawn, the survivors share the tab in equal columns.
+fn rebuild_tree(
+    saved: &TabState,
+    live: &[(usize, u64)],
+    saved_panes: usize,
+) -> crate::panes::PaneTree {
+    let ids: Vec<u64> = live.iter().map(|&(_, id)| id).collect();
+    let whole = live.len() == saved_panes;
+    let mut tree = saved
+        .shape()
+        .filter(|_| whole)
+        .and_then(|shape| crate::panes::PaneTree::from_shape(&shape, &ids))
+        .unwrap_or_else(|| {
+            let mut tree = crate::panes::PaneTree::new(ids[0]);
+            for pair in ids.windows(2) {
+                tree.split(pair[0], crate::panes::Axis::Columns, pair[1]);
+            }
+            tree.equalize();
+            // Each split focuses its new pane; start on the first instead.
+            tree.set_focus(ids[0]);
+            tree
+        });
+    let leaf = |index: Option<usize>| {
+        index.and_then(|i| {
+            live.iter()
+                .find(|&&(saved, _)| saved == i)
+                .map(|&(_, id)| id)
+        })
+    };
+    if let Some(id) = leaf(saved.focus) {
+        tree.set_focus(id);
+    }
+    if let Some(id) = leaf(saved.zoom) {
+        tree.set_focus(id);
+        tree.toggle_zoom();
+    }
+    tree
+}
+
 impl App {
     /// Something a snapshot records changed (tabs, active tab, a shell's
     /// cwd, window geometry, the restore setting): schedule a debounced
@@ -103,25 +145,24 @@ impl App {
             let session_path = self.session.path.clone();
             let mut ids = Vec::with_capacity(restored.tabs.len());
             for (saved_index, saved) in restored.tabs.iter().enumerate() {
-                if !self.spawn_tab(cols, rows, saved.cwd.as_deref()) {
+                let panes = saved.pane_states();
+                if !self.spawn_tab(cols, rows, panes[0].cwd.as_deref()) {
                     continue;
                 }
                 let id = self.tabs[self.active].id;
                 self.tabs[self.active].background = saved.background;
                 ids.push((saved_index, id));
-                let dump = match (&session_path, &saved.scrollback) {
-                    (Some(path), Some(name)) if replay => session::open_scrollback(path, name),
-                    _ => None,
-                };
-                if let Some(tab) = self.active_tab_mut() {
-                    let replayed = dump.is_some();
-                    if let Some(dump) = dump
-                        && let Err(e) = tab.terminal.replay(dump)
-                    {
-                        log::warn!("scrollback replay stopped early ({e})");
-                    }
-                    let banner = restored.banner(tab.terminal.cols(), replayed);
-                    tab.terminal.feed(banner.as_bytes());
+                self.restore_pane_contents(0, &panes[0], &restored, replay, session_path.as_ref());
+                if panes.len() > 1 {
+                    self.restore_split_panes(
+                        saved,
+                        &panes,
+                        cols,
+                        rows,
+                        &restored,
+                        replay,
+                        &session_path,
+                    );
                 }
             }
             if !self.tabs.is_empty() {
@@ -144,6 +185,75 @@ impl App {
             log::warn!("no restored tab could be spawned; opening a default tab");
         }
         self.spawn_tab(cols, rows, None)
+    }
+
+    /// Replay a restored pane's scrollback (when enabled) and feed it the
+    /// restore banner, before its shell's first output is drained. `index`
+    /// is the pane's position in the displayed tab's `panes`.
+    fn restore_pane_contents(
+        &mut self,
+        index: usize,
+        saved: &PaneState,
+        restored: &Session,
+        replay: bool,
+        session_path: Option<&PathBuf>,
+    ) {
+        let dump = match (session_path, &saved.scrollback) {
+            (Some(path), Some(name)) if replay => session::open_scrollback(path, name),
+            _ => None,
+        };
+        let Some(pane) = self
+            .tabs
+            .get_mut(self.active)
+            .and_then(|tab| tab.panes.get_mut(index))
+        else {
+            return;
+        };
+        let replayed = dump.is_some();
+        if let Some(dump) = dump
+            && let Err(e) = pane.terminal.replay(dump)
+        {
+            log::warn!("scrollback replay stopped early ({e})");
+        }
+        let banner = restored.banner(pane.terminal.cols(), replayed);
+        pane.terminal.feed(banner.as_bytes());
+    }
+
+    /// Rebuild the displayed tab's split: spawn every pane after the first,
+    /// install the saved tree (focus and zoom included), and size the panes.
+    /// A pane whose shell fails to spawn is dropped and the survivors share
+    /// the tab in equal columns.
+    #[allow(clippy::too_many_arguments)] // One restore step; the pieces are independent.
+    fn restore_split_panes(
+        &mut self,
+        saved: &TabState,
+        panes: &[PaneState],
+        cols: usize,
+        rows: usize,
+        restored: &Session,
+        replay: bool,
+        session_path: &Option<PathBuf>,
+    ) {
+        let first_id = self.tabs[self.active].id;
+        // (saved index, pane ID) of every pane that exists now.
+        let mut live: Vec<(usize, u64)> = vec![(0, first_id)];
+        for (index, state) in panes.iter().enumerate().skip(1) {
+            let id = self.next_tab_id;
+            let Some(pane) = self.spawn_pane(id, cols, rows, state.cwd.clone()) else {
+                continue;
+            };
+            self.next_tab_id = self.next_tab_id.wrapping_add(1);
+            let tab = &mut self.tabs[self.active];
+            tab.panes.push(pane);
+            let position = tab.panes.len() - 1;
+            live.push((index, id));
+            self.restore_pane_contents(position, state, restored, replay, session_path.as_ref());
+        }
+        if live.len() < 2 {
+            return;
+        }
+        self.tabs[self.active].tree = rebuild_tree(saved, &live, panes.len());
+        self.sync_tab_sizes();
     }
 
     pub(crate) fn service_session_saves(&mut self, now: Instant) {
@@ -199,23 +309,48 @@ impl App {
         }
         let mut dumps = Vec::new();
         let mut tabs = Vec::with_capacity(self.tabs.len());
-        for (i, t) in self.tabs.iter().enumerate() {
+        // One counter across every pane, so dump names stay unique per snapshot.
+        let mut dump_index = 0;
+        for t in &self.tabs {
+            let order = t.tree.leaves();
+            let mut panes = Vec::with_capacity(order.len());
+            for id in &order {
+                let Some(pane) = t.pane(*id) else {
+                    continue;
+                };
+                let mut state = PaneState {
+                    cwd: pane.shell_cwd().map(str::to_string),
+                    scrollback: None,
+                };
+                let dump = if scrollback {
+                    pane.terminal.dump_scrollback()
+                } else {
+                    Vec::new()
+                };
+                if dump.len() > session::MAX_SCROLLBACK_BYTES {
+                    log::warn!(
+                        "pane {} scrollback is {} bytes; not saved",
+                        pane.id,
+                        dump.len()
+                    );
+                } else if !dump.is_empty() {
+                    let name = session::scrollback_name(dump_index);
+                    dump_index += 1;
+                    state.scrollback = Some(name.clone());
+                    dumps.push((name, dump));
+                }
+                panes.push(state);
+            }
             let mut state = TabState {
-                cwd: t.shell_cwd().map(str::to_string),
-                scrollback: None,
                 background: t.background,
+                ..TabState::default()
             };
-            let dump = if scrollback {
-                t.terminal.dump_scrollback()
-            } else {
-                Vec::new()
-            };
-            if dump.len() > session::MAX_SCROLLBACK_BYTES {
-                log::warn!("tab {i} scrollback is {} bytes; not saved", dump.len());
-            } else if !dump.is_empty() {
-                let name = session::scrollback_name(i);
-                state.scrollback = Some(name.clone());
-                dumps.push((name, dump));
+            if panes.len() > 1 {
+                state.panes = panes;
+                state.set_layout(&t.tree, &order);
+            } else if let Some(only) = panes.pop() {
+                state.cwd = only.cwd;
+                state.scrollback = only.scrollback;
             }
             tabs.push(state);
         }
@@ -396,5 +531,138 @@ mod tests {
         );
         assert_eq!(saved.active, 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn split_app(path: &std::path::Path) -> App {
+        let mut app = app_at(path);
+        add_tab(&mut app, "/solo");
+        add_tab(&mut app, "/left");
+        let id = app.next_tab_id;
+        app.next_tab_id += 1;
+        let (pty, _output, _input) = crate::pty::test_support::session();
+        let mut pane = crate::app::tab::Pane::new(
+            id,
+            crate::term::Terminal::new(20, 2, crate::theme::Theme::default()),
+            pty,
+        );
+        pane.spawn_cwd = Some("/right".into());
+        let tab = &mut app.tabs[1];
+        let mut tree = tab.tree.clone();
+        assert!(tree.split(tab.id, crate::panes::Axis::Columns, id));
+        tab.tree = tree;
+        tab.panes.push(pane);
+        app
+    }
+
+    #[test]
+    fn a_split_tab_snapshots_every_pane_in_layout_order_with_focus() {
+        let path = std::env::temp_dir().join("cometty-session-split-not-written.toml");
+        let mut app = split_app(&path);
+        app.tabs[1].tree.toggle_zoom();
+        let (snapshot, dumps) = app.session_snapshot(false);
+        assert!(dumps.is_empty());
+        // The single-pane tab keeps the v1 shape; the split tab lists panes.
+        assert_eq!(snapshot.tabs[0].cwd.as_deref(), Some("/solo"));
+        assert!(snapshot.tabs[0].panes.is_empty());
+        let split = &snapshot.tabs[1];
+        assert_eq!(split.cwd, None);
+        let cwds: Vec<_> = split.panes.iter().map(|p| p.cwd.as_deref()).collect();
+        assert_eq!(cwds, [Some("/left"), Some("/right")]);
+        assert_eq!(split.layout.len(), 3);
+        assert_eq!((split.focus, split.zoom), (Some(1), Some(1)));
+        assert!(split.shape().is_some());
+    }
+
+    #[test]
+    fn a_split_tab_dumps_one_scrollback_per_pane_with_unique_names() {
+        let dir = std::env::temp_dir().join(format!("cometty-split-sb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.toml");
+        let cwd = dir.to_str().unwrap().to_string();
+        let mut app = split_app(&path);
+        for pane in &mut app.tabs[1].panes {
+            pane.spawn_cwd = Some(cwd.clone());
+        }
+        let order = app.tabs[1].tree.leaves();
+        app.tabs[1]
+            .pane_mut(order[0])
+            .unwrap()
+            .terminal
+            .feed(b"left side\r\n");
+        app.tabs[1]
+            .pane_mut(order[1])
+            .unwrap()
+            .terminal
+            .feed(b"right side\r\n");
+        app.finish_session();
+        let saved = session::load(&path).unwrap();
+        let panes = &saved.tabs[1].panes;
+        assert_eq!(panes.len(), 2);
+        let names: Vec<_> = panes.iter().filter_map(|p| p.scrollback.clone()).collect();
+        assert_eq!(names.len(), 2);
+        assert_ne!(names[0], names[1]);
+        for (name, text) in names.iter().zip(["left side", "right side"]) {
+            let dump = session::open_scrollback(&path, name).unwrap();
+            let mut replayed = crate::term::Terminal::new(20, 2, crate::theme::Theme::default());
+            replayed.replay(dump).unwrap();
+            let row: String = replayed
+                .grid()
+                .global_line_cells(0)
+                .unwrap()
+                .iter()
+                .map(|cell| cell.ch)
+                .collect();
+            assert!(row.starts_with(text), "{name}: {row:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn saved_split() -> TabState {
+        let mut tree = crate::panes::PaneTree::new(0);
+        tree.split(0, crate::panes::Axis::Columns, 1);
+        tree.split(1, crate::panes::Axis::Rows, 2);
+        tree.set_focus(2);
+        tree.toggle_zoom();
+        let mut state = TabState {
+            panes: vec![PaneState::default(); 3],
+            ..TabState::default()
+        };
+        state.set_layout(&tree, &[0, 1, 2]);
+        state
+    }
+
+    #[test]
+    fn restore_rebuilds_layout_focus_and_zoom_with_fresh_pane_ids() {
+        let saved = saved_split();
+        let tree = rebuild_tree(&saved, &[(0, 40), (1, 41), (2, 42)], 3);
+        assert_eq!(tree.leaves(), vec![40, 41, 42]);
+        assert_eq!(tree.focus(), 42);
+        assert_eq!(tree.zoomed(), Some(42));
+        assert_eq!(tree.shape().len(), 5);
+    }
+
+    #[test]
+    fn restore_falls_back_to_equal_columns_when_a_shell_fails_to_spawn() {
+        let saved = saved_split();
+        // Saved pane 1 never spawned; panes 0 and 2 survive.
+        let tree = rebuild_tree(&saved, &[(0, 40), (2, 42)], 3);
+        assert_eq!(tree.leaves(), vec![40, 42]);
+        assert_eq!(tree.focus(), 42);
+        assert_eq!(tree.zoomed(), Some(42));
+        let area = crate::panes::Rect::new(0, 0, 1001, 100);
+        let layout = tree.layout_all(area, 1, crate::panes::MinSize { w: 8, h: 8 });
+        let widths: Vec<u32> = layout.panes.iter().map(|(_, r)| r.w).collect();
+        assert!(widths[0].abs_diff(widths[1]) <= 1, "{widths:?}");
+    }
+
+    #[test]
+    fn restore_drops_focus_that_pointed_at_a_failed_pane() {
+        let mut saved = saved_split();
+        saved.focus = Some(1);
+        saved.zoom = None;
+        let tree = rebuild_tree(&saved, &[(0, 40), (2, 42)], 3);
+        assert_eq!(tree.focus(), 40, "falls back to the first pane");
+        assert_eq!(tree.zoomed(), None);
     }
 }

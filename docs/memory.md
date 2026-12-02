@@ -11,7 +11,7 @@ from a single host.
 
 | Storage | Current bound / release policy | Outside that bound |
 | --- | --- | --- |
-| History, per tab | Default 10,000 logical lines (≤16,384 cells/line) **and** 128 MiB accounted storage; chunks/tails/dead prefixes & suffixes/pools charged; zero-allocation resize reflow; either zero cap releases everything | Live cells, other tabs, search, renderer, allocator overhead |
+| History, per pane | Default 10,000 logical lines (≤16,384 cells/line) **and** 128 MiB accounted storage; chunks/tails/dead prefixes & suffixes/pools charged; zero-allocation resize reflow; either zero cap releases everything | Live cells, other tabs, search, renderer, allocator overhead |
 | Live screen / saved main | Hard 1,048,576 logical cells **per buffer**, shared geometry clamp; at most one saved main screen | Vector high-water capacities, unbounded cluster tails |
 | Raw OSC, per terminal | 2 MiB wire limit before accumulation; >64 KiB completion/cancellation releases raw storage | Handler requests, logs, clipboard API/native copies |
 | OSC 52 | 1 MiB decoded data and final UTF-8 text | Original clipboard read, encoded reply/transient copies |
@@ -20,8 +20,10 @@ from a single host.
 | OSC 8 table | 1,024 URIs, 4,096 bytes per URI, 256 KiB unique URI bytes | Index/vector own two URI copies plus container overhead; IDs are not reclaimed on row eviction |
 | Output, per PTY | 128 × 8 KiB chunks plus one blocked reader send | Current UI chunk, kernel buffering, parsed state accumulated across chunks |
 | Input, per PTY | 16 MiB + 64 KiB reserve; capacity/message charge includes in-flight writes; message count also bounded | Queue container overhead and source clipboard copies |
-| Search, per tab | Every non-overlapping match; close releases result capacity >1 MiB plus identities/projection | No open-search result-byte limit; old/new results coexist during refresh |
+| Search, per pane | Every non-overlapping match; close releases result capacity >1 MiB plus identities/projection | No open-search result-byte limit; old/new results coexist during refresh |
 | Log ring, shared | Count cap; `min(lines × 1 KiB, 16 MiB)` entry-byte budget; messages truncated around 8 KiB | Arc/deque/allocator overhead, pre-truncation formatting, single-oversized-entry exception |
+| Shaped text, per pane | One shaped `Buffer` (rows of lines) per drawn pane plus its row hashes, background vertices, and a GPU vertex buffer; undrawn panes' slots are kept up to four (most recent) and then released | Glyph atlas (shared), font-system and native resources; no cap on the number of tabs beyond the 16 panes per tab |
+| Panes, per tab | At most 16; each owns a terminal, history, parser, search, and a PTY with its queues (all rows above apply per pane) | A tab's memory is the sum over its panes, so a split tab costs roughly its pane count times a single pane |
 | Advance cache, shared | 4,096 single / 1,024 cluster entries, 128 KiB cluster keys, 512-byte keys | Font-system/native resources, final viewport shaping |
 | Final shaped runs, shared | 512 entries and 2 MiB of accounted capacities; oversized entries bypass, generation eviction; clear on font/metrics/database changes | Transient shaping/layout, opaque six-plan cache, font/native resources and allocator overhead |
 | Config saver, shared | One write + one replaceable pending snapshot + one result | User-configured string sizes, shutdown filesystem wait |

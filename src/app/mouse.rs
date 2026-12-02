@@ -63,6 +63,8 @@ pub(crate) enum ChromeHover {
     ConfirmClose(crate::renderer::confirm_ui::ConfirmTarget),
     /// A marked `OSC 133` prompt row in the left exit-status gutter.
     PromptGutter(usize),
+    /// The draggable divider between two panes (resize cursor).
+    Divider(crate::panes::Axis),
 }
 
 /// Pointer motion (`CursorMoved`/`CursorLeft`) repaints only when chrome under
@@ -70,7 +72,8 @@ pub(crate) enum ChromeHover {
 /// pointer (a scrollbar or panel drag), on every move over the find bar,
 /// popover, tab context menu, an open panel, or a scrollable confirmation job
 /// list, and when the hovered strip element, scrollbar, update-notice, or
-/// confirmation-modal target changes, including one frame on leaving chrome to
+/// confirmation-modal target changes (a pane divider counts: entering or
+/// leaving one requests a frame), including one frame on leaving chrome to
 /// clear its hover. Motion over the grid alone paints nothing.
 pub(crate) fn pointer_repaint(
     previous: ChromeHover,
@@ -358,6 +361,14 @@ impl App {
             self.last_mouse_report = None;
             return;
         }
+        // A held divider owns the pointer, including motion over the panes.
+        if self.pane_drag.is_some() {
+            self.drag_pane_divider(x, y);
+            self.update_chrome_hover(Some((x, y)));
+            self.update_link_cursor();
+            self.last_mouse_report = None;
+            return;
+        }
         let strip_capture = self.tab_drag.captures_pointer();
         if strip_capture {
             let scale = self
@@ -515,14 +526,25 @@ impl App {
                 target => ChromeHover::Strip(target),
             };
         }
-        if renderer.over_scrollbar(x)
+        // Dividers resize panes; they sit between pane rectangles, so no
+        // scrollbar or gutter shares their pixels.
+        if let Some(divider) = self.divider_under(x, y) {
+            return ChromeHover::Divider(divider.axis);
+        }
+        // The scrollbar of whichever pane is under the pointer.
+        if let Some((id, rect)) = self.pane_under(x, y)
+            && renderer.over_scrollbar_in(rect, x)
             && self
                 .active_tab()
-                .is_some_and(|tab| tab.scrollbar.interactive(tab.terminal.grid().is_alt()))
+                .and_then(|tab| tab.pane(id))
+                .is_some_and(|pane| pane.scrollbar.interactive(pane.terminal.grid().is_alt()))
         {
             return ChromeHover::Scrollbar;
         }
-        if let Some(view_row) = renderer.prompt_gutter_row_at(x, y, self.tabs.len()) {
+        // Prompt-gutter marks are inspected on the focused pane.
+        if let Some((rect, (_, rows))) = self.target_pane_geometry()
+            && let Some(view_row) = renderer.prompt_gutter_row_in(rect, rows, x, y)
+        {
             let mode = self.prompt_indicator_mode();
             if self
                 .active_tab()
@@ -570,6 +592,7 @@ impl App {
         super::scheduling::blink_restart(now, &mut self.last_blink, &mut self.cursor_visible);
         if !focused {
             self.tab_drag.focus_lost();
+            self.end_pane_drag();
             self.bg_popover_open = false;
             self.tab_menu = None;
             self.tab_hover.dismiss(false);
@@ -605,6 +628,34 @@ impl App {
         state: ElementState,
         egui_consumed: bool,
     ) {
+        // A divider press starts a drag and its release ends it; neither
+        // reaches the panes underneath.
+        if button == MouseButton::Left {
+            match state {
+                ElementState::Pressed if self.begin_pane_drag() => {
+                    self.update_link_cursor();
+                    return;
+                }
+                ElementState::Released if self.end_pane_drag() => {
+                    self.update_link_cursor();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // A press on a pane focuses it first, then acts there (selection,
+        // link open, mouse report), so a click is never delivered to a pane
+        // that is about to lose it. Chrome presses never move focus.
+        if state == ElementState::Pressed
+            && self.confirm_close.is_none()
+            && !self.settings.open
+            && !self.logs.open
+            && self.update_notice_under_cursor().is_none()
+            && let Some((x, y)) = self.cursor_pos
+            && !self.press_on_chrome(x, y)
+        {
+            self.focus_pane_under(x, y);
+        }
         let hit = PointerHit {
             notice: self.update_notice_under_cursor(),
             cell: self.cell_under_cursor(),
@@ -730,7 +781,7 @@ impl App {
                             && r.tab_strip_target(x, y) != crate::tabbar::StripTarget::Empty)
                             || self.press_on_search_bar(x, y)
                             || (self.bg_popover_open && r.over_tab_popover(x, y))
-                            || (self.scrollbar_visible() && r.over_scrollbar(x))
+                            || self.over_target_scrollbar(x)
                     }));
             if !interactive_chrome {
                 self.last_mouse_report = None;
@@ -1176,7 +1227,13 @@ impl App {
         }
     }
 
+    /// Wheel input acts on the pane under the pointer, focused or not.
     pub(crate) fn on_wheel(&mut self, delta: MouseScrollDelta, egui_consumed: bool) {
+        let (x, y) = self.cursor_pos.unwrap_or((-1.0, -1.0));
+        self.with_pointer_target(x, y, |app| app.on_wheel_at_target(delta, egui_consumed));
+    }
+
+    fn on_wheel_at_target(&mut self, delta: MouseScrollDelta, egui_consumed: bool) {
         if self.confirm_close.is_some() {
             return;
         }
@@ -1471,6 +1528,8 @@ mod tests {
             park(1),
             Strip(StripTarget::NewTab),
             Scrollbar,
+            Divider(crate::panes::Axis::Columns),
+            Divider(crate::panes::Axis::Rows),
         ] {
             assert!(!pointer_repaint(steady, steady, false), "{steady:?}");
             assert!(pointer_repaint(None, steady, false), "enter {steady:?}");
@@ -1484,6 +1543,12 @@ mod tests {
         assert!(pointer_repaint(tab(1), park(1), false));
         assert!(pointer_repaint(park(1), tab(1), false));
         assert!(pointer_repaint(Scrollbar, tab(0), false));
+        // Sliding from one divider orientation to the other is a change too.
+        assert!(pointer_repaint(
+            Divider(crate::panes::Axis::Columns),
+            Divider(crate::panes::Axis::Rows),
+            false
+        ));
         // The find bar, popovers, tab context menu, and open panels have
         // per-widget hover: every move.
         for busy in [SearchBar, Popover, TabMenu, Panel] {

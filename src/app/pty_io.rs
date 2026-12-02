@@ -3,10 +3,19 @@
 use std::time::{Duration, Instant};
 
 use super::App;
-use crate::app::tab::{term_height_px, term_width_px};
 use crate::pty::PtyEvent;
 
 use super::scheduling::MAX_DRAIN_TIME;
+
+/// A pane that produced output this drain, for the post-drain bookkeeping.
+struct TouchedPane {
+    tab: usize,
+    pane: u64,
+    /// OSC 7501 record version before the first chunk.
+    status_before: u64,
+    /// Its output asked for attention (bell, notification, …).
+    attention: bool,
+}
 
 impl App {
     pub(crate) fn scroll_terminal(&mut self, delta: isize) {
@@ -35,12 +44,14 @@ impl App {
     fn drain_pty_inner(&mut self, request_frame: bool) -> bool {
         let mut notice_changed = false;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if let Some(notice) = tab.pty.take_input_notice() {
-                if tab.input_notice.as_ref() != Some(&notice) {
-                    log::warn!("tab {}: {notice}", tab.id);
+            for pane in &mut tab.panes {
+                if let Some(notice) = pane.pty.take_input_notice() {
+                    if pane.input_notice.as_ref() != Some(&notice) {
+                        log::warn!("tab {} pane {}: {notice}", tab.id, pane.id);
+                    }
+                    pane.input_notice = Some(notice);
+                    notice_changed |= i == self.active;
                 }
-                tab.input_notice = Some(notice);
-                notice_changed |= i == self.active;
             }
         }
         if notice_changed
@@ -50,115 +61,147 @@ impl App {
         {
             w.request_redraw();
         }
-        self.pty_pending = self.tabs.iter().any(|tab| {
-            !tab.pty.reply_blocked() && (tab.pty.output_pending() || tab.pending_reply.is_some())
-        });
+        self.pty_pending = self.pty_work_pending();
         if !self.pty_pending || self.pty_schedule.exhausted(Duration::ZERO) {
             return self.tabs.is_empty();
         }
         let _timing = crate::perf::measure(crate::perf::Metric::Drain);
-        let mut exited: Vec<usize> = Vec::new();
+        // Panes whose shell exited: (tab index, pane id). A tab closes once
+        // its last pane goes; an earlier pane just gives its space away.
+        let mut exited: Vec<(usize, u64)> = Vec::new();
         // OSC 52 requests leave the terminal (which owns no clipboard), but
         // the app-wide arboard handle is borrowed mutably: collect first,
         // apply after the tab loop.
-        let mut clipboard_ops: Vec<(usize, crate::term::ClipboardOp)> = Vec::new();
+        let mut clipboard_ops: Vec<(usize, u64, crate::term::ClipboardOp)> = Vec::new();
         let start = Instant::now();
         let mut drained_bytes: usize = 0;
         let mut titles_before = vec![None; self.tabs.len()];
-        // OSC 7501 record version at each touched tab's first chunk, and
-        // whether its output asked for attention (bell, notification, …).
-        let mut status_before = vec![0; self.tabs.len()];
-        let mut attention = vec![false; self.tabs.len()];
+        // Per touched pane: its OSC 7501 record version at its first chunk,
+        // and whether its output asked for attention (bell, notification, …).
+        let mut touched: Vec<TouchedPane> = Vec::new();
         let mut empty_visits = 0;
-        // One chunk per visit is the per-tab quantum. The persistent order
-        // also survives an expensive callback that overshoots the deadline.
+        // One chunk per visit is the per-tab quantum, taken from the pane the
+        // tab's own weighted order picks. The persistent orders also survive
+        // an expensive callback that overshoots the deadline.
         while !self.pty_schedule.exhausted(start.elapsed()) {
             let Some(i) = self.pty_schedule.next_tab(self.tabs.len(), self.active) else {
                 break;
             };
-            let tab = &mut self.tabs[i];
-            if !tab.pty.reply_blocked()
-                && let Some(reply) = tab.pending_reply.take()
-            {
-                tab.pending_reply = tab.pty.reply(reply);
+            let pane_count = self.tabs[i].panes.len();
+            let focus_index = self.tabs[i].focus_index();
+            let first = self.tabs[i].pane_order.next_tab(pane_count, focus_index);
+            let mut served = None;
+            for step in 0..pane_count {
+                let index = (first.unwrap_or(0) + step) % pane_count;
+                let pane = &mut self.tabs[i].panes[index];
+                if !pane.pty.reply_blocked()
+                    && let Some(reply) = pane.pending_reply.take()
+                {
+                    pane.pending_reply = pane.pty.reply(reply);
+                }
+                let event = if exited.contains(&(i, pane.id)) || pane.pty.reply_blocked() {
+                    None
+                } else {
+                    pane.pty.try_recv()
+                };
+                match event {
+                    Some(event) => {
+                        served = Some((index, event));
+                        break;
+                    }
+                    None => pane.last_service = None,
+                }
             }
-            let event = if exited.contains(&i) || tab.pty.reply_blocked() {
-                None
-            } else {
-                tab.pty.try_recv()
-            };
-            match event {
-                Some(PtyEvent::Data(bytes)) => {
+            match served {
+                Some((index, PtyEvent::Data(bytes))) => {
                     if titles_before[i].is_none() {
                         titles_before[i] = Some(self.title_for_tab(i, &self.tabs[i]));
-                        status_before[i] = self.tabs[i].terminal.status().version();
                     }
                     empty_visits = 0;
+                    let active_tab = i == self.active;
                     let tab = &mut self.tabs[i];
+                    let tab_id = tab.id;
+                    let pane = &mut tab.panes[index];
+                    let pane_id = pane.id;
+                    if !touched.iter().any(|t| t.pane == pane_id) {
+                        touched.push(TouchedPane {
+                            tab: i,
+                            pane: pane_id,
+                            status_before: pane.terminal.status().version(),
+                            attention: false,
+                        });
+                    }
                     let now = Instant::now();
                     if crate::perf::enabled()
-                        && let Some(last) = tab.last_service.replace(now)
+                        && let Some(last) = pane.last_service.replace(now)
                     {
                         crate::perf::tab_duration(
-                            tab.id,
+                            tab_id,
                             crate::perf::TabMetric::ServiceGap,
                             now.saturating_duration_since(last),
                         );
                     }
-                    if let Some(input) = tab.last_key_write.take() {
+                    if let Some(input) = pane.last_key_write.take() {
                         let elapsed = now.saturating_duration_since(input);
                         if elapsed <= Duration::from_secs(2) {
                             crate::perf::tab_duration(
-                                tab.id,
+                                tab_id,
                                 crate::perf::TabMetric::InputOutput,
                                 elapsed,
                             );
-                            log::debug!("input-to-first-output tab={} {elapsed:?}", tab.id);
+                            log::debug!("input-to-first-output tab={tab_id} {elapsed:?}");
                         }
                     }
                     drained_bytes = drained_bytes.saturating_add(bytes.len());
                     self.pty_schedule.add_bytes(bytes.len());
-                    let before = tab.terminal.grid().version;
-                    let evicted_before = tab.terminal.grid().history_dropped();
+                    pane.title_dirty = true;
+                    let before = pane.terminal.grid().version;
+                    let evicted_before = pane.terminal.grid().history_dropped();
                     {
                         let _timing = crate::perf::measure(crate::perf::Metric::Parse);
-                        tab.terminal.feed(&bytes);
+                        pane.terminal.feed(&bytes);
                     }
-                    let evicted = tab
+                    let evicted = pane
                         .terminal
                         .grid()
                         .history_dropped()
                         .saturating_sub(evicted_before);
-                    tab.rebase_selection(evicted as usize);
+                    pane.rebase_selection(evicted as usize);
                     crate::perf::add(crate::perf::Metric::ParsedBytes, bytes.len());
                     // Query replies (DA / CPR / DSR / DECRQM) flow back.
-                    let reply = tab.terminal.take_response();
+                    let reply = pane.terminal.take_response();
                     if !reply.is_empty() {
-                        tab.pending_reply = tab.pty.reply(reply);
+                        pane.pending_reply = pane.pty.reply(reply);
                     }
-                    clipboard_ops
-                        .extend(tab.terminal.take_clipboard().into_iter().map(|op| (i, op)));
+                    clipboard_ops.extend(
+                        pane.terminal
+                            .take_clipboard()
+                            .into_iter()
+                            .map(|op| (i, pane_id, op)),
+                    );
                     // Coalesced per drain: a BEL storm is one signal.
-                    attention[i] |= tab.terminal.take_attention();
-                    if before != tab.terminal.grid().version {
-                        tab.visual_dirty = true;
+                    let wants_attention = pane.terminal.take_attention();
+                    if before != pane.terminal.grid().version {
+                        pane.visual_dirty = true;
                         // Keep the oldest unpresented output stamp, not
                         // the most recent chunk in a continuous flood.
-                        if i == self.active {
-                            tab.last_output.get_or_insert(now);
+                        if active_tab {
+                            pane.last_output.get_or_insert(now);
                         }
                     }
-                    tab.sync.update(tab.terminal.in_sync(), now);
+                    let in_sync = pane.terminal.in_sync();
+                    pane.sync.update(in_sync, now);
+                    if let Some(t) = touched.iter_mut().find(|t| t.pane == pane_id) {
+                        t.attention |= wants_attention;
+                    }
                 }
-                Some(PtyEvent::Exit) => {
-                    log::info!("shell exited (tab {i})");
-                    exited.push(i);
+                Some((index, PtyEvent::Exit)) => {
+                    let pane_id = self.tabs[i].panes[index].id;
+                    log::info!("shell exited (tab {i}, pane {pane_id})");
+                    exited.push((i, pane_id));
                     empty_visits += 1;
                 }
-                None => {
-                    self.tabs[i].last_service = None;
-                    empty_visits += 1;
-                }
+                None => empty_visits += 1,
             }
             // A weighted round visits every queue within at most 2N slots.
             if empty_visits >= self.tabs.len().saturating_mul(2) {
@@ -170,83 +213,105 @@ impl App {
         for (i, before) in titles_before.iter().enumerate() {
             if let Some(before) = before {
                 // Metadata queries stay off the render path and run once
-                // per touched tab, not once per scheduling quantum.
+                // per touched pane, not once per scheduling quantum.
                 let displayed = i == self.active;
                 let tab = &mut self.tabs[i];
                 let refresh = tab.refresh_title(displayed);
                 cwd_changed |= refresh.cwd_changed;
                 chrome_changed |= refresh.chrome_changed;
-                if tab.visual_dirty && !tab.selecting {
-                    tab.selection = None;
-                    tab.select_mode = crate::selection::SelectMode::Char;
-                    tab.select_anchor = None;
-                }
                 chrome_changed |= *before != self.title_for_tab(i, &self.tabs[i]);
-                // Badge counts (after `refresh_title` dropped a finished
-                // job's records) and attention, while indices still match.
-                let status_changed = self.tabs[i].terminal.status().version() != status_before[i];
-                chrome_changed |= status_changed;
-                if attention[i] {
-                    chrome_changed |= self.tab_wants_attention(i, Instant::now());
-                } else if status_changed && super::tab::tab_is_seen(i, self.active, self.focused) {
-                    // A result re-reported while the user watches is read.
-                    self.tab_seen(i);
-                }
+            }
+        }
+        for t in &touched {
+            let i = t.tab;
+            // Panes can exit mid-drain; indices are still those of the loop.
+            let Some(pane) = self.tabs[i].pane_mut(t.pane) else {
+                continue;
+            };
+            // New output invalidates a finished selection; a drag in
+            // progress survives (selecting under streaming output).
+            if pane.visual_dirty
+                && super::selection_view::should_clear_selection_for(pane.selecting)
+            {
+                pane.clear_selection();
+                pane.is_alt = pane.terminal.grid().is_alt();
+            }
+            // Badge counts (after `refresh_title` dropped a finished
+            // job's records) and attention, while indices still match.
+            let status_changed = pane.terminal.status().version() != t.status_before;
+            chrome_changed |= status_changed;
+            if t.attention {
+                chrome_changed |= self.tab_wants_attention_from(i, Some(t.pane), Instant::now());
+            } else if status_changed && super::tab::tab_is_seen(i, self.active, self.focused) {
+                // A result re-reported while the user watches is read.
+                self.tab_seen(i);
             }
         }
         let active_output = titles_before.get(self.active).is_some_and(Option::is_some);
         if active_output {
             self.sync_window_title();
         }
-        // A background tab cannot consume the active tab's selection.
-        if active_output
-            && self.should_clear_selection()
-            && self.active_tab().is_some_and(|t| t.visual_dirty)
-        {
-            self.clear_selection();
-            if let Some(tab) = self.active_tab_mut() {
-                tab.is_alt = tab.terminal.grid().is_alt();
-            }
-        }
         // Apply OSC 52 requests while tab indices still match (a tab
         // removed below could shift another tab's reply target).
         if !clipboard_ops.is_empty() {
             self.handle_clipboard_ops(clipboard_ops);
         }
-        // Remove exited tabs from the back so indices stay valid, then
-        // restore the displayed tab's identity (a peek may survive) and the
-        // foreground/background partition.
+        // Remove exited panes, then tabs left without any, from the back so
+        // indices stay valid; restore the displayed tab's identity (a peek
+        // may survive) and the foreground/background partition.
         exited.sort_unstable();
         exited.dedup();
-        let removed = !exited.is_empty();
+        let mut exited_tabs: Vec<usize> = Vec::new();
+        let mut panes_removed = false;
+        for &(i, pane_id) in &exited {
+            if self.tabs[i].remove_pane(pane_id) {
+                panes_removed = true;
+                if i == self.active {
+                    // The sibling that took the space is what the user sees
+                    // now: any selection or reported-mouse state is stale.
+                    self.mouse_reported = None;
+                    self.last_mouse_report = None;
+                }
+            } else if !exited_tabs.contains(&i) {
+                exited_tabs.push(i);
+            }
+        }
+        exited_tabs.sort_unstable();
+        let removed = !exited_tabs.is_empty();
         let active_before = self.tabs.get(self.active).map(|tab| tab.id);
         let was_peeking = self.is_peeking();
-        for i in exited.iter().rev() {
+        for i in exited_tabs.iter().rev() {
             self.tabs.remove(*i);
         }
         if removed {
             self.reconcile_tab_drag();
+        }
+        if removed || panes_removed {
             self.reconcile_confirm_close();
             self.reconcile_tab_hover();
         }
-        if removed || cwd_changed {
+        if removed || panes_removed || cwd_changed {
             self.session_changed();
         }
         if self.tabs.is_empty() {
             return true;
         }
         if removed {
-            self.reconcile_removed_tabs(active_before, was_peeking, exited[0]);
-            self.pty_schedule.removed(&exited, self.tabs.len());
+            self.reconcile_removed_tabs(active_before, was_peeking, exited_tabs[0]);
+            self.pty_schedule.removed(&exited_tabs, self.tabs.len());
             if let Some(renderer) = self.renderer.as_mut() {
                 renderer.invalidate();
             }
             // Dropping to 1 tab hides the bar and hands space back.
             self.sync_tab_sizes();
+        } else if panes_removed {
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.invalidate();
+            }
+            // The sibling inherits the closed pane's rectangle.
+            self.sync_tab_sizes();
         }
-        self.pty_pending = self.tabs.iter().any(|tab| {
-            !tab.pty.reply_blocked() && (tab.pty.output_pending() || tab.pending_reply.is_some())
-        });
+        self.pty_pending = self.pty_work_pending();
         let drain_elapsed = start.elapsed();
         self.pty_schedule.finish_call(drain_elapsed);
         if self.pty_pending && self.pty_schedule.exhausted(Duration::ZERO) {
@@ -263,13 +328,18 @@ impl App {
         }
         // Parsing continuation is scheduled separately by about_to_wait;
         // queued background bytes are not a reason to present the active view.
-        let visible_changed = active_output
-            && self.active_tab().is_some_and(|tab| {
-                tab.visual_dirty && !tab.selecting && !tab.sync.blocked(Instant::now())
-            });
+        let now = Instant::now();
+        let visible_changed = self.tabs.get(self.active).is_some_and(|tab| {
+            touched.iter().any(|t| {
+                t.tab == self.active
+                    && tab.pane(t.pane).is_some_and(|pane| {
+                        pane.visual_dirty && !pane.selecting && !pane.sync.blocked(now)
+                    })
+            })
+        });
         if request_frame && !self.visuals_suspended() {
             let output_due = visible_changed && self.output_presentation.dirty(Instant::now());
-            if (output_due || chrome_changed || removed)
+            if (output_due || chrome_changed || removed || panes_removed)
                 && let Some(w) = self.window.as_ref()
             {
                 crate::perf::add(
@@ -284,6 +354,17 @@ impl App {
             }
         }
         false
+    }
+
+    /// Whether any pane has parser work queued: output to parse or a reply
+    /// waiting to be written (a reply-blocked pane waits for its writer).
+    pub(crate) fn pty_work_pending(&self) -> bool {
+        self.tabs.iter().any(|tab| {
+            tab.panes.iter().any(|pane| {
+                !pane.pty.reply_blocked()
+                    && (pane.pty.output_pending() || pane.pending_reply.is_some())
+            })
+        })
     }
 
     pub(crate) fn sync_scale_factor(&mut self) -> f32 {
@@ -313,19 +394,24 @@ impl App {
         };
         renderer.set_scale_factor(scale);
         renderer.resize(width, height, fullscreen);
-        let term_w = term_width_px(width, scale, &self.config.terminal);
-        let term_h = term_height_px(height, scale, self.tabs.len(), &self.config.tabbar);
-        let (cols, rows) = super::compute_grid_size(
-            term_w,
-            term_h,
-            renderer.cell_width,
-            renderer.line_height,
-            &self.config.terminal,
+        let geo = super::panes::PaneGeometry::new(
+            (width, height),
+            scale,
+            self.tabs.len(),
+            (renderer.cell_width, renderer.line_height),
+            (
+                &self.config.tabbar,
+                &self.config.terminal,
+                &self.config.panes,
+            ),
         );
         for tab in &mut self.tabs {
-            if tab.resize(cols, rows) {
+            if tab.apply_layout(&geo) {
                 log::debug!(
-                    "grid resized to {cols}x{rows} (window {width}x{height} @ {scale}x, term {term_h}px)"
+                    "tab {} panes resized (window {width}x{height} @ {scale}x, area {}x{})",
+                    tab.id,
+                    geo.area.w,
+                    geo.area.h
                 );
             }
         }
@@ -516,7 +602,6 @@ mod tests {
         let (third, replies) = add_tab(&mut app);
         let (_survivor, survivor_input) = add_tab(&mut app);
         app.active = 2;
-        app.snapshot_tab = Some(app.tabs[2].id);
         // Keep the reply target alive while earlier tabs exit and shift its
         // index. Once it too exits, shutdown deliberately cancels unsent input.
         third(PtyEvent::Data(b"\x1b[6n\x1b]52;c;?\x07".to_vec()));
@@ -534,7 +619,6 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.tabs[0].id, 3);
         assert_eq!(app.active, 0);
-        assert_ne!(app.snapshot_tab, Some(app.tabs[0].id));
     }
 
     #[test]

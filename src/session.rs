@@ -3,7 +3,7 @@
 //! [`crate::app::session`].
 //!
 //! `session.toml` stores shell working directories, tab order, the active
-//! tab, and window geometry — never commands. With `restore = "scrollback"`,
+//! tab, split layout, and window geometry — never commands. With `restore = "scrollback"`,
 //! a quit snapshot also references one owner-only VT dump per tab in the
 //! sibling `scrollback/` directory; dumps exist only while referenced.
 
@@ -14,8 +14,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// On-disk format version; any other value is ignored (fresh start).
-pub const VERSION: u32 = 1;
+/// On-disk format version written by this build. Version 1 (one terminal per
+/// tab, no `panes`/`layout`) is still read, as single-pane tabs; any other
+/// value is ignored (fresh start).
+pub const VERSION: u32 = 2;
+
+/// Oldest format version [`load`] still understands.
+const MIN_VERSION: u32 = 1;
 
 /// Upper bound on tabs spawned from a file, so a corrupt or hostile
 /// snapshot can't fork an unbounded number of shells.
@@ -52,18 +57,124 @@ pub struct WindowState {
     pub position: Option<(i32, i32)>,
 }
 
+/// One pane's restorable state.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TabState {
+pub struct PaneState {
     /// The shell's working directory; absent = configured cwd.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// File name of this tab's VT dump in [`scrollback_dir`]; absent = no
+    /// File name of this pane's VT dump in [`scrollback_dir`]; absent = no
     /// contents to replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrollback: Option<String>,
+}
+
+/// Which way a saved split divides its area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitAxis {
+    /// Side by side.
+    Columns,
+    /// Stacked.
+    Rows,
+}
+
+/// One node of a saved split tree, flattened in preorder (a split is
+/// followed by its first child's nodes, then its second child's). Leaves
+/// take [`TabState::panes`] in order.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum LayoutNode {
+    Pane,
+    Split { axis: SplitAxis, ratio: f32 },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TabState {
+    /// A single-pane tab's shell working directory (absent = configured
+    /// cwd). Ignored when [`Self::panes`] is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// A single-pane tab's VT dump name; ignored when [`Self::panes`] is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scrollback: Option<String>,
     /// Parked behind the tab strip in the background tray.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    /// A split tab's panes in layout order (left-to-right, top-to-bottom).
+    /// Empty for a single-pane tab, whose state is `cwd`/`scrollback`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panes: Vec<PaneState>,
+    /// The split tree over `panes`, in preorder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout: Vec<LayoutNode>,
+    /// Index into `panes` of the focused pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<usize>,
+    /// Index into `panes` of the zoomed pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<usize>,
+}
+
+impl TabState {
+    /// Every pane to restore, in layout order: the `panes` list, or the
+    /// tab's own `cwd`/`scrollback` as its one pane.
+    pub fn pane_states(&self) -> Vec<PaneState> {
+        if self.panes.is_empty() {
+            vec![PaneState {
+                cwd: self.cwd.clone(),
+                scrollback: self.scrollback.clone(),
+            }]
+        } else {
+            self.panes.clone()
+        }
+    }
+
+    /// The saved tree, when the tab is split and the layout is valid.
+    pub fn shape(&self) -> Option<Vec<crate::panes::Shape>> {
+        if self.panes.len() < 2 {
+            return None;
+        }
+        let shape: Vec<crate::panes::Shape> = self
+            .layout
+            .iter()
+            .map(|node| match *node {
+                LayoutNode::Pane => crate::panes::Shape::Leaf,
+                LayoutNode::Split { axis, ratio } => crate::panes::Shape::Split {
+                    axis: match axis {
+                        SplitAxis::Columns => crate::panes::Axis::Columns,
+                        SplitAxis::Rows => crate::panes::Axis::Rows,
+                    },
+                    ratio,
+                },
+            })
+            .collect();
+        let ids: Vec<u64> = (0..self.panes.len() as u64).collect();
+        crate::panes::PaneTree::from_shape(&shape, &ids).map(|_| shape)
+    }
+
+    /// Record `tree`'s shape (leaves named by `order`, the panes in layout
+    /// order) for a split tab. A single pane records nothing here.
+    pub fn set_layout(&mut self, tree: &crate::panes::PaneTree, order: &[u64]) {
+        self.layout = tree
+            .shape()
+            .into_iter()
+            .map(|node| match node {
+                crate::panes::Shape::Leaf => LayoutNode::Pane,
+                crate::panes::Shape::Split { axis, ratio } => LayoutNode::Split {
+                    axis: match axis {
+                        crate::panes::Axis::Columns => SplitAxis::Columns,
+                        crate::panes::Axis::Rows => SplitAxis::Rows,
+                    },
+                    ratio,
+                },
+            })
+            .collect();
+        self.focus = order.iter().position(|&pane| pane == tree.focus());
+        self.zoom = tree
+            .zoomed()
+            .and_then(|zoomed| order.iter().position(|&pane| pane == zoomed));
+    }
 }
 
 /// A physical monitor rectangle: `(x, y, width, height)`.
@@ -118,21 +229,37 @@ impl Session {
             return None;
         }
         for tab in &mut self.tabs {
-            if tab
-                .cwd
-                .as_deref()
-                .is_some_and(|cwd| !is_dir(Path::new(cwd)))
-            {
-                tab.cwd = None;
+            // A split tab needs a valid tree over a sane number of panes;
+            // otherwise it comes back as its first pane alone.
+            if tab.panes.len() > crate::panes::MAX_PANES_PER_TAB || tab.shape().is_none() {
+                if let Some(first) = tab.panes.first().cloned() {
+                    tab.cwd = first.cwd;
+                    tab.scrollback = first.scrollback;
+                }
+                tab.panes.clear();
+                tab.layout.clear();
+                tab.focus = None;
+                tab.zoom = None;
             }
-            // Only a bare name inside `scrollback/`: a hostile snapshot
-            // must not point the replay at an arbitrary file.
-            if tab
-                .scrollback
-                .as_deref()
-                .is_some_and(|name| !valid_scrollback_name(name))
-            {
-                tab.scrollback = None;
+            let pane_count = tab.panes.len();
+            tab.focus = tab.focus.filter(|&i| i < pane_count);
+            tab.zoom = tab.zoom.filter(|&i| i < pane_count);
+            let sanitize = |cwd: &mut Option<String>, scrollback: &mut Option<String>| {
+                if cwd.as_deref().is_some_and(|cwd| !is_dir(Path::new(cwd))) {
+                    *cwd = None;
+                }
+                // Only a bare name inside `scrollback/`: a hostile snapshot
+                // must not point the replay at an arbitrary file.
+                if scrollback
+                    .as_deref()
+                    .is_some_and(|name| !valid_scrollback_name(name))
+                {
+                    *scrollback = None;
+                }
+            };
+            sanitize(&mut tab.cwd, &mut tab.scrollback);
+            for pane in &mut tab.panes {
+                sanitize(&mut pane.cwd, &mut pane.scrollback);
             }
         }
         self.active = self.active.min(self.tabs.len() - 1);
@@ -242,7 +369,7 @@ pub fn load(path: &Path) -> Option<Session> {
 
 fn parse(text: &str, is_dir: impl Fn(&Path) -> bool) -> Result<Option<Session>, String> {
     let session: Session = toml::from_str(text).map_err(|e| e.to_string())?;
-    if session.version != VERSION {
+    if !(MIN_VERSION..=VERSION).contains(&session.version) {
         return Err(format!("unsupported version {}", session.version));
     }
     Ok(session.sanitized(is_dir))
@@ -348,7 +475,12 @@ pub fn save_to_path(
     let referenced: HashSet<&str> = session
         .tabs
         .iter()
-        .filter_map(|t| t.scrollback.as_deref())
+        .flat_map(|t| {
+            t.scrollback
+                .as_deref()
+                .into_iter()
+                .chain(t.panes.iter().filter_map(|p| p.scrollback.as_deref()))
+        })
         .collect();
     prune_scrollback(&dir, &referenced);
     Ok(())
@@ -413,8 +545,7 @@ mod tests {
     fn tab(cwd: &str) -> TabState {
         TabState {
             cwd: Some(cwd.to_string()),
-            scrollback: None,
-            background: false,
+            ..TabState::default()
         }
     }
 
@@ -462,7 +593,7 @@ mod tests {
     #[test]
     fn rejects_garbage_and_other_versions() {
         assert!(parse("not toml [", |_| true).is_err());
-        assert!(parse("version = 2\n[[tabs]]\n", |_| true).is_err());
+        assert!(parse("version = 3\n[[tabs]]\n", |_| true).is_err());
         assert!(
             parse("[[tabs]]\n", |_| true).is_err(),
             "version is required"
@@ -594,6 +725,140 @@ mod tests {
         assert!(acquire_lock(&path).is_none(), "second instance is refused");
         drop(held);
         assert!(acquire_lock(&path).is_some(), "released on drop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn split_tab() -> TabState {
+        let mut tree = crate::panes::PaneTree::new(10);
+        tree.split(10, crate::panes::Axis::Columns, 11);
+        tree.split(11, crate::panes::Axis::Rows, 12);
+        tree.set_focus(11);
+        tree.toggle_zoom();
+        let mut state = TabState {
+            panes: vec![
+                PaneState {
+                    cwd: Some("/a".into()),
+                    scrollback: Some("1-0.vt".into()),
+                },
+                PaneState {
+                    cwd: Some("/b".into()),
+                    scrollback: None,
+                },
+                PaneState {
+                    cwd: Some("/c".into()),
+                    scrollback: Some("1-2.vt".into()),
+                },
+            ],
+            ..TabState::default()
+        };
+        state.set_layout(&tree, &[10, 11, 12]);
+        state
+    }
+
+    #[test]
+    fn a_split_tab_round_trips_layout_focus_zoom_and_per_pane_state() {
+        let state = split_tab();
+        assert_eq!(state.focus, Some(1));
+        assert_eq!(state.zoom, Some(1));
+        assert_eq!(state.layout.len(), 5);
+        let session = Session::new(0, None, vec![state.clone(), tab("/solo")]);
+        let text = toml::to_string_pretty(&session).unwrap();
+        assert!(text.contains("version = 2"));
+        assert!(text.contains("kind = \"split\""), "{text}");
+        let back = parse(&text, |_| true).unwrap().unwrap();
+        assert_eq!(back, session);
+        assert_eq!(back.tabs[0].pane_states().len(), 3);
+        assert_eq!(back.tabs[0].shape().unwrap().len(), 5);
+        // A single-pane tab keeps the v1 shape: no panes/layout tables.
+        assert!(back.tabs[1].panes.is_empty() && back.tabs[1].layout.is_empty());
+        assert_eq!(back.tabs[1].pane_states().len(), 1);
+    }
+
+    #[test]
+    fn version_one_snapshots_load_as_single_pane_tabs() {
+        let text = "version = 1\nactive = 1\n[[tabs]]\ncwd = \"/a\"\n\
+                    [[tabs]]\ncwd = \"/b\"\nscrollback = \"9-1.vt\"\n";
+        let session = parse(text, |_| true).unwrap().unwrap();
+        assert_eq!(session.tabs.len(), 2);
+        let panes = session.tabs[1].pane_states();
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].cwd.as_deref(), Some("/b"));
+        assert_eq!(panes[0].scrollback.as_deref(), Some("9-1.vt"));
+        assert!(session.tabs[1].shape().is_none());
+        // Future versions are still a fresh start.
+        assert!(parse("version = 3\n[[tabs]]\n", |_| true).is_err());
+        assert!(parse("version = 0\n[[tabs]]\n", |_| true).is_err());
+    }
+
+    #[test]
+    fn a_corrupt_layout_degrades_to_the_first_pane_and_keeps_the_tab() {
+        let mut broken = split_tab();
+        broken.layout.pop();
+        let session = Session::new(0, None, vec![broken]);
+        let text = toml::to_string(&session).unwrap();
+        let back = parse(&text, |_| true).unwrap().unwrap();
+        let tab = &back.tabs[0];
+        assert!(tab.panes.is_empty() && tab.layout.is_empty());
+        assert_eq!(tab.focus, None);
+        assert_eq!(tab.zoom, None);
+        assert_eq!(tab.cwd.as_deref(), Some("/a"), "first pane survives");
+        assert_eq!(tab.scrollback.as_deref(), Some("1-0.vt"));
+    }
+
+    #[test]
+    fn too_many_panes_and_out_of_range_focus_are_sanitized() {
+        let mut huge = TabState::default();
+        let n = crate::panes::MAX_PANES_PER_TAB + 4;
+        huge.panes = vec![PaneState::default(); n];
+        huge.layout = vec![LayoutNode::Pane; 2 * n - 1];
+        let mut bad_focus = split_tab();
+        bad_focus.focus = Some(99);
+        bad_focus.zoom = Some(77);
+        let session = Session::new(0, None, vec![huge, bad_focus]);
+        let back = parse(&toml::to_string(&session).unwrap(), |_| true)
+            .unwrap()
+            .unwrap();
+        assert!(back.tabs[0].panes.is_empty());
+        assert_eq!(back.tabs[1].panes.len(), 3, "valid tree survives");
+        assert_eq!((back.tabs[1].focus, back.tabs[1].zoom), (None, None));
+    }
+
+    #[test]
+    fn pane_cwds_and_dump_names_are_validated_like_a_tabs() {
+        let mut state = split_tab();
+        state.panes[0].scrollback = Some("../../etc/passwd".into());
+        state.panes[1].cwd = Some("/gone".into());
+        let session = Session::new(0, None, vec![state]);
+        let back = parse(&toml::to_string(&session).unwrap(), |p| {
+            p == Path::new("/a")
+        })
+        .unwrap()
+        .unwrap();
+        let panes = &back.tabs[0].panes;
+        assert_eq!(panes[0].cwd.as_deref(), Some("/a"));
+        assert_eq!(panes[0].scrollback, None, "hostile name dropped");
+        assert_eq!(panes[1].cwd, None, "vanished directory falls back");
+        assert_eq!(panes[2].scrollback.as_deref(), Some("1-2.vt"));
+    }
+
+    #[test]
+    fn saving_prunes_dumps_no_pane_references_and_keeps_pane_dumps() {
+        let dir = std::env::temp_dir().join(format!("cometty-pane-dumps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.toml");
+        let state = split_tab();
+        let session = Session::new(0, None, vec![state]);
+        let dumps = vec![
+            ("1-0.vt".to_string(), b"zero".to_vec()),
+            ("1-2.vt".to_string(), b"two".to_vec()),
+            ("stale.vt".to_string(), b"old".to_vec()),
+        ];
+        save_to_path(&session, &dumps, &path).unwrap();
+        // `stale.vt` was written this commit but nothing references it.
+        assert!(!scrollback_dir(&path).join("stale.vt").exists());
+        assert_eq!(load_scrollback(&path, "1-0.vt").unwrap(), b"zero");
+        assert_eq!(load_scrollback(&path, "1-2.vt").unwrap(), b"two");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

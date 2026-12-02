@@ -360,12 +360,14 @@ mod tests {
             jobs: vec![
                 RunningJob {
                     tab_id: 1,
+                    pane_id: 1,
                     command: Some("ssh".into()),
                     label: "ssh | ~/ops".into(),
                     background: false,
                 },
                 RunningJob {
                     tab_id: 2,
+                    pane_id: 2,
                     command: Some("cargo".into()),
                     label: "cargo | ~/dev/cometty".into(),
                     background: true,
@@ -490,6 +492,7 @@ mod tests {
             jobs: (0..20)
                 .map(|i| RunningJob {
                     tab_id: i,
+                    pane_id: i,
                     command: Some(format!("job{i}")),
                     label: format!("job{i} | ~/project-{i}"),
                     background: i % 2 == 0,

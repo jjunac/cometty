@@ -1,4 +1,5 @@
-//! Tab model: each tab owns a terminal + PTY plus its per-view state.
+//! Tab model: each tab owns a split tree of panes, and each pane owns a
+//! terminal + PTY plus its per-view state (see [`Pane`]).
 //!
 //! `App` holds `tabs: Vec<Tab>` and an `active` index; the renderer,
 //! window, clipboard, and blink state stay shared. Tab management
@@ -37,11 +38,14 @@ pub(crate) struct Foreground {
 }
 
 /// Result of [`Tab::refresh_title`]: which cached facts moved.
+#[derive(Default)]
 pub(crate) struct TitleRefresh {
     /// The shell's working directory changed (session-snapshot input).
     pub cwd_changed: bool,
     /// Running/idle state changed (tray badge repaint input).
     pub chrome_changed: bool,
+    /// A foreground job finished (a parked, unseen tab's attention input).
+    pub job_ended: bool,
 }
 
 /// Cached view-space link runs for the hint underlines. Rebuilt only when
@@ -72,15 +76,17 @@ impl Default for LinkHintCache {
     }
 }
 
-/// A single terminal tab.
-pub struct Tab {
-    /// Monotonic session identity; indices change on close and reorder.
+/// One terminal pane: a terminal, its PTY, and all per-view state
+/// (selection, scrollbar, find bar, link hints, sync, title facts).
+///
+/// A [`Tab`] owns one or more panes in a split tree. Pane IDs share the
+/// tab-ID counter, so they are unique across the whole session, and a tab's
+/// first pane takes the tab's ID.
+pub struct Pane {
+    /// Stable identity, unique across the session.
     pub(crate) id: u64,
     pub(crate) terminal: Terminal,
     pub(crate) pty: PtySession,
-    /// Parked in the background tray: hidden from the main tab strip,
-    /// reachable through the tray popover and in-place peek.
-    pub(crate) background: bool,
     /// A foreground job (not the shell prompt) owns the terminal, tracked
     /// by [`Tab::refresh_title`] from `OSC 133` prompt marks and the kernel.
     /// Never polled at idle.
@@ -88,9 +94,6 @@ pub struct Tab {
     /// Last observed `PromptTracker::finished_version`, so commands that start
     /// and finish inside one drain burst still trigger job-end handling.
     pub(crate) last_finished_version: u64,
-    /// The foreground job finished while this tab was parked and unseen:
-    /// the tray badge keeps an accent dot until the user peeks/unparks.
-    pub(crate) bg_attention: bool,
     pub(crate) selection: Option<Selection>,
     pub(crate) selecting: bool,
     /// Granularity of the in-progress drag (char / word / line).
@@ -100,28 +103,201 @@ pub struct Tab {
     pub(crate) scrollbar: ScrollbarUi,
     pub(crate) is_alt: bool,
     pub(crate) foreground: Foreground,
-    /// Per-tab find bar (query + matches + current).
+    /// Per-pane find bar (query + matches + current).
     pub(crate) search: SearchPanel,
-    /// Per-tab link hint cache (view only).
+    /// Per-pane link hint cache (view only).
     pub(crate) link_hints: LinkHintCache,
     pub(crate) sync: super::scheduling::SyncPresentation,
     pub(crate) visual_dirty: bool,
+    /// Output arrived since the last [`Tab::refresh_title`] query.
+    pub(crate) title_dirty: bool,
     pub(crate) last_key_write: Option<Instant>,
     pub(crate) last_output: Option<Instant>,
     pub(crate) last_service: Option<Instant>,
     pub(crate) input_notice: Option<String>,
     pub(crate) pending_reply: Option<Vec<u8>>,
     /// Directory the shell was spawned in when it overrode `[shell] cwd`
-    /// (a restored tab): the snapshot fallback until the first kernel query.
+    /// (a restored pane): the snapshot fallback until the first kernel query.
     pub(crate) spawn_cwd: Option<String>,
+    /// This pane wanted attention while it was unseen (bell, notification,
+    /// OSC 7501 blocked/done/error); drives its border tint. The tab's own
+    /// glow lives on [`Tab::attention`]. Cleared when the pane is seen.
+    pub(crate) pane_attention: bool,
+}
+
+/// A tab: a split tree of [`Pane`]s plus tab-level state. It dereferences to
+/// its *focused* pane, so code that acts on "the active terminal" keeps
+/// working unchanged; code that must reach every pane iterates
+/// [`Tab::panes`] explicitly.
+pub struct Tab {
+    /// Monotonic session identity; indices change on close and reorder.
+    pub(crate) id: u64,
+    /// Parked in the background tray: hidden from the main tab strip,
+    /// reachable through the tray popover and in-place peek.
+    pub(crate) background: bool,
+    /// The foreground job finished while this tab was parked and unseen:
+    /// the tray badge keeps an accent dot until the user peeks/unparks.
+    pub(crate) bg_attention: bool,
     /// Something in this tab wanted attention while it was unseen (bell,
     /// notification, OSC 7501 blocked/done/error): the start of its glow
     /// pulse. Cleared when the user sees the tab; see `App::tab_seen`.
     pub(crate) attention: Option<Instant>,
+    /// Pane arrangement, focus, and zoom. Always contains exactly the IDs
+    /// in [`Self::panes`].
+    pub(crate) tree: crate::panes::PaneTree,
+    /// Never empty; order is creation order, not layout order.
+    pub(crate) panes: Vec<Pane>,
+    /// Which pane's output the drain serves next within this tab's turn
+    /// (the focused pane alternates with a persistent round-robin cursor).
+    pub(crate) pane_order: super::scheduling::DrainSchedule,
+    /// Pane that pointer events act on while a handler runs, when it differs
+    /// from the focused pane (the wheel scrolls the pane under the pointer
+    /// without stealing focus). `Deref` follows it; always cleared again by
+    /// [`App::with_pointer_target`].
+    pub(crate) input_target: Option<u64>,
+}
+
+impl std::ops::Deref for Tab {
+    type Target = Pane;
+
+    fn deref(&self) -> &Pane {
+        &self.panes[self.target_index()]
+    }
+}
+
+impl std::ops::DerefMut for Tab {
+    fn deref_mut(&mut self) -> &mut Pane {
+        let index = self.target_index();
+        &mut self.panes[index]
+    }
 }
 
 impl Tab {
-    /// Resize this tab's terminal and PTY when the grid dimensions changed,
+    pub(crate) fn new(id: u64, terminal: Terminal, pty: PtySession) -> Self {
+        Self {
+            id,
+            background: false,
+            bg_attention: false,
+            attention: None,
+            tree: crate::panes::PaneTree::new(id),
+            panes: vec![Pane::new(id, terminal, pty)],
+            pane_order: super::scheduling::DrainSchedule::default(),
+            input_target: None,
+        }
+    }
+
+    /// A foreground job runs in any pane (the tab's tray/strip "running" state).
+    pub(crate) fn any_running(&self) -> bool {
+        self.panes.iter().any(|pane| pane.running)
+    }
+
+    /// OSC 7501 record counts across every pane, for the tab badge.
+    pub(crate) fn status_summary(&self) -> crate::progstatus::StatusSummary {
+        let mut total = crate::progstatus::StatusSummary::default();
+        for pane in &self.panes {
+            total.merge(pane.terminal.status().summary());
+        }
+        total
+    }
+
+    /// Focus moved to pane `id`: whatever it flagged is now read.
+    pub(crate) fn pane_focused(&mut self, id: u64) {
+        if let Some(pane) = self.pane_mut(id) {
+            pane.pane_attention = false;
+            pane.terminal.acknowledge_status();
+        }
+    }
+
+    /// Index of the pane `Deref` resolves to: the pointer target while a
+    /// handler set one, else the focused pane.
+    fn target_index(&self) -> usize {
+        let id = self.input_target.unwrap_or_else(|| self.tree.focus());
+        self.panes
+            .iter()
+            .position(|pane| pane.id == id)
+            .unwrap_or_else(|| self.focus_index())
+    }
+
+    /// Index of the focused pane in [`Self::panes`].
+    pub(crate) fn focus_index(&self) -> usize {
+        let focus = self.tree.focus();
+        self.panes
+            .iter()
+            .position(|pane| pane.id == focus)
+            .unwrap_or(0)
+    }
+
+    /// Remove pane `id`, its sibling taking the space. Returns `false` (and
+    /// changes nothing) when it is the tab's only pane or does not exist; the
+    /// caller closes the whole tab in the first case.
+    pub(crate) fn remove_pane(&mut self, id: u64) -> bool {
+        if self.tree.close(id) != crate::panes::Closed::Removed {
+            return false;
+        }
+        if let Some(index) = self.panes.iter().position(|pane| pane.id == id) {
+            self.panes.remove(index);
+            self.pane_order.removed(&[index], self.panes.len());
+        }
+        true
+    }
+
+    /// The focused pane.
+    #[cfg(test)]
+    pub(crate) fn focused(&self) -> &Pane {
+        &self.panes[self.focus_index()]
+    }
+
+    pub(crate) fn focused_mut(&mut self) -> &mut Pane {
+        let index = self.focus_index();
+        &mut self.panes[index]
+    }
+
+    /// Resize every visible pane's terminal and PTY to its layout rectangle.
+    /// Hidden (zoomed-away) panes keep their last size, so toggling zoom
+    /// does not signal their children. Returns whether any pane resized.
+    pub(crate) fn apply_layout(&mut self, geo: &super::panes::PaneGeometry<'_>) -> bool {
+        let layout = geo.layout(self);
+        let mut changed = false;
+        for (id, rect) in layout.panes {
+            let (cols, rows) = geo.grid_for(rect);
+            if let Some(pane) = self.pane_mut(id) {
+                changed |= pane.resize(cols, rows);
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn pane(&self, id: u64) -> Option<&Pane> {
+        self.panes.iter().find(|pane| pane.id == id)
+    }
+
+    pub(crate) fn pane_mut(&mut self, id: u64) -> Option<&mut Pane> {
+        self.panes.iter_mut().find(|pane| pane.id == id)
+    }
+
+    /// Re-query the kernel facts behind `$command` / `$cwd` for every pane
+    /// whose PTY produced output since the last query. A finished job in an
+    /// unseen parked tab raises the tray attention dot.
+    pub(crate) fn refresh_title(&mut self, displayed: bool) -> TitleRefresh {
+        let mut total = TitleRefresh::default();
+        for pane in &mut self.panes {
+            if !std::mem::take(&mut pane.title_dirty) {
+                continue;
+            }
+            let refresh = pane.refresh_title();
+            total.cwd_changed |= refresh.cwd_changed;
+            total.chrome_changed |= refresh.chrome_changed;
+            if refresh.job_ended && self.background && !displayed && !self.bg_attention {
+                self.bg_attention = true;
+                total.chrome_changed = true;
+            }
+        }
+        total
+    }
+}
+
+impl Pane {
+    /// Resize this pane's terminal and PTY when the grid dimensions changed,
     /// clearing any active selection whose coordinates no longer match.
     pub(crate) fn resize(&mut self, cols: usize, rows: usize) -> bool {
         if cols == self.terminal.cols() && rows == self.terminal.rows() {
@@ -134,6 +310,14 @@ impl Tab {
         self.select_mode = crate::selection::SelectMode::Char;
         self.select_anchor = None;
         true
+    }
+
+    /// Drop the selection and any in-progress drag.
+    pub(crate) fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selecting = false;
+        self.select_mode = crate::selection::SelectMode::Char;
+        self.select_anchor = None;
     }
 
     /// Global indices move when history is evicted. Keep a drag on the same
@@ -176,10 +360,8 @@ impl Tab {
             id,
             terminal,
             pty,
-            background: false,
             running: false,
             last_finished_version: 0,
-            bg_attention: false,
             selection: None,
             selecting: false,
             select_mode: crate::selection::SelectMode::Char,
@@ -191,13 +373,14 @@ impl Tab {
             link_hints: LinkHintCache::default(),
             sync: super::scheduling::SyncPresentation::default(),
             visual_dirty: true,
+            title_dirty: false,
             last_key_write: None,
             last_output: None,
             last_service: None,
             input_notice: None,
             pending_reply: None,
             spawn_cwd: None,
-            attention: None,
+            pane_attention: false,
         }
     }
 
@@ -257,7 +440,7 @@ impl Tab {
     ///
     /// Returns whether the shell's cwd changed (a session-snapshot input)
     /// and whether job state changed (a tray-badge repaint input).
-    pub(crate) fn refresh_title(&mut self, displayed: bool) -> TitleRefresh {
+    pub(crate) fn refresh_title(&mut self) -> TitleRefresh {
         // Latency probe: this runs on the UI thread between echo and
         // paint, so a slow query delays every keystroke's frame.
         let start = Instant::now();
@@ -283,22 +466,18 @@ impl Tab {
         let command_finished = finished_version != self.last_finished_version;
         self.last_finished_version = finished_version;
         let mut chrome_changed = false;
+        let mut job_ended = false;
         if running != self.running {
             self.running = running;
             chrome_changed = true;
-            if !running && self.background && !displayed {
-                self.bg_attention = true;
-            }
+            job_ended |= !running;
             // OSC 7501: a finished job's working/blocked/idle records are
             // stale; its done/error results stay until the tab is seen.
             if !running {
                 self.terminal.end_job();
             }
         } else if command_finished && !running {
-            if self.background && !displayed && !self.bg_attention {
-                self.bg_attention = true;
-                chrome_changed = true;
-            }
+            job_ended = true;
             self.terminal.end_job();
         }
         let mut cwd_changed = false;
@@ -329,6 +508,7 @@ impl Tab {
         TitleRefresh {
             cwd_changed,
             chrome_changed,
+            job_ended,
         }
     }
 
@@ -806,7 +986,7 @@ impl App {
             .map(|(i, t)| crate::tabbar::TabLabel {
                 id: t.id,
                 title: self.title_for_tab(i, t),
-                status: t.terminal.status().summary(),
+                status: t.status_summary(),
                 glow: t.attention,
             })
             .collect()
@@ -821,9 +1001,9 @@ impl App {
             .map(|(i, t)| crate::tabbar::BackgroundTabLabel {
                 id: t.id,
                 title: self.title_for_tab(i, t),
-                running: t.running,
+                running: t.any_running(),
                 attention: t.bg_attention,
-                status: t.terminal.status().summary(),
+                status: t.status_summary(),
                 glow: t.attention,
             })
             .collect()
@@ -837,7 +1017,19 @@ impl App {
             return false;
         };
         let glowed = tab.attention.take().is_some();
-        tab.terminal.acknowledge_status() || glowed
+        // Every pane's results are read once their tab is on screen; only the
+        // focused pane's own marker clears, the others keep their outline
+        // until focused (they are visible but not what the user is typing in).
+        let mut acknowledged = false;
+        for pane in &mut tab.panes {
+            acknowledged |= pane.terminal.acknowledge_status();
+        }
+        let focus = tab.tree.focus();
+        let marked = tab.pane(focus).is_some_and(|pane| pane.pane_attention);
+        if marked {
+            tab.pane_focused(focus);
+        }
+        acknowledged || glowed || marked
     }
 
     /// Route one tab's attention signal (bell, notification, OSC 7501
@@ -845,7 +1037,39 @@ impl App {
     /// window has nothing to flag: its results are read on the spot. An
     /// unseen tab starts (or, after [`crate::tabbar::GLOW_REPULSE`],
     /// restarts) its glow. Returns whether chrome changed.
+    #[cfg(test)]
     pub(crate) fn tab_wants_attention(&mut self, index: usize, now: Instant) -> bool {
+        self.tab_wants_attention_from(index, None, now)
+    }
+
+    /// [`Self::tab_wants_attention`] for output from `pane` (when known): the
+    /// pane gets its own outline unless it is the pane the user is typing in
+    /// on a tab they are looking at.
+    pub(crate) fn tab_wants_attention_from(
+        &mut self,
+        index: usize,
+        pane: Option<u64>,
+        now: Instant,
+    ) -> bool {
+        let seen = tab_is_seen(index, self.active, self.focused);
+        let mut marked = false;
+        if let Some(id) = pane
+            && let Some(tab) = self.tabs.get_mut(index)
+        {
+            let watched = seen && tab.tree.focus() == id;
+            if !watched
+                && let Some(p) = tab.pane_mut(id)
+                && !p.pane_attention
+            {
+                p.pane_attention = true;
+                marked = true;
+            }
+        }
+        let tab_changed = self.tab_wants_attention_inner(index, now);
+        marked || tab_changed
+    }
+
+    fn tab_wants_attention_inner(&mut self, index: usize, now: Instant) -> bool {
         if tab_is_seen(index, self.active, self.focused) {
             return self.tab_seen(index);
         }
@@ -959,6 +1183,8 @@ impl App {
             can_move_left: index > 0,
             can_move_right: index + 1 < foreground,
             has_path: tab.current_cwd().is_some(),
+            can_split_right: self.can_split_tab(index, crate::panes::Axis::Columns),
+            can_split_down: self.can_split_tab(index, crate::panes::Axis::Rows),
             can_close_others: foreground > 1,
             can_close_right: index + 1 < foreground,
             park_shortcut: is_active
@@ -1072,7 +1298,7 @@ impl App {
         }
     }
 
-    fn waker(&self) -> impl Fn() + Send + Sync + 'static {
+    pub(crate) fn waker(&self) -> impl Fn() + Send + Sync + 'static {
         let proxy = self.proxy.clone();
         move || {
             if let Some(p) = proxy.as_ref() {
@@ -1098,13 +1324,20 @@ impl App {
             }
             _ => return,
         };
-        let term_w = term_width_px(w, scale, &self.config.terminal);
-        let term_h = term_height_px(h, scale, self.tabs.len(), &self.config.tabbar);
-        let (cols, rows) =
-            super::compute_grid_size(term_w, term_h, cell_w, line_h, &self.config.terminal);
+        let geo = super::panes::PaneGeometry::new(
+            (w, h),
+            scale,
+            self.tabs.len(),
+            (cell_w, line_h),
+            (
+                &self.config.tabbar,
+                &self.config.terminal,
+                &self.config.panes,
+            ),
+        );
         let mut changed = false;
         for tab in &mut self.tabs {
-            changed |= tab.resize(cols, rows);
+            changed |= tab.apply_layout(&geo);
         }
         if changed {
             if let Some(r) = self.renderer.as_mut() {
@@ -1334,6 +1567,12 @@ impl App {
         match action {
             crate::tabbar::TabContextAction::Duplicate(id) => {
                 self.duplicate_tab(id);
+            }
+            crate::tabbar::TabContextAction::SplitRight(id) => {
+                self.split_tab_by_id(id, crate::panes::Axis::Columns);
+            }
+            crate::tabbar::TabContextAction::SplitDown(id) => {
+                self.split_tab_by_id(id, crate::panes::Axis::Rows);
             }
             crate::tabbar::TabContextAction::Park(id) => {
                 self.park_tab_for_window(id);
@@ -1787,7 +2026,10 @@ mod tests {
             tab.selection = Some(Selection::new(CellPos { x: 1, y: 1 }));
             tab.search.focus_or_open();
             tab.search.query = id.to_string();
-            tab.search.refresh(tab.terminal.grid());
+            {
+                let pane = tab.focused_mut();
+                pane.search.refresh(pane.terminal.grid());
+            }
             app.tabs.push(tab);
             inputs.push(input);
         }
@@ -1800,9 +2042,11 @@ mod tests {
         let (mut app, inputs) = app_with_tabs(5);
         app.active = 2;
         let active_id = app.tabs[2].id;
-        app.snapshot_tab = Some(active_id);
-        app.snapshot_version = app.tabs[2].terminal.grid().version;
-        let snapshot_version = app.snapshot_version;
+        let snapshot_version = app.tabs[2].terminal.grid().version;
+        app.snapshots
+            .entry(active_id)
+            .or_default()
+            .refresh(app.tabs[2].terminal.grid());
         let versions: Vec<_> = app
             .tabs
             .iter()
@@ -1811,7 +2055,10 @@ mod tests {
         let views: Vec<_> = app
             .tabs
             .iter_mut()
-            .map(|tab| tab.search.view(tab.terminal.grid()).unwrap())
+            .map(|tab| {
+                let pane = tab.focused_mut();
+                pane.search.view(pane.terminal.grid()).unwrap()
+            })
             .collect();
         app.pty_schedule
             .add_bytes(super::super::scheduling::MAX_DRAIN_BYTES);
@@ -1824,8 +2071,12 @@ mod tests {
         ] {
             assert!(app.reorder_tab(movement));
             assert_eq!(app.tabs[app.active].id, active_id);
-            assert_eq!(app.snapshot_tab, Some(active_id));
-            assert_eq!(app.snapshot_version, snapshot_version);
+            assert_eq!(
+                app.snapshots
+                    .get(&active_id)
+                    .map(|snapshot| snapshot.version),
+                Some(snapshot_version)
+            );
             assert!(
                 app.pty_schedule.exhausted(Duration::ZERO),
                 "a move cannot reset the shared turn budget"
@@ -1836,7 +2087,8 @@ mod tests {
                 assert_eq!(tab.terminal.grid().scrollback_len(), 1);
                 assert!(tab.selection.is_some());
                 assert_eq!(tab.search.query, id.to_string());
-                let view = tab.search.view(tab.terminal.grid()).unwrap();
+                let pane = tab.focused_mut();
+                let view = pane.search.view(pane.terminal.grid()).unwrap();
                 assert!(
                     std::sync::Arc::ptr_eq(&view, &views[id]),
                     "search cache travels with the tab"
@@ -1922,7 +2174,8 @@ mod tests {
             app.active = active;
             let version = app.tabs[1].terminal.grid().version;
             let tab = &mut app.tabs[1];
-            let search = tab.search.view(tab.terminal.grid()).unwrap();
+            let pane = tab.focused_mut();
+            let search = pane.search.view(pane.terminal.grid()).unwrap();
             app.park_tab_for_window(1);
             assert_eq!(app.tabs[app.active].id, 0);
             assert_eq!(app.foreground_count(), 2);
@@ -1933,10 +2186,10 @@ mod tests {
             assert_eq!(tab.terminal.grid().scrollback_len(), 1);
             assert!(tab.selection.is_some());
             assert_eq!(tab.search.query, "1");
-            assert!(std::sync::Arc::ptr_eq(
-                &search,
-                &tab.search.view(tab.terminal.grid()).unwrap()
-            ));
+            assert!(std::sync::Arc::ptr_eq(&search, &{
+                let pane = tab.focused_mut();
+                pane.search.view(pane.terminal.grid()).unwrap()
+            }));
             assert!(inputs.iter().all(|input| input.try_recv().is_err()));
             assert!(tab.pty.write(b"same transport".to_vec()));
             assert_eq!(inputs[1].try_recv().unwrap(), b"same transport");
@@ -2934,6 +3187,8 @@ mod tests {
         assert!(view.has_path);
         assert!(view.can_close_others);
         assert!(view.can_close_right);
+        // No window geometry in headless tests, so no split has room.
+        assert!(!view.can_split_right && !view.can_split_down);
         assert!(view.park_shortcut.is_some());
 
         // Inactive leftmost tab: cannot move left, no park shortcut hint, no path.
@@ -2996,5 +3251,19 @@ mod tests {
         app.handle_tab_context_action(TabContextAction::Close(0));
         assert_eq!(app.tab_menu, None);
         assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [1]);
+        // Split actions close the menu too; headless (no window geometry) the
+        // split itself is refused without disturbing the tab.
+        for action in [
+            TabContextAction::SplitRight(1),
+            TabContextAction::SplitDown(1),
+        ] {
+            app.tab_menu = Some(TabContextMenu {
+                tab_id: 1,
+                pos: [20.0, 20.0],
+            });
+            app.handle_tab_context_action(action);
+            assert_eq!(app.tab_menu, None);
+            assert_eq!(app.tabs[0].panes.len(), 1);
+        }
     }
 }

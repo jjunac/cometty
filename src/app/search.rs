@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::App;
-use super::tab::Tab;
+use super::tab::Pane;
 use crate::config::InputConfig;
 use crate::grid::Grid;
 use crate::search::{self, Match, SearchView};
@@ -359,16 +359,17 @@ impl App {
         if !tab.search.open {
             return;
         }
-        let grid = tab.terminal.grid();
-        if tab.search.refresh(grid) {
-            reveal_search_match(tab);
+        let pane = tab.focused_mut();
+        let grid = pane.terminal.grid();
+        if pane.search.refresh(grid) {
+            reveal_search_match(pane);
         }
     }
 
     /// The active tab's highlight snapshot for the renderer.
     pub(crate) fn search_view(&mut self) -> Option<Arc<SearchView>> {
-        let tab = self.active_tab_mut()?;
-        tab.search.view(tab.terminal.grid())
+        let pane = self.active_tab_mut()?.focused_mut();
+        pane.search.view(pane.terminal.grid())
     }
 
     /// True when physical `(x, y)` is over the painted find bar, so presses
@@ -383,7 +384,7 @@ impl App {
 }
 
 /// Scroll the current match on screen with the least movement.
-fn reveal_search_match(tab: &mut Tab) -> bool {
+fn reveal_search_match(tab: &mut Pane) -> bool {
     let grid = tab.terminal.grid();
     let Some(m) = tab.search.current_match_in(grid) else {
         return false;

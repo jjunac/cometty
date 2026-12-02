@@ -21,14 +21,45 @@ inputs and resource-lifetime requirements:
 
 | Layer | Identity / invalidation |
 | --- | --- |
-| Shared app snapshot | Stable tab ID + grid version; each visible row compares `(row ID, revision, width/sub-row key)` before copying |
-| Shaped rows | Per-position hashes of cluster text, width, bold/italic, effective foreground; clear on metrics/theme/viewport changes |
+| App snapshot, per visible pane | Stable pane ID + grid version; each visible row compares `(row ID, revision, width/sub-row key)` before copying; panes that leave the screen release their copy |
+| Shaped rows, per pane | Per-position hashes of cluster text, width, bold/italic, effective foreground **under the pane's theme** (focused vs dimmed); clear on metrics/theme/size changes |
 | Natural advances | Cluster text + weight/style within a font/metrics generation |
 | Final advanced shaping runs | Text + full attributes (including spacing/features/color) + direction, within the shared font database generation; 512 entries / 2 MiB accounted capacities |
-| Prepared glyph instances | Shared text-buffer revision + surface width/height + left prompt-gutter offset + tab-bar offset + default text color |
-| Background cell quads | Grid version + layout (surface size, left prompt-gutter offset, tab-bar offset, cell metrics, underline thickness, scale inset, theme) + selection + search, link-hint, and prompt-mark views; a tab switch invalidates, because equal versions can hold different rows |
-| Cursor quads | Rebuilt every frame and drawn after the cells; a cell-cache hit uploads only these |
+| Prepared glyph instances | One key per pane, compared as a list: pane ID + that pane's text revision + surface size + its rectangle edges + left text offset + default text color. Changing any pane re-prepares all of them (one shared `prepare` call and atlas) |
+| Background cell quads, per pane | Grid version + layout (surface size, the pane's origin plus gutter, cell metrics, underline thickness, scale inset, **dimmed** theme) + selection + search, link-hint, and prompt-mark views |
+| Cursor quads | Rebuilt every frame per pane and drawn after that pane's cells; a cell-cache hit uploads only these |
+| Dividers and borders | One small shared vertex buffer rebuilt each frame and uploaded only when its vertices differ; drawn after pane backgrounds and before text |
 | Chrome | Repaint from current UI state; no retained egui output |
+
+### Split panes
+
+The renderer keeps one `PaneSlot` per pane ID (`renderer/pane_slot.rs`): a shaped
+`Buffer`, row hashes, a text revision, its own `BgGeometry`, and its own vertex
+buffer. Font system, glyph atlas, advance cache, and shaped-run cache stay shared,
+so N panes cost N shaped buffers, not N font stacks. `render` takes a `PaneView`
+list (rectangle, rows, version, cursor, highlights, focus, attention, scrollbar
+inputs) and `PaneChrome` (divider rectangles, dimming, focus-border, zoom).
+
+- A frame draws every pane's cell and cursor quads, then dividers and borders,
+  then text for all panes in a single `TextRenderer::prepare` with one `TextArea`
+  (clipped to its rectangle) per pane, then egui. The atlas-pin and returned-frame
+  upload rules are unchanged.
+- **Dimming** is `Theme::pane_dim_pct`, applied where colors resolve
+  (`Color::resolve_fg/bg`), so truecolor cells dim like palette ones and both text
+  and quads follow. Focusing a different pane changes two panes' themes and so
+  reshapes just those two. A single pane, or a zoomed one, is never dimmed.
+- **Slots** are created on first use. Slots of panes not drawn this frame are kept
+  only up to four (most recently used), so a quick tab switch back reuses shaped
+  rows while closed panes' buffers are released.
+- **Scrollbars** are egui areas per pane, inside the pane's rectangle, each with
+  its own fade/drag state; `RenderOutput::scroll_to` names the pane.
+- **Synchronized output** holds a pane's snapshot while the other panes keep
+  updating; the frame is skipped only when every visible pane is held.
+
+Verification boundary: the layout, hit-testing, key, dimming, and cache-key logic
+are unit-tested headless. The multi-`TextArea` GPU path, per-pane vertex buffers,
+and divider drawing have **not** been exercised by an automated GPU test; verify
+them on a machine with a display.
 
 On tab switch, force a content comparison even if both tabs have the same numeric
 grid version. Identical shaped text may reuse preparation if placement/color also

@@ -24,6 +24,7 @@ pub enum SettingsSection {
     Selection,
     Scrollbar,
     Tabbar,
+    Panes,
     Input,
     Links,
     Clipboard,
@@ -32,7 +33,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Theme,
         Self::Font,
         Self::Window,
@@ -43,6 +44,7 @@ impl SettingsSection {
         Self::Selection,
         Self::Scrollbar,
         Self::Tabbar,
+        Self::Panes,
         Self::Input,
         Self::Links,
         Self::Clipboard,
@@ -62,6 +64,7 @@ impl SettingsSection {
             Self::Selection => "Selection",
             Self::Scrollbar => "Scrollbar",
             Self::Tabbar => "Tab bar",
+            Self::Panes => "Panes",
             Self::Input => "Input",
             Self::Links => "Links",
             Self::Clipboard => "Clipboard",
@@ -191,6 +194,9 @@ pub struct ApplyActions {
     pub window_size: bool,
     pub terminal: bool,
     pub chrome: bool,
+    /// `[panes]` changed: divider width resizes every pane; the rest only
+    /// needs a repaint. Not part of `chrome` (no renderer reconfiguration).
+    pub panes: bool,
     pub log: bool,
     /// `[update]` changed. Deliberately not part of `chrome`: an update-only
     /// edit must not reach `Renderer::apply_config` (keeps shaping caches).
@@ -213,6 +219,7 @@ pub fn diff_actions(old: &Config, new: &Config) -> ApplyActions {
         || old.input != new.input
         || old.links != new.links
         || old.clipboard != new.clipboard;
+    let panes = old.panes != new.panes;
     let log = old.log != new.log;
     let update = old.update != new.update;
     let any = old != new;
@@ -222,6 +229,7 @@ pub fn diff_actions(old: &Config, new: &Config) -> ApplyActions {
         window_size,
         terminal,
         chrome,
+        panes,
         log,
         update,
         any,
@@ -242,6 +250,7 @@ pub fn reset_section(config: &mut Config, section: SettingsSection) {
         SettingsSection::Selection => config.selection = defaults.selection,
         SettingsSection::Scrollbar => config.scrollbar = defaults.scrollbar,
         SettingsSection::Tabbar => config.tabbar = defaults.tabbar,
+        SettingsSection::Panes => config.panes = defaults.panes,
         SettingsSection::Input => config.input = defaults.input,
         SettingsSection::Links => config.links = defaults.links,
         SettingsSection::Clipboard => config.clipboard = defaults.clipboard,
@@ -548,7 +557,7 @@ mod tests {
 
     #[test]
     fn updates_section_listed_and_resets() {
-        assert_eq!(SettingsSection::ALL.len(), 15);
+        assert_eq!(SettingsSection::ALL.len(), 16);
         assert!(SettingsSection::ALL.contains(&SettingsSection::Updates));
         assert_eq!(SettingsSection::Updates.title(), "Updates");
         let mut c = Config::default();
@@ -557,6 +566,16 @@ mod tests {
         reset_section(&mut c, SettingsSection::Updates);
         assert_eq!(c.update, Config::default().update);
         assert_eq!(c.font.size, 24.0, "other sections untouched");
+    }
+
+    #[test]
+    fn a_panes_edit_routes_only_to_panes() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.panes.inactive_dim = 0.5;
+        let a = diff_actions(&old, &new);
+        assert!(a.panes && a.any);
+        assert!(!a.chrome && !a.font && !a.theme && !a.terminal && !a.window_size && !a.log);
     }
 
     /// An update-only edit routes only to `update`, never `chrome`,

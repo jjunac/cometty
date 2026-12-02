@@ -64,6 +64,15 @@ is the thin macOS `muda` adapter building **Cometty**, **Shell**, **Edit**,
 **View**, **Window** (`set_as_windows_menu_for_nsapp`), and **Help**
 (`set_as_help_menu_for_nsapp`).
 
+The Shell menu's pane items (Split Pane Right/Down, Zoom Pane, Equalize Panes)
+are `muda::IconMenuItem`s. [`pane_icon.rs`](../src/pane_icon.rs) is the single
+glyph definition: egui paints its rectangles directly in the tab context menu,
+and the native menu rasterizes them to alpha-only RGBA. `muda` does not mark
+images as templates, so `NativeMenu::install` flags every menu item image as a
+template afterwards; AppKit then tints the glyphs for light and dark menus. This
+was verified to compile and unit-tested for geometry, but native appearance
+needs a manual check on a real display.
+
 - **AppKit shortcut interception vs. egui text fields:** Because `NSMenu`
   accelerators run in `performKeyEquivalent:` before `winit` emits
   `KeyboardInput`, **Edit → Cut / Copy / Paste / Select All** route through
@@ -329,6 +338,61 @@ clipboard contents. Decode and final-text caps are separate from the raw OSC
 bound. Handle operations before tab-index removal so replies stay with the
 requesting tab. Log sizes/policy decisions, never clipboard payload contents.
 
+## Split panes
+
+Sources: [`panes.rs`](../src/panes.rs) (pure tree and geometry),
+[`app/panes.rs`](../src/app/panes.rs) (commands, hit-testing, drag),
+[`input.rs`](../src/input.rs) (`pane_shortcut`).
+
+A tab owns a binary split tree of pane IDs plus its `Pane` payloads. Pane IDs
+share the tab-ID counter, so they are session-unique, and a tab's first pane
+takes the tab's ID. `Tab` dereferences to a pane, so code written for "the
+active terminal" acts on the **focused pane**; code that needs every pane
+iterates `Tab::panes` explicitly.
+
+- **Shortcuts** resolve in `keyboard.rs` after the find bar and before copy/paste,
+  and never reach the PTY. Splits, zoom, and equalize ignore key repeat; focus and
+  resize repeat. `Cmd`+Alt+letter is never used (macOS composes it).
+- **Focus:** a press on a pane focuses it first and then acts there (selection,
+  link open, mouse report), so a click is never delivered to a pane that is about
+  to lose it. Chrome presses (tab bar, find bar, popover, tab menu, update notice,
+  open panels or modal) never move focus. Directional focus picks the nearest
+  rectangle by edge distance, then overlap; moving focus leaves zoom.
+- **Pointer target:** the wheel acts on the pane under the pointer without moving
+  focus. It sets `Tab::input_target` for the duration of the handler
+  (`App::with_pointer_target`), which `Deref` follows and which is always
+  cleared. Hover-only features (link underlines, prompt-gutter tooltip, mouse
+  motion reports) follow the focused pane.
+- **Cells:** `Renderer::cell_in_pane`/`cell_in_pane_clamped` map pixels to the
+  target pane's grid, using its rectangle and gutter; there is no window-global
+  grid mapping any more.
+- **Dividers:** `ChromeHover::Divider(axis)` gives the resize cursor and, like
+  other hover targets, repaints on entering, leaving, or switching orientation. A
+  left press on a divider (2 logical points of slop) starts a `PaneDrag` that owns
+  the pointer until release; ratios change per move and terminals/PTYs resize once
+  per frame (`pane_layout_dirty`, applied before output is fed). A pane closing
+  mid-drag ends it. Key resizes, equalize, and zoom call the same
+  `after_layout_change`.
+- **Close:** `Cmd+W` closes the focused pane, then the tab on the last pane. A
+  shell exit removes only its pane (`Tab::remove_pane`), the sibling inheriting
+  the space; the tab closes with its last pane.
+- **Confirmation:** `PendingClose::Pane` guards a pane close; tab, bulk, window,
+  and quit closes list a running job per pane (`RunningJob::pane_id`). A pane that
+  disappears drops its job (and a `Pane` confirmation) from an open dialog.
+- **Search, selection, scrollbar, link cache:** per pane. Only the focused pane
+  draws the find bar and its highlights.
+- **Attention:** each pane has its own marker (`Pane::pane_attention`, a border
+  tint) set when it flags something and is not the focused pane of a tab the user
+  is looking at. The tab's glow (`Tab::attention`) still follows `App::tab_seen`;
+  seeing a tab clears its glow, acknowledges every pane's OSC 7501 results, and
+  clears only the focused pane's marker. Focusing a pane clears its marker. Tab
+  badges sum OSC 7501 counts and "running" over all panes; the title, `$cwd`, and
+  hover card come from the focused pane.
+
+Zoom shows only the focused pane at the full area. Hidden panes keep draining and
+keep their last grid size, so zooming never signals their children; navigation,
+a split, closing the zoomed pane, or the toggle ends it. Equalize also leaves zoom.
+
 ## Tab ordering and pointer ownership
 
 Tab bodies support primary-button drag-to-reorder within the existing window.
@@ -403,6 +467,11 @@ stable `Tab::id`:
 - **Duplicate Tab:** spawns a new foreground tab immediately to the right
   (`index + 1`) in `local_cwd().or_else(|| shell_cwd())` when that directory
   exists, updating `DrainSchedule::inserted`.
+- **Split Right / Split Down:** `App::split_tab_by_id` splits that tab's
+  *focused* pane through the same `plan_split` path as the shortcut, without
+  switching tabs; each row is disabled when a dry-run `plan_split`
+  (`App::can_split_tab`) finds no room (pane cap or minimum size). Rows carry
+  `PaneIcon` glyphs painted in a fixed left gutter that every label reserves.
 - **Send to Background:** shares `App::park_tab_for_window(id)` and displays the
   configured shortcut hint when the clicked tab is active.
 - **Move Left / Move Right:** shares `App::reorder_tab` within the foreground

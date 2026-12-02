@@ -251,6 +251,17 @@ impl App {
         }
         // Explicit copy/paste never reaches the PTY.
         if event.state == ElementState::Pressed {
+            // Pane commands never reach the PTY either. Splits, zoom, and
+            // equalize ignore key repeat so a held combo cannot cascade.
+            if let Some(command) =
+                crate::input::pane_shortcut(&event.logical_key, &self.modifiers, &self.config.input)
+                && (command.needs_split() || self.active_tab_is_split())
+            {
+                if !(event.repeat && command.ignores_repeat()) {
+                    self.run_pane_command(command);
+                }
+                return KeyOutcome::Continue;
+            }
             if crate::input::is_background_tab_shortcut(
                 &event.logical_key,
                 &self.modifiers,
@@ -299,7 +310,7 @@ impl App {
                 &self.modifiers,
                 &self.config.input,
             ) {
-                if !event.repeat && self.request_close_active_tab() {
+                if !event.repeat && self.request_close_active_pane() {
                     return KeyOutcome::Exit;
                 }
                 return KeyOutcome::Continue;

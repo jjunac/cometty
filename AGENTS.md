@@ -41,6 +41,7 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 | Text / GPU / chrome | `src/renderer/`, `src/theme.rs`, `src/scrollbar.rs`, `src/tabbar.rs` | [Rendering](docs/rendering.md) |
 | Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml` | [Development](docs/development.md#releasing) |
 | Input / search / links / titles | `src/app/{keyboard,mouse,search,links,tab,confirm}.rs`, pure `src/{input,search,selection,links,procinfo}.rs` | [Interaction](docs/interaction.md) |
+| Split panes | pure `src/panes.rs`, `src/app/panes.rs`, `src/renderer/pane_slot.rs` | [Split panes](docs/interaction.md#split-panes), [rendering](docs/rendering.md#split-panes) |
 | Storage limits / diagnostics | History, input, parser, search and renderer ownership | [Memory](docs/memory.md), [profiling](docs/performance.md) |
 | Idle CPU / wakeups / energy | `src/perf.rs` counters, `scripts/compare/idle-probe.py` (`make bench-idle`) | [Idle CPU and energy](docs/idle.md) |
 | Auto-update / install | `src/update/`, `src/app/update.rs`, `src/renderer/update_ui.rs` | [Updates](docs/update.md) |
@@ -61,6 +62,15 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   ignores alt-screen marks, caps retained `CommandMark`s at 4,096, bumps view
   (not content) versions, expires OSC 7501 job-scoped records on primary `A`/
   post-`C` `D`, and clears on RIS/replay.
+- **Panes:** a tab owns a `PaneTree` plus `Pane`s; pane IDs share the tab-ID
+  counter (a tab's first pane takes the tab ID). `Tab` derefs to the focused pane
+  (or `input_target` during a wheel handler, always cleared), so reach every pane
+  explicitly in drains, resizes, snapshots, config applies, and session saves.
+  Size panes only through `PaneGeometry`/`clamp_grid_size`; zoom hides panes but
+  never resizes them. Drain fairness is per tab then per pane (`pane_order`); a
+  tab visit is empty only when all its panes are. Keep the session version, tree
+  validation (counts, depth, finite ratios, 16-pane cap), unique dump names, and
+  the idle-slot bound. Dimming goes through `Theme::pane_dim_pct`, not alpha.
 - **Attention:** only unseen tabs (`index != active || !focused`) glow; every
   view path goes through `App::tab_seen`. A settled glow schedules no frames.
 - **History:** never eagerly rewrite sealed payloads on resize/theme switch or decode

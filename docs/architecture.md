@@ -17,15 +17,19 @@ App
 ├── UpdateController → mode, state, check schedule, detached update-job channel
 └── tabs: Vec<Tab>
     ├── stable session ID (independent of its vector index)
-    ├── Terminal → bounded parser + Grid → live/alternate cells + history
-    ├── PtySession → output channel + input queue + lifecycle control
-    └── selection, search, link hints, scrollbar, title facts, sync state
+    ├── PaneTree → split tree of pane IDs, focus, zoom (pure, `panes.rs`)
+    └── panes: Vec<Pane>
+        ├── stable session-unique ID (a tab's first pane takes the tab's ID)
+        ├── Terminal → bounded parser + Grid → live/alternate cells + history
+        ├── PtySession → output channel + input queue + lifecycle control
+        └── selection, search, link hints, scrollbar, title facts, sync state
 
 Process-wide services: logger/log ring and PTY child/worker supervisor
 ```
 
-The renderer, font system, glyph atlas, and snapshot are **not per-tab**.
-Terminal contents, transport queues, history, and search results are per-tab.
+The renderer, font system, and glyph atlas are **not per-tab**; the snapshot and
+shaped text are per visible pane. Terminal contents, transport queues, history, and
+search results are per-pane (a tab with no splits has one).
 This distinction matters when diagnosing memory or invalidating shared caches.
 
 | Source | Responsibility |
@@ -34,6 +38,7 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | [`app/mod.rs`](../src/app/mod.rs) | App state, cross-subsystem settings application, save/result servicing |
 | [`app/tab.rs`](../src/app/tab.rs), [`app/tab_hover.rs`](../src/app/tab_hover.rs), [`app/confirm.rs`](../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, hover-card state & process sampling, close-confirmation policy/reconciliation, title facts, selection rebasing |
 | [`session.rs`](../src/session.rs), [`app/session.rs`](../src/app/session.rs) | Session snapshot format/validation; snapshot, restore, and exit decision |
+| [`panes.rs`](../src/panes.rs), [`app/panes.rs`](../src/app/panes.rs) | Split tree, layout, navigation, resize, zoom (pure); pane geometry, commands, hit-testing, divider drag; see [interaction](interaction.md#split-panes) |
 | [`app/keyboard.rs`](../src/app/keyboard.rs), [`app/mouse.rs`](../src/app/mouse.rs) | Input dispatch, local shortcuts/selection, terminal reporting |
 | [`app/pty_io.rs`](../src/app/pty_io.rs), [`app/scheduling.rs`](../src/app/scheduling.rs) | Output drain, fair shared budget, resize, visual wake decisions |
 | [`app/redraw.rs`](../src/app/redraw.rs) | Snapshot/highlight gathering, render call, returned UI actions |
@@ -44,7 +49,7 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | [`config.rs`](../src/config.rs), [`theme.rs`](../src/theme.rs) | Typed settings/defaults and resolved colors |
 | [`update.rs`](../src/update.rs), [`update/`](../src/update), [`app/update.rs`](../src/app/update.rs), [`renderer/update_ui.rs`](../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
 | [`logbuf.rs`](../src/logbuf.rs), [`logging.rs`](../src/logging.rs), [`perf.rs`](../src/perf.rs) | Bounded logs and opt-in aggregate diagnostics |
-| [`tabbar.rs`](../src/tabbar.rs), [`scrollbar.rs`](../src/scrollbar.rs) | Testable chrome geometry and animation decisions |
+| [`tabbar.rs`](../src/tabbar.rs), [`scrollbar.rs`](../src/scrollbar.rs), [`pane_icon.rs`](../src/pane_icon.rs) | Testable chrome geometry and animation decisions; shared pane-layout menu glyphs |
 | [`procinfo.rs`](../src/procinfo.rs), [`app/menu.rs`](../src/app/menu.rs), [`menu.rs`](../src/menu.rs), [`icon.rs`](../src/icon.rs), [`platform.rs`](../src/platform.rs), [`platform/titlebar.rs`](../src/platform/titlebar.rs), [`platform/terminate.rs`](../src/platform/terminate.rs) | Best-effort OS integration, macOS menu bar model/adapter, launch-context detection, app-owned macOS titlebar gestures, and Dock/Cmd+Tab termination guard |
 
 Panel state belongs in `app/`; egui widgets belong in `renderer/`. Platform
@@ -183,7 +188,8 @@ Sources: [`session.rs`](../src/session.rs),
 
 The snapshot is `${XDG_STATE_HOME:-$HOME/.local/state}/cometty/session.toml`
 (owner-only, versioned TOML), independent of `--config`. It records tab order,
-each tab's parked (`background`) flag, each shell's working directory, the active
+each tab's parked (`background`) flag, each shell's working directory (per pane,
+with the split layout, focus, and zoom for a split tab), the active
 tab, the save time, and the last windowed logical size and physical position,
 never commands. A quit snapshot with `restore = "scrollback"` also names one
 dump per tab in the sibling owner-only `scrollback/` directory.
@@ -193,6 +199,15 @@ dump per tab in the sibling owner-only `scrollback/` directory.
   second instance starts fresh, so it cannot duplicate or clobber the first
   instance's tabs. Without an absolute `XDG_STATE_HOME` or `HOME` (and in tests)
   the session is inert.
+- **Format and splits:** version 2. A single-pane tab keeps the version 1 shape
+  (`cwd`, `scrollback`, `background`). A split tab adds `panes` (cwd + dump per pane
+  in layout order), a preorder `layout` node list (`pane` / `split` with `axis` and
+  `ratio`), and `focus`/`zoom` pane indices. Version 1 files load as single-pane
+  tabs; other versions start fresh. `sanitized` validates every tree (leaf and node
+  counts, finite ratios, at most 16 panes, bounded depth); an invalid layout keeps
+  the tab as its first pane. Restore spawns each pane at the tab size, installs the
+  tree, then resizes by layout; a pane whose shell fails to spawn is dropped and the
+  survivors share equal columns. Dump names are unique per snapshot across panes.
 - **Source of each cwd:** the kernel-reported cwd of the *shell* pid, cached by
   `Tab::refresh_title` (falling back to the restored spawn directory before the
   first query). OSC 7 is not used: it is label-truncated and may name a remote

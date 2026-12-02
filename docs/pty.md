@@ -56,6 +56,12 @@ a persistent round-robin cursor. One visit consumes at most one output chunk.
 The order survives deadline exhaustion, tab switches, and removals; restarting
 at tab zero or always at the active tab would allow starvation.
 
+Within a tab, a second persistent cursor of the same kind (`Tab::pane_order`,
+favoring the focused pane) picks which pane's chunk a visit consumes, scanning the
+remaining panes before reporting the tab empty. A flooding pane therefore cannot
+starve its sibling, and the "visits every queue within 2N slots" bound still holds
+per tab. A pane's shell exit removes that pane; its tab closes with the last pane.
+
 `new_events` resets one **256 KiB / 4 ms** allowance per event-loop turn. All
 drain call sites share bytes and accumulated drain-call elapsed time. It is a
 **cooperative allowance**: a parser callback, process query, clipboard operation,

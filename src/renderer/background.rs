@@ -1,7 +1,7 @@
 //! Background quads (custom WGSL pipeline + scratch vertex reuse).
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct BgVertex {
     pos: [f32; 2],
     color: [f32; 3],
@@ -177,6 +177,9 @@ pub(crate) struct BgLayout {
     pub(crate) height: f32,
     /// Left prompt-indicator gutter width in device pixels (`0.0` when off).
     pub(crate) x_off: f32,
+    /// Left edge of the pane (device pixels); the gutter spans
+    /// `[rect_x, x_off]`.
+    pub(crate) rect_x: f32,
     /// Tab-bar height in device pixels; it may be fractional.
     pub(crate) y_off: f32,
     pub(crate) cell_width: f32,
@@ -201,15 +204,50 @@ struct Quads<'a> {
 
 impl Quads<'_> {
     fn push(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 3]) {
-        let (sw, sh) = (self.layout.width, self.layout.height);
-        let x0 = (x / sw) * 2.0 - 1.0;
-        let y0 = 1.0 - (y / sh) * 2.0;
-        let x1 = ((x + w) / sw) * 2.0 - 1.0;
-        let y1 = 1.0 - ((y + h) / sh) * 2.0;
-        for pos in [[x0, y0], [x1, y0], [x0, y1], [x1, y0], [x1, y1], [x0, y1]] {
-            self.verts.push(BgVertex { pos, color });
-        }
+        push_rect(
+            self.verts,
+            (self.layout.width, self.layout.height),
+            (x, y, w, h),
+            color,
+        );
     }
+}
+
+/// Append one device-pixel rectangle as two triangles (surface-relative NDC).
+pub(crate) fn push_rect(
+    verts: &mut Vec<BgVertex>,
+    surface: (f32, f32),
+    (x, y, w, h): (f32, f32, f32, f32),
+    color: [f32; 3],
+) {
+    let (sw, sh) = surface;
+    let x0 = (x / sw) * 2.0 - 1.0;
+    let y0 = 1.0 - (y / sh) * 2.0;
+    let x1 = ((x + w) / sw) * 2.0 - 1.0;
+    let y1 = 1.0 - ((y + h) / sh) * 2.0;
+    for pos in [[x0, y0], [x1, y0], [x0, y1], [x1, y0], [x1, y1], [x0, y1]] {
+        verts.push(BgVertex { pos, color });
+    }
+}
+
+/// Append a `thickness`-pixel outline just inside `rect` (four non-
+/// overlapping strips, so neighbouring pixels are drawn exactly once).
+pub(crate) fn push_border(
+    verts: &mut Vec<BgVertex>,
+    surface: (f32, f32),
+    rect: crate::panes::Rect,
+    thickness: f32,
+    color: [f32; 3],
+) {
+    let (x, y, w, h) = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+    let t = thickness.min(w / 2.0).min(h / 2.0).floor();
+    if t < 1.0 {
+        return;
+    }
+    push_rect(verts, surface, (x, y, w, t), color);
+    push_rect(verts, surface, (x, y + h - t, w, t), color);
+    push_rect(verts, surface, (x, y + t, t, h - 2.0 * t), color);
+    push_rect(verts, surface, (x + w - t, y + t, t, h - 2.0 * t), color);
 }
 
 /// Quads for every cell that differs from the theme background, then its
@@ -324,12 +362,13 @@ pub(crate) fn cell_quads(
             x += span;
         }
     }
-    // Left-gutter OSC 133 exit-status accent bars. Drawn inside `[0..x_off]`
+    // Left-gutter OSC 133 exit-status accent bars. Drawn inside `[rect_x..x_off]`
     // (disjoint from every cell and cursor quad), snapped to device pixels.
-    if layout.x_off > 0.0
+    let gutter = layout.x_off - layout.rect_x;
+    if gutter > 0.0
         && let Some(prompts) = highlights.prompts
     {
-        let bx0 = layout.pad.round().min((layout.x_off - 1.0).max(0.0));
+        let bx0 = layout.rect_x + layout.pad.round().min((gutter - 1.0).max(0.0));
         let bw = (layout.pad * 2.5)
             .round()
             .max(1.0)
@@ -528,64 +567,123 @@ impl BgGeometry {
 }
 
 impl super::Renderer {
-    /// Prepare this frame's background geometry (see [`BgGeometry`]), upload
-    /// what the GPU buffer lacks, and return the vertex count to draw.
-    pub(crate) fn paint_bg(
+    /// Prepare and upload every pane's background geometry, then the shared
+    /// dividers and borders. Fills `pane_draws` with what to draw, in order.
+    pub(crate) fn paint_panes(
         &mut self,
-        grid_rows: &[Vec<crate::grid::Cell>],
-        grid_version: u64,
-        cursor: &super::CursorCtx,
-        highlights: &super::HighlightCtx<'_>,
-        tab_count: usize,
-    ) -> usize {
+        panes: &[super::PaneView<'_>],
+        chrome: &super::PaneChrome<'_>,
+        dim: f32,
+    ) {
+        self.pane_draws.clear();
+        for view in panes {
+            let theme = self.pane_theme(view.focused, dim);
+            let count = self.paint_pane_bg(view, theme);
+            self.pane_draws.push((view.id, count as u32));
+        }
+        self.paint_chrome(panes, chrome);
+    }
+
+    /// Prepare this pane's background geometry (see [`BgGeometry`]), upload
+    /// what its GPU buffer lacks, and return the vertex count to draw.
+    fn paint_pane_bg(&mut self, view: &super::PaneView<'_>, theme: crate::theme::Theme) -> usize {
         let layout = BgLayout {
             width: self.width as f32,
             height: self.height as f32,
-            x_off: self.prompt_gutter_px(),
-            y_off: self.tab_bar_px(tab_count),
+            x_off: view.rect.x as f32 + self.prompt_gutter_px(),
+            rect_x: view.rect.x as f32,
+            y_off: view.rect.y as f32,
             cell_width: self.cell_width,
             line_height: self.line_height,
             underline_h: underline_thickness(self.line_height, &self.user_config.font),
             pad: self.scale_factor.max(1.0),
-            theme: self.theme,
+            theme,
         };
         let metrics = CursorMetrics {
             underline_h: cursor_underline_thickness(self.line_height, &self.user_config.cursor),
             bar_w: bar_cursor_width(self.cell_width, &self.user_config.cursor),
         };
-        let mut upload = self.bg.prepare(
+        let Some(slot) = self.slots.get_mut(&view.id) else {
+            return 0;
+        };
+        let mut upload = slot.bg.prepare(
             &layout,
-            grid_version,
-            grid_rows,
-            highlights,
-            cursor,
+            view.version,
+            view.rows,
+            &view.highlights,
+            &view.cursor,
             &metrics,
         );
-        let vert_count = self.bg.vertices().len();
+        let vert_count = slot.bg.vertices().len();
         crate::perf::add(crate::perf::Metric::BgVertices, vert_count);
         crate::perf::peak(crate::perf::Metric::BgVertices, vert_count);
 
-        if let Some(cap) = next_bg_capacity(self.bg_vertex_capacity, vert_count) {
-            self.bg_vertex_capacity = cap;
-            self.bg_vertex_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("bg verts"),
-                size: (self.bg_vertex_capacity * std::mem::size_of::<BgVertex>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.bg.buffer_replaced();
+        if let Some(cap) = next_bg_capacity(slot.vertex_capacity, vert_count) {
+            slot.vertex_capacity = cap;
+            slot.vertex_buf = super::pane_slot::new_vertex_buffer(&self.device, cap);
+            slot.bg.buffer_replaced();
             upload = 0..vert_count;
         }
         if !upload.is_empty() {
             let offset = (upload.start * std::mem::size_of::<BgVertex>()) as u64;
             self.queue.write_buffer(
-                &self.bg_vertex_buf,
+                &slot.vertex_buf,
                 offset,
-                bytemuck::cast_slice(&self.bg.vertices()[upload]),
+                bytemuck::cast_slice(&slot.bg.vertices()[upload]),
             );
         }
-        self.bg.mark_uploaded();
+        slot.bg.mark_uploaded();
         vert_count
+    }
+
+    /// Build the dividers plus the focus/attention outlines and upload them
+    /// only when they differ from what the GPU buffer holds.
+    fn paint_chrome(&mut self, panes: &[super::PaneView<'_>], chrome: &super::PaneChrome<'_>) {
+        let surface = (self.width as f32, self.height as f32);
+        let theme = self.theme;
+        let border_px = self.scale_factor.max(1.0).round();
+        self.chrome_verts.clear();
+        let divider_color = theme.tab_border.as_linear_f32_array();
+        for d in chrome.dividers {
+            push_rect(
+                &mut self.chrome_verts,
+                surface,
+                (d.x as f32, d.y as f32, d.w as f32, d.h as f32),
+                divider_color,
+            );
+        }
+        if panes.len() > 1 || chrome.zoomed {
+            for view in panes {
+                let color = if view.focused {
+                    chrome
+                        .focus_border
+                        .then(|| theme.link.as_linear_f32_array())
+                } else if view.attention {
+                    Some(theme.palette[3].as_linear_f32_array())
+                } else {
+                    None
+                };
+                if let Some(color) = color {
+                    push_border(&mut self.chrome_verts, surface, view.rect, border_px, color);
+                }
+            }
+        }
+        let mut replaced = false;
+        if let Some(cap) = next_bg_capacity(self.chrome_capacity, self.chrome_verts.len()) {
+            self.chrome_capacity = cap;
+            self.chrome_buf = super::pane_slot::new_vertex_buffer(&self.device, cap);
+            replaced = true;
+        }
+        if replaced || self.chrome_verts != self.chrome_uploaded {
+            if !self.chrome_verts.is_empty() {
+                self.queue.write_buffer(
+                    &self.chrome_buf,
+                    0,
+                    bytemuck::cast_slice(&self.chrome_verts),
+                );
+            }
+            std::mem::swap(&mut self.chrome_verts, &mut self.chrome_uploaded);
+        }
     }
 }
 
@@ -603,6 +701,7 @@ mod tests {
             width: 1000.0,
             height: 700.0,
             x_off: 12.0,
+            rect_x: 0.0,
             y_off: 76.0,
             cell_width: 16.856,
             line_height: 35.0,
@@ -1046,6 +1145,33 @@ mod tests {
                 px >= 0.0 && px <= layout.x_off + 1e-3,
                 "gutter bar vertex x={px} leaked past x_off={}",
                 layout.x_off
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_gutter_bars_follow_a_pane_that_is_not_at_the_left_edge() {
+        let mut layout = layout();
+        layout.rect_x = 400.0;
+        layout.x_off = 412.0;
+        let rows = vec![vec![Cell::default(); 4]; 1];
+        let prompts = crate::prompt::PromptMarksView {
+            rows: vec![(0, crate::prompt::CommandStatus::Finished(Some(0)))],
+        };
+        let hl = HighlightCtx {
+            selection: None,
+            search: None,
+            links: None,
+            prompts: Some(&prompts),
+        };
+        let mut verts = Vec::new();
+        cell_quads(&layout, &rows, &hl, &mut verts);
+        assert_eq!(verts.len(), 6);
+        for v in &verts {
+            let px = (v.pos[0] + 1.0) / 2.0 * layout.width;
+            assert!(
+                (400.0 - 1e-3..=412.0 + 1e-3).contains(&px),
+                "bar x={px} outside the pane's own gutter"
             );
         }
     }

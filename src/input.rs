@@ -744,6 +744,125 @@ pub fn tab_direct_index(
     digit_index(key_without_modifiers).or_else(|| digit_index(logical_key))
 }
 
+/// A split-pane command resolved from a key press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneShortcut {
+    /// New pane to the right of the focused one.
+    SplitRight,
+    /// New pane below the focused one.
+    SplitDown,
+    Focus(crate::panes::Direction),
+    Resize(crate::panes::Direction),
+    ToggleZoom,
+    Equalize,
+}
+
+impl PaneShortcut {
+    /// Splits work on a single pane; every other command only means
+    /// something in a split tab and otherwise leaves the key to the shell.
+    pub fn needs_split(self) -> bool {
+        matches!(self, Self::SplitRight | Self::SplitDown)
+    }
+
+    /// Commands that must not repeat while the key is held.
+    pub fn ignores_repeat(self) -> bool {
+        !matches!(self, Self::Focus(_) | Self::Resize(_))
+    }
+}
+
+/// Pane shortcuts, gated by [`crate::config::InputConfig`] (`panes_super`,
+/// `panes_ctrl_shift`, `split_key`). Consumed locally, never reach the PTY.
+///
+/// - `Cmd`: `D` split right, `Shift+D` split down, `Alt+Arrow` focus,
+///   `Ctrl+Arrow` resize, `Shift+Enter` zoom, `Shift+E` equalize.
+/// - `Ctrl+Shift`: `Ctrl+Shift+D` split right, `Ctrl+Shift+Alt+D` split down,
+///   `Alt+Shift+Arrow` focus, `Ctrl+Alt+Shift+Arrow` resize,
+///   `Ctrl+Shift+Enter` zoom, `Ctrl+Shift+E` equalize.
+///
+/// Alt is never combined with a letter on the `Cmd` set: macOS composes
+/// `Alt+letter` into other characters.
+pub fn pane_shortcut(
+    logical_key: &Key,
+    modifiers: &ModifiersState,
+    config: &crate::config::InputConfig,
+) -> Option<PaneShortcut> {
+    use crate::panes::Direction;
+    let (ctrl, alt, shift, sup) = (
+        modifiers.control_key(),
+        modifiers.alt_key(),
+        modifiers.shift_key(),
+        modifiers.super_key(),
+    );
+    let arrow = match logical_key {
+        Key::Named(NamedKey::ArrowLeft) => Some(Direction::Left),
+        Key::Named(NamedKey::ArrowRight) => Some(Direction::Right),
+        Key::Named(NamedKey::ArrowUp) => Some(Direction::Up),
+        Key::Named(NamedKey::ArrowDown) => Some(Direction::Down),
+        _ => None,
+    };
+    let letter =
+        |wanted: &str| matches!(logical_key, Key::Character(s) if s.eq_ignore_ascii_case(wanted));
+    if config.panes_super && sup {
+        if let Some(dir) = arrow {
+            if alt && !ctrl && !shift {
+                return Some(PaneShortcut::Focus(dir));
+            }
+            if ctrl && !alt && !shift {
+                return Some(PaneShortcut::Resize(dir));
+            }
+            return None;
+        }
+        if ctrl || alt {
+            return None;
+        }
+        if letter(&config.split_key) {
+            return Some(if shift {
+                PaneShortcut::SplitDown
+            } else {
+                PaneShortcut::SplitRight
+            });
+        }
+        if shift && *logical_key == Key::Named(NamedKey::Enter) {
+            return Some(PaneShortcut::ToggleZoom);
+        }
+        if shift && letter("e") {
+            return Some(PaneShortcut::Equalize);
+        }
+        return None;
+    }
+    if config.panes_ctrl_shift && !sup && shift {
+        if let Some(dir) = arrow {
+            if ctrl && alt {
+                return Some(PaneShortcut::Resize(dir));
+            }
+            if alt && !ctrl {
+                return Some(PaneShortcut::Focus(dir));
+            }
+            return None;
+        }
+        if !ctrl {
+            return None;
+        }
+        if letter(&config.split_key) {
+            return Some(if alt {
+                PaneShortcut::SplitDown
+            } else {
+                PaneShortcut::SplitRight
+            });
+        }
+        if alt {
+            return None;
+        }
+        if *logical_key == Key::Named(NamedKey::Enter) {
+            return Some(PaneShortcut::ToggleZoom);
+        }
+        if letter("e") {
+            return Some(PaneShortcut::Equalize);
+        }
+    }
+    None
+}
+
 /// Prompt-to-prompt navigation direction (`OSC 133`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptJump {
@@ -1905,5 +2024,131 @@ mod tests {
             zoom_shortcut(&Key::Character("=".into()), unid, &ctrl, &off),
             None
         );
+    }
+
+    fn ch(s: &str) -> Key {
+        Key::Character(s.into())
+    }
+
+    #[test]
+    fn pane_shortcuts_on_cmd_split_focus_resize_zoom_and_equalize() {
+        use crate::panes::Direction;
+        let c = cfg();
+        let sup = ModifiersState::SUPER;
+        assert_eq!(
+            pane_shortcut(&ch("d"), &sup, &c),
+            Some(PaneShortcut::SplitRight)
+        );
+        assert_eq!(
+            pane_shortcut(&ch("D"), &(sup | ModifiersState::SHIFT), &c),
+            Some(PaneShortcut::SplitDown)
+        );
+        assert_eq!(
+            pane_shortcut(
+                &Key::Named(NamedKey::ArrowLeft),
+                &(sup | ModifiersState::ALT),
+                &c
+            ),
+            Some(PaneShortcut::Focus(Direction::Left))
+        );
+        assert_eq!(
+            pane_shortcut(
+                &Key::Named(NamedKey::ArrowDown),
+                &(sup | ModifiersState::CONTROL),
+                &c
+            ),
+            Some(PaneShortcut::Resize(Direction::Down))
+        );
+        assert_eq!(
+            pane_shortcut(
+                &Key::Named(NamedKey::Enter),
+                &(sup | ModifiersState::SHIFT),
+                &c
+            ),
+            Some(PaneShortcut::ToggleZoom)
+        );
+        assert_eq!(
+            pane_shortcut(&ch("E"), &(sup | ModifiersState::SHIFT), &c),
+            Some(PaneShortcut::Equalize)
+        );
+        // Plain Cmd+Up/Down stay prompt jumps; Cmd+Enter is untouched.
+        assert_eq!(
+            pane_shortcut(&Key::Named(NamedKey::ArrowUp), &sup, &c),
+            None
+        );
+        assert_eq!(pane_shortcut(&Key::Named(NamedKey::Enter), &sup, &c), None);
+        assert_eq!(
+            pane_shortcut(&ch("d"), &(sup | ModifiersState::ALT), &c),
+            None,
+            "macOS composes Alt+letter"
+        );
+    }
+
+    #[test]
+    fn pane_shortcuts_off_cmd_use_ctrl_shift_without_stealing_plain_ctrl_keys() {
+        use crate::panes::Direction;
+        let mut c = cfg();
+        c.panes_ctrl_shift = true;
+        let cs = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        assert_eq!(
+            pane_shortcut(&ch("D"), &cs, &c),
+            Some(PaneShortcut::SplitRight)
+        );
+        assert_eq!(
+            pane_shortcut(&ch("D"), &(cs | ModifiersState::ALT), &c),
+            Some(PaneShortcut::SplitDown)
+        );
+        assert_eq!(
+            pane_shortcut(
+                &Key::Named(NamedKey::ArrowRight),
+                &(ModifiersState::ALT | ModifiersState::SHIFT),
+                &c
+            ),
+            Some(PaneShortcut::Focus(Direction::Right))
+        );
+        assert_eq!(
+            pane_shortcut(
+                &Key::Named(NamedKey::ArrowUp),
+                &(cs | ModifiersState::ALT),
+                &c
+            ),
+            Some(PaneShortcut::Resize(Direction::Up))
+        );
+        assert_eq!(
+            pane_shortcut(&Key::Named(NamedKey::Enter), &cs, &c),
+            Some(PaneShortcut::ToggleZoom)
+        );
+        assert_eq!(
+            pane_shortcut(&ch("E"), &cs, &c),
+            Some(PaneShortcut::Equalize)
+        );
+        // Plain Ctrl+D (EOF) and Ctrl+Shift+Up (prompt jump) pass through.
+        assert_eq!(pane_shortcut(&ch("d"), &ModifiersState::CONTROL, &c), None);
+        assert_eq!(pane_shortcut(&Key::Named(NamedKey::ArrowUp), &cs, &c), None);
+        assert_eq!(pane_shortcut(&ch("d"), &ModifiersState::empty(), &c), None);
+    }
+
+    #[test]
+    fn pane_shortcuts_follow_the_config_toggles_and_split_key() {
+        let mut c = cfg();
+        c.split_key = "k".into();
+        assert_eq!(
+            pane_shortcut(&ch("k"), &ModifiersState::SUPER, &c),
+            Some(PaneShortcut::SplitRight)
+        );
+        assert_eq!(pane_shortcut(&ch("d"), &ModifiersState::SUPER, &c), None);
+        c.panes_super = false;
+        assert_eq!(pane_shortcut(&ch("k"), &ModifiersState::SUPER, &c), None);
+        c.panes_ctrl_shift = false;
+        assert_eq!(
+            pane_shortcut(
+                &ch("K"),
+                &(ModifiersState::CONTROL | ModifiersState::SHIFT),
+                &c
+            ),
+            None
+        );
+        assert!(PaneShortcut::SplitRight.ignores_repeat());
+        assert!(!PaneShortcut::Focus(crate::panes::Direction::Left).ignores_repeat());
     }
 }

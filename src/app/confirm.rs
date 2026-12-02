@@ -18,6 +18,8 @@ use super::App;
 pub(crate) enum PendingClose {
     /// Close a single tab (foreground or parked).
     Tab { id: u64 },
+    /// Close one pane of a split tab (never its last pane: that is a tab close).
+    Pane { tab: u64, pane: u64 },
     /// Bulk foreground close (`Close Other Tabs`, `Close Tabs to the Right`).
     /// `keep_id` is the anchor tab focused if the active tab is among `ids`.
     Tabs { keep_id: u64, ids: Vec<u64> },
@@ -38,6 +40,8 @@ impl PendingClose {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunningJob {
     pub tab_id: u64,
+    /// The pane whose terminal the process owns.
+    pub pane_id: u64,
     /// Executable basename of the foreground process group leader (`ssh`,
     /// `nvim`, `cargo`, `opencode`, …), or `None` when kernel lookup is
     /// unavailable (e.g. a root-owned `sudo` job).
@@ -79,6 +83,7 @@ impl ConfirmClose {
     pub(crate) fn headline(&self) -> String {
         match &self.action {
             PendingClose::Tab { .. } => "Close this tab?".to_string(),
+            PendingClose::Pane { .. } => "Close this pane?".to_string(),
             PendingClose::Tabs { .. } => {
                 if self.tab_count == 1 {
                     "Close 1 tab?".to_string()
@@ -95,6 +100,7 @@ impl ConfirmClose {
         match self.jobs.len() {
             0 => match &self.action {
                 PendingClose::Tab { .. } => "This tab will be closed.".to_string(),
+                PendingClose::Pane { .. } => "This pane will be closed.".to_string(),
                 PendingClose::Tabs { .. } | PendingClose::CloseWindow | PendingClose::Quit => {
                     if self.tab_count == 1 {
                         "1 open tab will be closed.".to_string()
@@ -107,6 +113,9 @@ impl ConfirmClose {
                 PendingClose::Tab { .. } => {
                     "A running process in this tab will be terminated:".to_string()
                 }
+                PendingClose::Pane { .. } => {
+                    "A running process in this pane will be terminated:".to_string()
+                }
                 PendingClose::Tabs { .. } | PendingClose::CloseWindow | PendingClose::Quit => {
                     "1 running process will be terminated:".to_string()
                 }
@@ -118,6 +127,7 @@ impl ConfirmClose {
     pub(crate) fn confirm_label(&self) -> &'static str {
         match &self.action {
             PendingClose::Tab { .. } => "Close Tab",
+            PendingClose::Pane { .. } => "Close Pane",
             PendingClose::Tabs { .. } => {
                 if self.tab_count == 1 {
                     "Close Tab"
@@ -156,13 +166,16 @@ impl App {
             let Some(tab) = self.tabs.get(i) else {
                 continue;
             };
-            if let Some(command) = tab.live_foreground_job() {
-                jobs.push(RunningJob {
-                    tab_id: tab.id,
-                    command,
-                    label: self.title_for_tab(i, tab),
-                    background: tab.background,
-                });
+            for pane in &tab.panes {
+                if let Some(command) = pane.live_foreground_job() {
+                    jobs.push(RunningJob {
+                        tab_id: tab.id,
+                        pane_id: pane.id,
+                        command,
+                        label: self.title_for_tab(i, tab),
+                        background: tab.background,
+                    });
+                }
             }
         }
         jobs
@@ -207,6 +220,72 @@ impl App {
             return false;
         }
         self.close_tab(index)
+    }
+
+    /// Guarded close of one pane of a split tab by stable IDs. Returns `true`
+    /// when the caller should exit the event loop (the pane was the tab's
+    /// last and the tab was the last tab).
+    pub(crate) fn request_close_pane(&mut self, tab_id: u64, pane_id: u64) -> bool {
+        if self.confirm_close.is_some() {
+            return false;
+        }
+        let Some(index) = self.tab_index(tab_id) else {
+            return self.tabs.is_empty();
+        };
+        let Some(pane) = self.tabs[index].pane(pane_id) else {
+            return false;
+        };
+        if self.tabs[index].panes.len() == 1 {
+            return self.request_close_tab(tab_id);
+        }
+        let mode = self.config.window.confirm_close_mode();
+        let jobs = if mode == ConfirmCloseMode::Never {
+            Vec::new()
+        } else {
+            pane.live_foreground_job()
+                .map(|command| RunningJob {
+                    tab_id,
+                    pane_id,
+                    command,
+                    label: self.title_for_tab(index, &self.tabs[index]),
+                    background: self.tabs[index].background,
+                })
+                .into_iter()
+                .collect()
+        };
+        if should_confirm(mode, jobs.len(), 1) {
+            self.open_confirm_close(ConfirmClose {
+                action: PendingClose::Pane {
+                    tab: tab_id,
+                    pane: pane_id,
+                },
+                jobs,
+                tab_count: 1,
+            });
+            return false;
+        }
+        self.close_pane(tab_id, pane_id)
+    }
+
+    /// `Cmd+W` / `Ctrl+Shift+W`: close the focused pane of a split tab, or
+    /// the whole tab when it has a single pane. Returns `true` when the last
+    /// tab closed and the caller should exit the event loop.
+    pub(crate) fn request_close_active_pane(&mut self) -> bool {
+        if self.confirm_close.is_some() {
+            return false;
+        }
+        let Some((tab_id, pane_id, panes)) = self
+            .active_tab()
+            .map(|tab| (tab.id, tab.tree.focus(), tab.panes.len()))
+        else {
+            return true;
+        };
+        if panes <= 1 {
+            return self.request_close_active_tab();
+        }
+        self.bg_popover_open = false;
+        self.tab_menu = None;
+        self.request_close_pane(tab_id, pane_id)
     }
 
     /// Guarded close for the active tab (`Cmd+W` / `Ctrl+Shift+W` / Shell menu).
@@ -347,6 +426,7 @@ impl App {
                 Some(index) => self.close_tab(index),
                 None => self.tabs.is_empty(),
             },
+            PendingClose::Pane { tab, pane } => self.close_pane(tab, pane),
             PendingClose::Tabs { keep_id, ids } => {
                 let foreground = self.foreground_count();
                 let mut indices: Vec<usize> = ids
@@ -395,23 +475,41 @@ impl App {
                 .position(|t| t.id == id)
                 .is_some_and(|i| !fg_only || i < foreground)
         };
+        // A job dies with its pane even when the tab survives.
+        let job_alive = |job: &RunningJob, fg_only: bool| -> bool {
+            tab_alive(job.tab_id, fg_only)
+                && self
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == job.tab_id && t.pane(job.pane_id).is_some())
+        };
         let keep = match &mut confirm.action {
+            PendingClose::Pane { tab, pane } => {
+                let alive = self
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == *tab && t.panes.len() > 1 && t.pane(*pane).is_some());
+                if alive {
+                    confirm.jobs.retain(|job| job.pane_id == *pane);
+                }
+                alive
+            }
             PendingClose::Tab { id } => {
                 let alive = tab_alive(*id, false);
                 if alive {
-                    confirm.jobs.retain(|job| tab_alive(job.tab_id, false));
+                    confirm.jobs.retain(|job| job_alive(job, false));
                 }
                 alive
             }
             PendingClose::Tabs { ids, .. } => {
                 ids.retain(|&id| tab_alive(id, true));
                 confirm.tab_count = ids.len();
-                confirm.jobs.retain(|job| tab_alive(job.tab_id, true));
+                confirm.jobs.retain(|job| job_alive(job, true));
                 !ids.is_empty()
             }
             PendingClose::CloseWindow | PendingClose::Quit => {
                 confirm.tab_count = self.tabs.len();
-                confirm.jobs.retain(|job| tab_alive(job.tab_id, false));
+                confirm.jobs.retain(|job| job_alive(job, false));
                 !self.tabs.is_empty()
             }
         };
@@ -702,6 +800,7 @@ mod tests {
     fn display_parts_handles_missing_and_duplicate_labels() {
         let with_context = RunningJob {
             tab_id: 1,
+            pane_id: 1,
             command: Some("ssh".into()),
             label: "ssh | ~/dev".into(),
             background: false,
@@ -710,6 +809,7 @@ mod tests {
 
         let duplicate = RunningJob {
             tab_id: 2,
+            pane_id: 2,
             command: Some("nvim".into()),
             label: "nvim".into(),
             background: false,
@@ -718,6 +818,7 @@ mod tests {
 
         let unknown_cmd = RunningJob {
             tab_id: 3,
+            pane_id: 3,
             command: None,
             label: "Tab 3".into(),
             background: true,
