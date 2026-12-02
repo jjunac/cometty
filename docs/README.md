@@ -7,8 +7,8 @@ reference, and the technical documentation for maintaining it.
 ## Using cometty
 
 - [User Guide](usage.md) — installation options, tabs and background sessions,
-  search, links, session restore, automatic updates, safety defaults, and known
-  limitations.
+  search, links, session restore, automatic updates and the post-upgrade
+  What's new window, safety defaults, and known limitations.
 - [Configuration](configuration.md) — file location, defaults, shortcuts, themes,
   tab labels, clipboard permissions, and logging options.
 

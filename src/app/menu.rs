@@ -64,6 +64,7 @@ pub(crate) enum MenuAction {
     MoveTabLeft,
     MoveTabRight,
     OpenLogs,
+    OpenWhatsNew,
     OpenDocs,
     OpenReleases,
     ReportIssue,
@@ -726,6 +727,13 @@ impl App {
                     w.request_redraw();
                 }
             }
+            MenuAction::OpenWhatsNew => {
+                self.cancel_tab_drag();
+                self.bg_popover_open = false;
+                self.tab_menu = None;
+                self.tab_hover.dismiss(false);
+                self.open_whatsnew_from_menu();
+            }
             MenuAction::NewTab => {
                 if !self.settings.open {
                     self.spawn_tab_for_window();
@@ -1314,7 +1322,31 @@ mod tests {
         // Opening Settings/Logs is blocked while the confirmation modal is open.
         app.handle_menu_action(MenuAction::OpenSettings, false);
         app.handle_menu_action(MenuAction::OpenLogs, false);
-        assert!(!app.settings.open && !app.logs.open);
+        app.handle_menu_action(MenuAction::OpenWhatsNew, false);
+        assert!(!app.settings.open && !app.logs.open && app.whatsnew.is_none());
+    }
+
+    /// Help → What's New… shows the running version's notes, replaces an
+    /// open window, and a menu-opened window has no marker to write.
+    #[test]
+    fn whats_new_opens_from_the_help_menu_and_gates_pointer_input() {
+        let mut app = test_app(2, None);
+        assert!(app.whatsnew.is_none());
+        app.handle_menu_action(MenuAction::OpenWhatsNew, false);
+        let window = app.whatsnew.as_ref().expect("window opens");
+        assert_eq!(window.view.entries.len(), 1);
+        assert_eq!(
+            window.view.entries[0].version.to_string(),
+            crate::update::RUNNING_VERSION
+        );
+        // Pane dividers cannot be grabbed through the window.
+        assert!(!app.begin_pane_drag());
+        // Reopening keeps a single window.
+        app.handle_menu_action(MenuAction::OpenWhatsNew, false);
+        assert!(app.whatsnew.is_some());
+        // Closing drops it; a menu window records nothing.
+        app.close_whatsnew();
+        assert!(app.whatsnew.is_none());
     }
 
     #[test]

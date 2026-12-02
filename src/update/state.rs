@@ -331,6 +331,9 @@ pub(crate) enum UpdateNotice {
     },
     /// The install job is copying and swapping the bundle; no actions.
     Preparing { version: Version },
+    /// A newer release is being downloaded (`verifying` false) or checked
+    /// and extracted (`verifying` true) in the background: Later only.
+    Downloading { version: Version, verifying: bool },
     /// A newer release this launch will not install: View release · Later.
     /// `hint` is [`MOVE_HINT`] when moving the bundle would enable
     /// self-update; `failure` is why the automatic download failed.
@@ -348,6 +351,14 @@ impl UpdateNotice {
         match self {
             Self::Ready { version, .. } => format!("Cometty {version} is ready."),
             Self::Preparing { version } => format!("Preparing Cometty {version}…"),
+            Self::Downloading {
+                version,
+                verifying: false,
+            } => format!("Cometty {version} is available. Downloading…"),
+            Self::Downloading {
+                version,
+                verifying: true,
+            } => format!("Cometty {version} is available. Verifying…"),
             Self::Available { version, .. } => format!("Cometty {version} is available."),
         }
     }
@@ -364,8 +375,9 @@ impl UpdateNotice {
 /// - `Installing` gives `Preparing`.
 /// - `Available` gives `Available` only when this launch will not download
 ///   it, because the mode is notify-only or the assets were rejected. In
-///   self-update mode with both assets the download starts at once and no
-///   notice shows.
+///   self-update mode with both assets the download starts at once, so it
+///   gives `Downloading`, as do `Downloading` and `Verifying` (the latter
+///   with `verifying`).
 /// - `Failed` with a release gives `Available` with the failure, so a
 ///   failed download still announces the release.
 /// - Every other state gives `None`. Dismissed versions never show.
@@ -398,10 +410,23 @@ pub(crate) fn notice(
         UpdateState::Available(release) => {
             let downloads = matches!(mode, Mode::SelfUpdate { .. }) && release.assets.is_ok();
             if downloads {
-                return None;
+                // The job starts the download at once; announce it meanwhile.
+                UpdateNotice::Downloading {
+                    version: release.version,
+                    verifying: false,
+                }
+            } else {
+                available(release, None)
             }
-            available(release, None)
         }
+        UpdateState::Downloading(release) => UpdateNotice::Downloading {
+            version: release.version,
+            verifying: false,
+        },
+        UpdateState::Verifying(release) => UpdateNotice::Downloading {
+            version: release.version,
+            verifying: true,
+        },
         UpdateState::Failed {
             failure,
             release: Some(release),
@@ -409,7 +434,9 @@ pub(crate) fn notice(
         _ => return None,
     };
     let version = match &notice {
-        UpdateNotice::Ready { version, .. } | UpdateNotice::Available { version, .. } => *version,
+        UpdateNotice::Ready { version, .. }
+        | UpdateNotice::Available { version, .. }
+        | UpdateNotice::Downloading { version, .. } => *version,
         UpdateNotice::Preparing { version } => *version,
     };
     (dismissed != Some(version)).then_some(notice)
@@ -724,9 +751,16 @@ mod tests {
 
     #[test]
     fn available_shows_only_when_this_launch_will_not_download() {
-        // Self-update with both assets: the download starts, no notice.
+        // Self-update with both assets: the download starts, so the notice
+        // is the progress line, not "Available".
         let state = UpdateState::Available(downloadable());
-        assert_eq!(notice(&state, &self_update(), None), None);
+        assert_eq!(
+            notice(&state, &self_update(), None),
+            Some(UpdateNotice::Downloading {
+                version: V,
+                verifying: false
+            })
+        );
 
         // Notify-only with both assets, or any mode with an asset problem.
         let url = release().page_url;
@@ -798,19 +832,47 @@ mod tests {
     }
 
     #[test]
-    fn idle_checking_in_progress_and_feed_failures_show_nothing() {
+    fn idle_checking_and_feed_failures_show_nothing() {
         let states = [
             UpdateState::Idle,
             UpdateState::Checking,
             UpdateState::UpToDate,
-            UpdateState::Downloading(downloadable()),
-            UpdateState::Verifying(downloadable()),
             failed(None),
         ];
         for state in states {
             for mode in modes() {
                 assert_eq!(notice(&state, &mode, None), None, "{state:?} {mode:?}");
             }
+        }
+    }
+
+    #[test]
+    fn downloading_and_verifying_show_progress_unless_dismissed() {
+        for (state, verifying, line) in [
+            (
+                UpdateState::Downloading(downloadable()),
+                false,
+                "Cometty 1.2.0 is available. Downloading…",
+            ),
+            (
+                UpdateState::Verifying(downloadable()),
+                true,
+                "Cometty 1.2.0 is available. Verifying…",
+            ),
+        ] {
+            let got = notice(&state, &self_update(), None);
+            assert_eq!(
+                got,
+                Some(UpdateNotice::Downloading {
+                    version: V,
+                    verifying
+                })
+            );
+            let got = got.unwrap();
+            assert_eq!(got.headline(), line);
+            assert_eq!(got.privacy_line(), None);
+            assert_eq!(notice(&state, &self_update(), Some(V)), None, "dismissed");
+            assert!(notice(&state, &self_update(), Some(OTHER)).is_some());
         }
     }
 

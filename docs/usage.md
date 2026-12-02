@@ -285,8 +285,8 @@ file opening completely, set `[links] open_files = false`.
   **Edit** (Cut/Copy/Paste/Select All, Select/Copy Command Output, Copy Path,
   Find submenu, Clear Scrollback), **View** (Theme quick-switcher, Zoom
   In/Out/Actual Size, Previous/Next Prompt, Scroll to Top/Bottom, Full Screen), **Window** (Minimize, Zoom, tab switching and
-  reordering, macOS window management), and **Help** (Help search, Logs…, User
-  Guide, Releases, Report an Issue…). Menu shortcuts follow your `[input]`
+  reordering, macOS window management), and **Help** (Help search, Logs…, What's New…,
+  User Guide, Releases, Report an Issue…). Menu shortcuts follow your `[input]`
   settings live.
 - Zoom the terminal font temporarily for the current session with `Cmd++` /
   `Cmd+=`, `Cmd+-`, and `Cmd+0` on macOS (`Ctrl++` / `Ctrl+=`, `Ctrl+-`, and
@@ -336,7 +336,9 @@ header.
 
 When running from a writable Applications folder (such as `/Applications`),
 Cometty downloads and verifies updates in the background and shows a small
-notice in the bottom-right corner saying **Cometty X is ready.**
+notice in the bottom-right corner. It reads **Cometty X is available.
+Downloading…** (then **Verifying…**) while the update is prepared, and
+**Cometty X is ready.** once it can be installed.
 
 - **Restart to update** quits Cometty (saving your session like a normal quit),
   swaps the app bundle in place, and relaunches it.
@@ -371,6 +373,29 @@ or truncated downloads, but not a compromised release account. Builds are not
 notarized, and macOS Gatekeeper does not re-check updates downloaded by Cometty
 itself. If you want stronger manual control, turn off automatic checks and
 update from the releases page.
+
+### What's new
+
+The first time you start a newer version than the last one you ran, Cometty
+opens a **What's new in Cometty X** window listing the changes. It works the
+same however you upgraded: an in-app update, `install.sh`, or replacing the app
+yourself.
+
+- If you skipped versions, it lists each one since the last you ran, newest
+  first, up to 10, with a **Full changelog on GitHub** button for the rest.
+- The window is a movable, resizable overlay. **Close** (or its title-bar `x`)
+  marks the version as seen, so quitting without closing it shows it again next
+  launch. **View on GitHub** opens that release's page.
+- Maintenance entries (`chore`, `ci`, `docs`, …) are collapsed; click the
+  **Maintenance** line to expand it.
+- Choose **Help → What's New…** (macOS) to reopen the current version's notes at
+  any time. That does not change what counts as seen.
+- A first-ever launch, or a launch after a downgrade, shows nothing. Cometty
+  keeps the last-seen version in `~/.local/state/cometty/last-version` (under
+  `$XDG_STATE_HOME` when set). Delete that file to see it again.
+
+The text is the project's [`CHANGELOG.md`](../CHANGELOG.md), compiled into the
+app, so it needs no network access.
 
 ## Safety and privacy
 

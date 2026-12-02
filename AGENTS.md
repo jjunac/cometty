@@ -39,7 +39,8 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 | Parser / grid / history | `src/term.rs`, `src/term/parser.rs`, `src/grid/`, `src/progstatus.rs` (OSC 7501), `src/prompt.rs` (OSC 133) | [Terminal model](docs/terminal.md) |
 | Transport / shutdown | `src/pty.rs`, `src/pty/`, `src/app/pty_io.rs` | [PTY lifecycle](docs/pty.md) |
 | Text / GPU / chrome | `src/renderer/`, `src/theme.rs`, `src/scrollbar.rs`, `src/tabbar.rs` | [Rendering](docs/rendering.md) |
-| Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml` | [Development](docs/development.md#releasing) |
+| Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml`, `CHANGELOG.md` (written by `release.py`, embedded in the binary) | [Development](docs/development.md#releasing) |
+| What's new after an upgrade | `src/whatsnew.rs`, `src/app/whatsnew.rs`, `src/renderer/whatsnew_ui.rs` | [Architecture](docs/architecture.md#whats-new-after-an-upgrade) |
 | Input / search / links / titles | `src/app/{keyboard,mouse,search,links,tab,confirm}.rs`, pure `src/{input,search,selection,links,procinfo}.rs` | [Interaction](docs/interaction.md) |
 | Split panes | pure `src/panes.rs`, `src/app/panes.rs`, `src/renderer/pane_slot.rs` | [Split panes](docs/interaction.md#split-panes), [rendering](docs/rendering.md#split-panes) |
 | Storage limits / diagnostics | History, input, parser, search and renderer ownership | [Memory](docs/memory.md), [profiling](docs/performance.md) |

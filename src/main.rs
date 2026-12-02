@@ -27,6 +27,7 @@ mod tabbar;
 mod term;
 mod theme;
 mod update;
+mod whatsnew;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -256,6 +257,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.sync_menu(true);
         // After the tabs spawn, so launch cleanup never delays the shells.
         self.start_update_housekeeping();
+        self.start_whatsnew();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {

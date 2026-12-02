@@ -12,6 +12,7 @@ Changelog usage:
                                  [--from-tag TAG] [--remote NAME]
                                  [--repo-url URL] [--maintainer ID]
                                  [--no-github] [--output PATH] [--raw]
+  ./scripts/release.py changelog --all-tags --output CHANGELOG.md
 
 Manifest usage:
   ./scripts/release.py manifest --version X.Y.Z [--dist-dir PATH]
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import datetime
 import json
 import os
 from pathlib import Path
@@ -1406,6 +1408,77 @@ def format_tag_message(tag: str, notes: str) -> str:
     return f"cometty {tag}\n\n{body}\n"
 
 
+CHANGELOG_FILE = "CHANGELOG.md"
+CHANGELOG_HEADER = (
+    "# Changelog\n\n"
+    "Release notes for every Cometty version, newest first. "
+    "`scripts/release.py` adds each entry in the release commit, and the app "
+    "embeds this file to show what changed after an upgrade "
+    "(`docs/usage.md#whats-new`).\n"
+)
+CHANGELOG_ENTRY_RE = re.compile(
+    r"^## (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) - (\d{4}-\d{2}-\d{2})[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def format_changelog_entry(version: str, date: str, notes: str) -> str:
+    """One `## X.Y.Z - YYYY-MM-DD` section; the notes' own `###` headings nest under it."""
+    if parse_version(version) is None:
+        raise ReleaseError(f"version must be canonical X.Y.Z: {version}")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise ReleaseError(f"date must be YYYY-MM-DD: {date!r}")
+    return f"## {version} - {date}\n\n{notes.strip()}\n"
+
+
+def changelog_versions(text: str) -> List[str]:
+    """The versions that have an entry, in file order."""
+    return [
+        f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+        for m in CHANGELOG_ENTRY_RE.finditer(text)
+    ]
+
+
+def prepend_changelog(
+    existing: Optional[str], version: str, date: str, notes: str
+) -> str:
+    """Add `version`'s entry above every other one, keeping the header.
+
+    Refuses a version that already has an entry, so a retried release cannot
+    duplicate it.
+    """
+    entry = format_changelog_entry(version, date, notes)
+    if existing is None or not existing.strip():
+        return f"{CHANGELOG_HEADER}\n{entry}"
+    if version in changelog_versions(existing):
+        raise ReleaseError(f"{CHANGELOG_FILE} already has an entry for {version}")
+    first = CHANGELOG_ENTRY_RE.search(existing)
+    if first is None:
+        return f"{existing.rstrip()}\n\n{entry}"
+    head = existing[: first.start()].rstrip() + "\n\n"
+    return f"{head}{entry}\n{existing[first.start():]}"
+
+
+def restore_changelog(path: Path, before: Optional[str]) -> None:
+    """Put the changelog back as it was: rewrite it, or remove a new one."""
+    if before is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_text(before, encoding="utf-8")
+
+
+def render_full_changelog(entries: Sequence[Tuple[str, str, str]]) -> str:
+    """Build the whole file from `(version, date, notes)`, newest first."""
+    ordered = sorted(
+        entries, key=lambda e: parse_version(e[0]) or (0, 0, 0), reverse=True
+    )
+    text: Optional[str] = None
+    # Prepending oldest first leaves the newest on top.
+    for version, date, notes in reversed(ordered):
+        text = prepend_changelog(text, version, date, notes)
+    return text if text is not None else f"{CHANGELOG_HEADER}"
+
+
 def extract_tag_notes(object_type: str, body: str) -> Optional[str]:
     """Return release notes from an annotated tag body, or None to regenerate."""
     if object_type.strip() != "tag":
@@ -2652,6 +2725,12 @@ def build_changelog_parser() -> argparse.ArgumentParser:
         help="read notes from annotated tag TAG if present, else generate for TAG",
     )
     parser.add_argument(
+        "--all-tags",
+        action="store_true",
+        help=f"build the whole {CHANGELOG_FILE} from every canonical vX.Y.Z tag "
+        "(annotated tag notes, else generated from history); needs --output",
+    )
+    parser.add_argument(
         "--remote",
         default="origin",
         help="git remote used to infer the repository URL (default: origin)",
@@ -2684,12 +2763,46 @@ def build_changelog_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_all_tags_changelog(repo_url: Optional[str]) -> str:
+    """The whole changelog from every canonical `vX.Y.Z` tag, newest first.
+
+    Annotated tags contribute the notes that were published with them; a
+    lightweight tag gets notes generated from the commits since the tag
+    before it (no GitHub lookups, so the result is reproducible offline).
+    """
+    res = run_git("tag", "--list", "v*", check=False)
+    tags = [t for t in res.stdout.split() if parse_tag(t) is not None]
+    entries: List[Tuple[str, str, str]] = []
+    for tag in tags:
+        notes = read_tag_notes(tag)
+        if notes is None:
+            version = parse_tag(tag)
+            prev = select_previous_tag(tags, exclude_tag=tag, max_version=version)
+            commits = collect_commits(prev, tag)
+            notes = render_changelog(commits, prev, tag, repo_url)
+        date = run_git(
+            "log", "-1", "--format=%cs", f"refs/tags/{tag}^{{commit}}"
+        ).stdout.strip()
+        entries.append((tag[1:], date, notes))
+    return render_full_changelog(entries)
+
+
 def run_changelog(argv: Sequence[str]) -> int:
     args = build_changelog_parser().parse_args(argv)
     os.chdir(ROOT)
 
     if not shutil.which("git"):
         raise ReleaseError("git not found")
+
+    if args.all_tags:
+        if not args.output:
+            raise ReleaseError("--all-tags needs --output")
+        repo_url = resolve_repo_url(args.remote, args.repo_url)
+        text = build_all_tags_changelog(repo_url)
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+        return 0
 
     notes: Optional[str] = None
     card_title = "Release Notes"
@@ -2988,6 +3101,12 @@ def run_release(argv: Sequence[str]) -> int:
 
     cargo_toml_path = ROOT / "Cargo.toml"
     cargo_lock_path = ROOT / "Cargo.lock"
+    changelog_path = ROOT / CHANGELOG_FILE
+    changelog_before: Optional[str] = (
+        changelog_path.read_text(encoding="utf-8")
+        if changelog_path.exists()
+        else None
+    )
     cargo_text = cargo_toml_path.read_text(encoding="utf-8")
     current_str = read_cargo_version(cargo_text)
     if not current_str:
@@ -3207,6 +3326,7 @@ def run_release(argv: Sequence[str]) -> int:
             flush=True,
         )
         print(f"    • update Cargo.toml and Cargo.lock to {new_version}")
+        print(f"    • add {new_version} to {CHANGELOG_FILE}")
         print(f"    • {verify_plan}")
         print(
             f'    • commit "chore: release {tag}" on {branch} and create '
@@ -3292,6 +3412,16 @@ def run_release(argv: Sequence[str]) -> int:
             )
         ui.ok("Cargo.lock refreshed (offline)")
 
+        ui.step(f"Adding {new_version} to {CHANGELOG_FILE}")
+        changelog_text = prepend_changelog(
+            changelog_before,
+            new_version,
+            datetime.date.today().isoformat(),
+            notes,
+        )
+        changelog_path.write_text(changelog_text, encoding="utf-8")
+        ui.ok(f"{CHANGELOG_FILE}: added {new_version}")
+
         ui.step("Verifying")
         if args.no_verify:
             ui.warn("skipped (--no-verify)")
@@ -3306,7 +3436,7 @@ def run_release(argv: Sequence[str]) -> int:
             ui.ok("make verify passed")
 
         ui.step("Committing, tagging, and pushing")
-        run_git("add", "--", "Cargo.toml", "Cargo.lock")
+        run_git("add", "--", "Cargo.toml", "Cargo.lock", CHANGELOG_FILE)
         commit_res = run_git(
             "commit", "-q", "-m", f"chore: release {tag}", check=False
         )
@@ -3366,9 +3496,20 @@ def run_release(argv: Sequence[str]) -> int:
         ui.ok(f"pushed {branch} and {tag} to {remote}")
     finally:
         if modified and not committed:
-            ui.warn("restoring Cargo.toml and Cargo.lock")
-            run_git("reset", "-q", "--", "Cargo.toml", "Cargo.lock", check=False)
+            ui.warn(f"restoring Cargo.toml, Cargo.lock and {CHANGELOG_FILE}")
+            run_git(
+                "reset",
+                "-q",
+                "--",
+                "Cargo.toml",
+                "Cargo.lock",
+                CHANGELOG_FILE,
+                check=False,
+            )
             run_git("checkout", "--", "Cargo.toml", "Cargo.lock", check=False)
+            # The changelog may not exist before the first release that
+            # writes it, so restore its exact prior state instead.
+            restore_changelog(changelog_path, changelog_before)
 
     ui.success_card(tag, repo_url)
 

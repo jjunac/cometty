@@ -64,8 +64,15 @@ current branch into a published release, in numbered steps:
   non-TTY runs require both `RELEASE_VERSION=X.Y.Z` and `RELEASE_YES=1`),
 - writes the version to `Cargo.toml` and refreshes `Cargo.lock` offline via
   `cargo update --workspace --offline`,
+- adds the finalized notes (including any `e` edit) to the top of
+  [`CHANGELOG.md`](../CHANGELOG.md) as `## X.Y.Z - YYYY-MM-DD`, refusing a
+  version that already has an entry. The app embeds this file at compile time
+  for its [What's new](usage.md#whats-new) window, so the entry must be part of
+  the release commit, which the tagged CI build compiles. A failed release
+  restores the file (or removes it if the release created it),
 - runs `make verify` (`RELEASE_SKIP_VERIFY=1` skips it),
-- commits `chore: release vX.Y.Z`, creates the annotated `vX.Y.Z` tag carrying
+- commits `chore: release vX.Y.Z` (with `Cargo.toml`, `Cargo.lock`, and
+  `CHANGELOG.md`), creates the annotated `vX.Y.Z` tag carrying
   the finalized release notes, and pushes branch and tag in one atomic push
   (with `RELEASE_WATCH=1` / `--watch`, tails the GitHub Actions workflow via `gh`).
 
@@ -77,6 +84,11 @@ changelog and plan without changing, committing, or pushing anything; refused
 checks become warnings. `make changelog` previews unreleased notes at any time
 (styled on an interactive terminal; pipe stdout or run
 `python3 scripts/release.py changelog --raw` for raw Markdown).
+`python3 scripts/release.py changelog --all-tags --output CHANGELOG.md`
+rebuilds the whole file from the canonical `vX.Y.Z` tags (annotated tag notes,
+else notes generated offline from the commits since the previous tag). It was
+used once to backfill the file; rerun it only to repair history, and review the
+diff, because it overwrites hand edits.
 Pushing the tag triggers [`release.yml`](../.github/workflows/release.yml),
 which runs on a single `macos-latest` runner: it checks the tag against
 `Cargo.toml`, runs the shared [`verify`](../.github/actions/verify/action.yml)
@@ -130,10 +142,28 @@ GUI pass (`cargo run` and a bundled build, on a machine with a display):
   `cometty::update`.
 - [ ] `make bench-idle` idle wakeups and the binary-size delta are recorded.
 
+What's new (GUI; no network or release needed):
+
+- [ ] With `~/.local/state/cometty/last-version` set to an older version
+  (for example `0.3.3`), launching opens **What's new in Cometty X** listing
+  every version since, newest first; the window is centered, movable, and
+  resizable, and typing in the terminal still works.
+- [ ] Closing it (button and title-bar `x`) updates `last-version` to the running
+  version, and the next launch shows nothing. Quitting without closing shows it
+  again.
+- [ ] A missing `last-version` shows nothing and creates the file; links and
+  **View on GitHub** open in the browser; **Maintenance** expands on click.
+- [ ] **Help → What's New…** reopens the current notes without changing
+  `last-version`, and the pointer cannot start a pane drag or reach tabs through
+  the window.
+
 Real update (needs a published test release, which changes the shared GitHub
 release; macOS only):
 
 - [ ] A copy in `/Applications` downloads, verifies, and stages the update.
+- [ ] Within about 10 s of launch, an older bundle shows "Cometty X is
+  available. Downloading…" (then "Verifying…", then the Ready notice), and
+  "Later" hides it.
 - [ ] "Restart to update" swaps, quits, relaunches the new version, and restores
   the session tabs; the previous bundle is removed after the relaunch.
 - [ ] Whether macOS privacy (TCC) permissions are requested again.
@@ -239,6 +269,7 @@ Do not run all `--ignored` tests indiscriminately without a working GPU.
 | Tab reordering | `tabbar::`, `renderer::tabbar_ui::`, `app::tab::`, `app::mouse::`, `app::scheduling::`, `app::session::`: gesture/preview/drop, stable identity, capture/cancellation, overflow/idle, preserved caches/transport/drain cursor, saved order |
 | Updates | `update::`, `app::update::`, `renderer::update_ui::`: version/asset rules, checksum-before-archive order, staged-digest reuse, staging/lock, swap fallback, instance counting, stale job ids, focus-free notice |
 | Installer & release scripts | `make test-scripts` (`scripts/test_install.py`, `scripts/test_release.py`, `scripts/test_bundle.py`): `install.sh` syntax, redirect/version/checksum/bundle/signature/running-app/fallback/rollback checks, release version/changelog/tag helpers, `bundle-macos.sh` syntax, `--no-build`, and multi-target invocation checks |
+| What's new | `whatsnew::`, `app::whatsnew::`, `renderer::whatsnew_ui::`, `app::menu::`: entry parsing, the show/record rule, the embedded-changelog-covers-the-running-version guard, marker read/write and never-downgrade, Markdown subset, click-only controls, menu gating |
 | Panels / settings / logs | `app::settings::`, `app::persistence::`, `logbuf::`, `logging::`, `renderer::log_ui::`: generation ordering, bounded indexing, independent filters, focus and fixed-height rows |
 
 For memory/parser or optimization changes, also run the relevant tests with

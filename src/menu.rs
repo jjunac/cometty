@@ -508,6 +508,14 @@ impl NativeMenu {
             )),
         );
         actions.insert(logs.id().clone(), MenuAction::OpenLogs);
+        let whats_new = menu_item(
+            &mut actions,
+            "cometty-help-whats-new",
+            "What's New…",
+            true,
+            None,
+            MenuAction::OpenWhatsNew,
+        );
         let open_docs = menu_item(
             &mut actions,
             "cometty-help-docs",
@@ -536,6 +544,7 @@ impl NativeMenu {
         let help_submenu = Submenu::new("Help", true);
         help_submenu.append_items(&[
             &logs,
+            &whats_new,
             &PredefinedMenuItem::separator(),
             &open_docs,
             &open_releases,

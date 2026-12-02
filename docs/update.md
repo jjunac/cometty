@@ -68,7 +68,7 @@ thread does no filesystem probe. The first failing rule wins, in this order:
 | `NotifyOnly(NotBundled)` | Not a bundle launch, or the executable is not directly in `<Name>.app/Contents/MacOS/`; always off macOS | yes | no | no | Available |
 | `NotifyOnly(Translocated)` | A bundle path component is `AppTranslocation` | yes | no | no | Available + move hint |
 | `NotifyOnly(NoStagingDir)` | Neither an absolute `XDG_STATE_HOME` nor `HOME` is usable | yes | no | no | Available |
-| `SelfUpdate { bundle }` | Everything else | yes | yes | yes | Ready / Preparing; Available if the assets were rejected or the download failed |
+| `SelfUpdate { bundle }` | Everything else | yes | yes | yes | Downloading / Ready / Preparing; Available if the assets were rejected or the download failed |
 | `NotifyOnly(NotWritable)` | Set later by a check job whose `access(parent, W_OK)` failed (including `EROFS`) | yes | no | already ran | Available + move hint |
 
 - A check job probes writability (`fsops::parent_writable`) in step 3 and sends
@@ -108,7 +108,7 @@ jobs within one process and across instances. On a busy lock:
 
 | Holder that gave up | Result |
 | --- | --- |
-| Check job | Ends quietly (`debug`); state stays `Available`, which shows no notice in self-update mode; next check in 24 h. The holder is another instance's job, which stages the release for both |
+| Check job | Ends quietly (`debug`); state stays `Available`, which shows no notice once the job has ended (the progress notice disappears with it); next check in 24 h. The holder is another instance's job, which stages the release for both |
 | Housekeeping | Skipped for this launch |
 | Install job | `Staged` with the failure: the Ready notice explains it and Restart can retry |
 
@@ -305,6 +305,7 @@ Controller rules ([`app/update.rs`](../src/app/update.rs)):
 
 | State | Notice | Lines | Buttons |
 | --- | --- | --- | --- |
+| Available(r) with a job in flight, Downloading(r), or Verifying(r), self-update mode with accepted assets, not dismissed | Downloading | "Cometty v is available. Downloading…" or "…Verifying…" | Later |
 | Staged { v, issue }, not dismissed | Ready | "Cometty v is ready." plus the privacy line; a blocked issue adds "Quit the other Cometty window…" (one) or "Quit the other N Cometty windows…", a failed one "The update could not be installed: …" | Restart to update · Later |
 | Installing(v) | Preparing | "Preparing Cometty v…" | none |
 | Available(r), not dismissed, and notify-only or assets rejected | Available | "Cometty v is available." plus the move hint for Translocated/NotWritable | View release · Later |
@@ -320,7 +321,15 @@ selectable. Clicking never takes egui focus or IME from the terminal.
   hovered target (body, Restart, Later, Open) changes.
 - A visible notice prevents `should_skip_overlay` from skipping the egui pass.
 - "Later" hides that version until relaunch (or until a manual **Check for
-  updates** for an un-staged release).
+  updates** for an un-staged release). Dismissal is keyed by version, so
+  choosing it on the progress notice also hides that version's Ready notice.
+- The progress notice shows only while a job is in flight. The controller hides
+  it (and repaints) when a job ends with the state still `Available`, for
+  example after a busy staging lock, so it never lingers for 24 h.
+
+After a relaunch (or any launch of a newer version), the separate
+[What's new window](architecture.md#whats-new-after-an-upgrade) shows the
+changelog. It does not use the updater's state, staging directory, or feed.
 
 ## Staging directory layout
 

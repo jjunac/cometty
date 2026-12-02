@@ -24,6 +24,7 @@ pub mod settings;
 pub mod tab;
 pub mod tab_hover;
 pub mod update;
+pub mod whatsnew;
 
 pub use geometry::compute_grid_size;
 pub use geometry::is_fullscreen_like;
@@ -164,6 +165,8 @@ pub struct App {
     /// "every tab was closed", not "startup failed".
     pub(crate) spawned_any: bool,
     pub(crate) logs: LogsPanel,
+    /// The open "What's new" window, if any (see [`whatsnew`]).
+    pub(crate) whatsnew: Option<whatsnew::WhatsNewWindow>,
     /// Ring buffer for the log panel; the global logger also holds a clone.
     pub(crate) log_buffer: Arc<Mutex<LogBuffer>>,
     #[cfg(target_os = "macos")]
@@ -250,6 +253,7 @@ impl App {
             session: session::SessionState::default(),
             spawned_any: false,
             logs: LogsPanel::default(),
+            whatsnew: None,
             log_buffer,
             #[cfg(target_os = "macos")]
             menu: None,

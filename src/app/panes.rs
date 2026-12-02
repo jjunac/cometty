@@ -126,7 +126,11 @@ impl App {
     /// Start a divider drag when the pointer is on one. Returns whether the
     /// press was consumed.
     pub(crate) fn begin_pane_drag(&mut self) -> bool {
-        if self.confirm_close.is_some() || self.settings.open || self.logs.open {
+        if self.confirm_close.is_some()
+            || self.settings.open
+            || self.logs.open
+            || self.whatsnew.is_some()
+        {
             return false;
         }
         let Some((x, y)) = self.cursor_pos else {

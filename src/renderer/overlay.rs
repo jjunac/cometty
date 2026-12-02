@@ -82,6 +82,7 @@ impl Renderer {
             settings,
             config,
             logs,
+            whatsnew,
             log_buffer,
             search,
             input_notice,
@@ -119,6 +120,7 @@ impl Renderer {
             confirm_close.is_some(),
             input_notice.is_some()
                 || update_notice.is_some()
+                || whatsnew.is_some()
                 || prompt_hover.is_some()
                 || pane_zoomed,
             scrollbars_idle,
@@ -431,6 +433,11 @@ impl Renderer {
             // Log viewer (floating window when open; toggled from the menu
             // bar or Ctrl/Cmd+Shift+L). Reads the app-wide ring buffer.
             super::log_ui::show_logs(&ctx, logs, log_buffer);
+            // "What's new" after an upgrade (or from the Help menu): a
+            // centered window above the panels, below the confirm modal.
+            if let Some(window) = whatsnew {
+                super::whatsnew_ui::show_whatsnew(&ctx, window, theme);
+            }
             // Close confirmation modal: painted last at `Order::Tooltip` so its
             // backdrop + dialog stack above Settings, Logs, and every other overlay.
             let (action, confirm_rects) = match confirm_close {

@@ -504,7 +504,7 @@ impl App {
         if self.confirm_close.is_some() {
             return ChromeHover::ConfirmClose(renderer.confirm_close_target(x, y));
         }
-        if self.settings.open || self.logs.open {
+        if self.settings.open || self.logs.open || self.whatsnew.is_some() {
             return ChromeHover::Panel;
         }
         // The tab context menu floats above the tab bar, find bar, and grid.
@@ -650,6 +650,7 @@ impl App {
             && self.confirm_close.is_none()
             && !self.settings.open
             && !self.logs.open
+            && self.whatsnew.is_none()
             && self.update_notice_under_cursor().is_none()
             && let Some((x, y)) = self.cursor_pos
             && !self.press_on_chrome(x, y)

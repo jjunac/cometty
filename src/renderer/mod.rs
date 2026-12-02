@@ -13,6 +13,7 @@ mod tabbar_ui;
 pub(crate) mod text;
 mod theme_preview;
 pub(crate) mod update_ui;
+mod whatsnew_ui;
 
 use background::{BG_SHADER, BgVertex};
 
@@ -182,6 +183,8 @@ pub struct ScrollCtx<'a> {
     pub settings: &'a mut crate::app::settings::SettingsPanel,
     pub config: &'a mut Config,
     pub logs: &'a mut crate::app::logs::LogsPanel,
+    /// Open "What's new" window (drawn by `whatsnew_ui`); `None` hides it.
+    pub whatsnew: Option<&'a mut crate::app::whatsnew::WhatsNewWindow>,
     /// Shared with the global logger; only locked while the panel is open.
     pub log_buffer: &'a std::sync::Arc<std::sync::Mutex<crate::logbuf::LogBuffer>>,
     /// Per-tab find bar (query/matches state; drawn by `search_ui`).

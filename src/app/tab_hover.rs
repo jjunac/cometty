@@ -302,6 +302,7 @@ impl App {
         self.config.tabbar.hover_tooltip
             && !self.settings.open
             && !self.logs.open
+            && self.whatsnew.is_none()
             && self.confirm_close.is_none()
             && self.tab_menu.is_none()
             && !self.tab_drag.captures_pointer()

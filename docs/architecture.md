@@ -48,6 +48,7 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | [`input.rs`](../src/input.rs), [`search.rs`](../src/search.rs), [`selection.rs`](../src/selection.rs), [`links.rs`](../src/links.rs) | Key/mouse encoding, matching, coordinate mapping, selection extraction, URI validation |
 | [`config.rs`](../src/config.rs), [`theme.rs`](../src/theme.rs) | Typed settings/defaults and resolved colors |
 | [`update.rs`](../src/update.rs), [`update/`](../src/update), [`app/update.rs`](../src/app/update.rs), [`renderer/update_ui.rs`](../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
+| [`whatsnew.rs`](../src/whatsnew.rs), [`app/whatsnew.rs`](../src/app/whatsnew.rs), [`renderer/whatsnew_ui.rs`](../src/renderer/whatsnew_ui.rs) | Embedded `CHANGELOG.md`, the show/record rule and last-seen marker, and the post-upgrade window; see [What's new](#whats-new-after-an-upgrade) |
 | [`logbuf.rs`](../src/logbuf.rs), [`logging.rs`](../src/logging.rs), [`perf.rs`](../src/perf.rs) | Bounded logs and opt-in aggregate diagnostics |
 | [`tabbar.rs`](../src/tabbar.rs), [`scrollbar.rs`](../src/scrollbar.rs), [`pane_icon.rs`](../src/pane_icon.rs) | Testable chrome geometry and animation decisions; shared pane-layout menu glyphs |
 | [`procinfo.rs`](../src/procinfo.rs), [`app/menu.rs`](../src/app/menu.rs), [`menu.rs`](../src/menu.rs), [`icon.rs`](../src/icon.rs), [`platform.rs`](../src/platform.rs), [`platform/titlebar.rs`](../src/platform/titlebar.rs), [`platform/terminate.rs`](../src/platform/terminate.rs) | Best-effort OS integration, macOS menu bar model/adapter, launch-context detection, app-owned macOS titlebar gestures, and Dock/Cmd+Tab termination guard |
@@ -307,6 +308,50 @@ dropped, and a `Finished` without a result in a working state becomes a failure.
   session, shuts PTYs down, and flushes config as on any quit; its last step,
   `relaunch_after_update`, releases the session lock and starts
   `open -n <bundle>` without waiting.
+
+## What's new after an upgrade
+
+Sources: [`whatsnew.rs`](../src/whatsnew.rs) (pure rule, Markdown subset,
+marker I/O), [`app/whatsnew.rs`](../src/app/whatsnew.rs) (window state and
+wiring), and [`renderer/whatsnew_ui.rs`](../src/renderer/whatsnew_ui.rs). It is
+independent of the updater: it keys off the running version, not off how the
+version arrived, so `install.sh` and manual replacement count too.
+
+- **Source of truth.** `CHANGELOG.md` is compiled in with `include_str!`.
+  `scripts/release.py` adds each release's finalized notes as
+  `## X.Y.Z - YYYY-MM-DD` in the release commit
+  ([development](development.md#releasing)). A unit test fails if the running
+  version has no entry or the entries are not unique and newest first.
+- **Rule.** At the end of `resumed`, `decide` compares the marker
+  (`${XDG_STATE_HOME:-$HOME/.local/state}/cometty/last-version`, same base as the
+  session snapshot) with `CARGO_PKG_VERSION`:
+
+  | Marker | Result |
+  | --- | --- |
+  | Missing, unreadable, over 64 bytes, or not `X.Y.Z` | Record the running version silently |
+  | Running version equal to or older than the marker | Nothing |
+  | Newer, with entries in (marker, running] | Show them, newest first, at most 10 (`more` adds the GitHub link) |
+  | Newer, with no such entries | Record silently |
+
+- **Recording.** Closing the window (button or title-bar `x`) writes the running
+  version on a detached `whatsnew-record` thread: atomic temp-and-rename through
+  `update::fsops::write_atomic`, and never lower than the stored version. The UI
+  thread only reads the marker once at launch. A crash before closing shows the
+  window again. Write failures are logged under `cometty::whatsnew`.
+- **Window.** `App.whatsnew` is gated like the Logs window: the pointer is
+  chrome while it is open, and pane drags, tab hover cards, and the background
+  popover are suppressed. An open window keeps the egui pass from being skipped
+  (it shares the "notice visible" flag of `should_skip_overlay`) and requests
+  repaints only on open and close. **Help → What's New…** shows the running
+  version's entry without a marker write, and a menu action while a confirmation
+  modal is open is ignored like every other panel.
+- **Safety.** Entry bodies are parsed into a closed set of blocks (headings,
+  bullets, paragraphs, collapsed `<details>`) and spans (bold, code, links); other
+  HTML is dropped. Links are stored in the window state and opened by the app
+  through `links::open`'s scheme allowlist, never by egui.
+- **Not covered.** Two instances started together after an upgrade both show the
+  window (each reads the marker before either closes); a launch where the marker
+  directory is unwritable shows it every time.
 
 ## Logging without UI feedback loops
 

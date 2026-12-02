@@ -306,6 +306,7 @@ impl App {
                     bg_popover_open: self.bg_popover_open
                         && !self.settings.open
                         && !self.logs.open
+                        && self.whatsnew.is_none()
                         && self.confirm_close.is_none(),
                     tab_menu,
                     tab_hover_card,
@@ -313,6 +314,7 @@ impl App {
                     settings: &mut self.settings,
                     config: &mut self.config,
                     logs: &mut self.logs,
+                    whatsnew: self.whatsnew.as_mut(),
                     log_buffer: &self.log_buffer,
                     search: search_panel,
                     input_notice,
@@ -482,6 +484,8 @@ impl App {
         if let Some(action) = output.update_action {
             self.on_update_action(action);
         }
+        // "What's new": open a clicked link, close and record on request.
+        self.after_whatsnew_frame();
         if self.tabs.is_empty() {
             return true;
         }

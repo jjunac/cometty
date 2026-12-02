@@ -118,8 +118,14 @@ pub(crate) fn atomic_temp_path(path: &Path) -> io::Result<PathBuf> {
 /// one, never a prefix. On failure the temporary file is removed.
 pub(crate) fn write_json_atomic<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    write_atomic(path, &bytes)
+}
+
+/// [`write_json_atomic`] for raw bytes: the same temp-sync-rename sequence,
+/// shared with the "What's new" last-seen marker.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = atomic_temp_path(path)?;
-    let result = write_synced(&temp, &bytes).and_then(|()| fs::rename(&temp, path));
+    let result = write_synced(&temp, bytes).and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
         return result;

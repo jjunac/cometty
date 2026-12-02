@@ -334,14 +334,16 @@ impl UpdateController {
         changed
     }
 
-    /// "Later": hides the shown version until relaunch. Only a `Ready` or
-    /// `Available` notice can be dismissed; a later, different version shows
+    /// "Later": hides the shown version until relaunch. Only a `Ready`,
+    /// `Downloading`, or `Available` notice can be dismissed; a later, different version shows
     /// again. Returns whether the notice changed.
     pub(crate) fn dismiss(&mut self) -> bool {
         let version = match self.notice() {
-            Some(UpdateNotice::Ready { version, .. } | UpdateNotice::Available { version, .. }) => {
-                version
-            }
+            Some(
+                UpdateNotice::Ready { version, .. }
+                | UpdateNotice::Available { version, .. }
+                | UpdateNotice::Downloading { version, .. },
+            ) => version,
             other => {
                 log::debug!(target: TARGET, "ignored Later with notice {other:?}");
                 return false;
@@ -353,8 +355,17 @@ impl UpdateController {
     }
 
     /// What the notice shows now, if anything.
+    ///
+    /// `Available` in self-update mode means "the job is about to download".
+    /// If the job already ended (a busy staging lock stops it quietly), no
+    /// download is running, so the progress notice must not linger.
     pub(crate) fn notice(&self) -> Option<UpdateNotice> {
-        state::notice(&self.state, &self.mode, self.dismissed)
+        let notice = state::notice(&self.state, &self.mode, self.dismissed);
+        let stalled = matches!(self.state, UpdateState::Available(_)) && self.job.is_none();
+        match notice {
+            Some(UpdateNotice::Downloading { .. }) if stalled => None,
+            other => other,
+        }
     }
 
     /// The plain snapshot the Updates settings section renders.
@@ -477,6 +488,9 @@ impl UpdateController {
             }
             WorkerMsg::Finished { panicked, .. } => {
                 // `accept` passed it, so the job is current.
+                // Ending the job can itself hide the progress notice (a
+                // quiet busy-lock stop leaves `Available` with no download).
+                let before = self.notice();
                 let Some(job) = self.job.take() else {
                     return Delivery::Stale;
                 };
@@ -500,7 +514,7 @@ impl UpdateController {
                     );
                 }
                 self.scheduler.job_finished(now, wall);
-                changed
+                changed || self.notice() != before
             }
         };
         Delivery::Applied { notice_changed }
@@ -864,24 +878,29 @@ mod tests {
     fn apply_event_ignores_state_changes_that_keep_the_notice() {
         let mut c = self_update(Instant::now(), true);
         let v = v050();
-        // A self-update pipeline shows nothing until the bundle is staged.
-        for (event, state) in [
-            (Event::CheckStarted, UpdateState::Checking),
+        // Here no job is in flight, so `Available` shows nothing; the
+        // progress notice starts with the download and changes content when
+        // verification begins.
+        for (event, state, changed) in [
+            (Event::CheckStarted, UpdateState::Checking, false),
             (
                 Event::Newer(downloadable(v)),
                 UpdateState::Available(downloadable(v)),
+                false,
             ),
             (
                 Event::DownloadStarted,
                 UpdateState::Downloading(downloadable(v)),
+                true,
             ),
             (
                 Event::VerifyStarted,
                 UpdateState::Verifying(downloadable(v)),
+                true,
             ),
         ] {
             let name = event.name();
-            assert!(!c.apply_event(event), "{name}: no notice either side");
+            assert_eq!(c.apply_event(event), changed, "{name}");
             assert_eq!(c.state, state, "{name}");
         }
         assert!(c.apply_event(Event::Staged(v)), "Ready appears");
@@ -899,6 +918,30 @@ mod tests {
         assert!(!c.apply_event(Event::CheckStarted));
         assert!(!c.apply_event(Event::Newer(release(v))));
         assert!(matches!(c.state, UpdateState::Available(_)));
+        assert_eq!(c.notice(), None);
+    }
+
+    /// "Later" works on the download progress notice and, being keyed by
+    /// version, keeps the Ready notice for that version hidden too.
+    #[test]
+    fn later_on_the_progress_notice_hides_the_version_until_relaunch() {
+        let mut c = self_update(Instant::now(), true);
+        let v = v050();
+        for event in [
+            Event::CheckStarted,
+            Event::Newer(downloadable(v)),
+            Event::DownloadStarted,
+        ] {
+            c.apply_event(event);
+        }
+        assert!(matches!(
+            c.notice(),
+            Some(UpdateNotice::Downloading { version, verifying: false }) if version == v
+        ));
+        assert!(c.dismiss());
+        assert_eq!(c.notice(), None);
+        assert!(!c.apply_event(Event::VerifyStarted), "still hidden");
+        assert!(!c.apply_event(Event::Staged(v)), "Ready stays hidden too");
         assert_eq!(c.notice(), None);
     }
 
@@ -1972,7 +2015,7 @@ mod tests {
         }
 
         /// An instance whose job cannot take the lock another instance
-        /// holds stays `Available` with no notice, no download, and no
+        /// holds stays `Available` with no lasting notice, no download, and no
         /// `WorkerPanicked`, even with a valid record already on disk. The
         /// trailing `Finished` re-arms the schedule, and the next check
         /// finds the record.
@@ -1991,8 +2034,10 @@ mod tests {
                 "{:?}",
                 c.state
             );
-            assert!(!busy.notice_changed);
-            assert_eq!(c.notice(), None);
+            // The progress notice appeared with `Newer`, then went away
+            // when the job ended without downloading: both repaint.
+            assert!(busy.notice_changed);
+            assert_eq!(c.notice(), None, "no lingering Downloading notice");
             assert!(c.job.is_none(), "Finished ended the job");
             assert!(c.deadline().is_some(), "the daily schedule is re-armed");
             assert_eq!(fetch.requests(), [RequestKind::Feed]);

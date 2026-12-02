@@ -1524,5 +1524,115 @@ class ManifestTests(unittest.TestCase):
                 self.assertEqual(gen_asset[key], fix_asset[key], key)
 
 
+class ChangelogFileTests(unittest.TestCase):
+    """`CHANGELOG.md` maintenance: the entry format the app parses."""
+
+    NOTES = "### Features\n\n- add thing (abc1234)\n"
+
+    def test_first_entry_creates_the_header_and_a_dated_section(self) -> None:
+        text = release.prepend_changelog(None, "0.4.0", "2026-12-02", self.NOTES)
+        self.assertTrue(text.startswith("# Changelog\n"))
+        self.assertIn("\n## 0.4.0 - 2026-12-02\n\n### Features\n", text)
+        self.assertEqual(release.changelog_versions(text), ["0.4.0"])
+        self.assertTrue(text.endswith("- add thing (abc1234)\n"))
+
+    def test_new_entries_go_above_older_ones_and_keep_the_header(self) -> None:
+        text = release.prepend_changelog(None, "0.4.0", "2026-12-02", self.NOTES)
+        text = release.prepend_changelog(text, "0.4.1", "2026-12-03", "- fix\n")
+        text = release.prepend_changelog(text, "0.5.0", "2026-12-04", "- feat\n")
+        self.assertEqual(
+            release.changelog_versions(text), ["0.5.0", "0.4.1", "0.4.0"]
+        )
+        self.assertEqual(text.count("# Changelog"), 1)
+        # Older entries are untouched.
+        self.assertIn("## 0.4.0 - 2026-12-02\n\n### Features", text)
+
+    def test_a_duplicate_version_is_rejected(self) -> None:
+        text = release.prepend_changelog(None, "0.4.0", "2026-12-02", self.NOTES)
+        with self.assertRaises(release.ReleaseError):
+            release.prepend_changelog(text, "0.4.0", "2026-12-03", self.NOTES)
+
+    def test_bad_version_or_date_is_rejected(self) -> None:
+        for version, date in (("v0.4.0", "2026-12-02"), ("0.4.0", "12/02/2026")):
+            with self.assertRaises(release.ReleaseError):
+                release.format_changelog_entry(version, date, self.NOTES)
+
+    def test_note_headings_do_not_look_like_entries(self) -> None:
+        notes = "## Not a version\n\n### Features\n\n- x\n"
+        text = release.prepend_changelog(None, "0.4.0", "2026-12-02", notes)
+        self.assertEqual(release.changelog_versions(text), ["0.4.0"])
+
+    def test_full_changelog_sorts_numerically_newest_first(self) -> None:
+        text = release.render_full_changelog(
+            [
+                ("0.3.9", "2026-11-01", "- a\n"),
+                ("0.3.10", "2026-12-01", "- b\n"),
+                ("0.2.0", "2026-10-01", "- c\n"),
+            ]
+        )
+        self.assertEqual(
+            release.changelog_versions(text), ["0.3.10", "0.3.9", "0.2.0"]
+        )
+
+    def test_restore_removes_a_new_file_and_rewrites_an_existing_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "CHANGELOG.md"
+            path.write_text("new\n", encoding="utf-8")
+            release.restore_changelog(path, None)
+            self.assertFalse(path.exists())
+            path.write_text("changed\n", encoding="utf-8")
+            release.restore_changelog(path, "before\n")
+            self.assertEqual(path.read_text(encoding="utf-8"), "before\n")
+
+    def test_all_tags_uses_annotated_notes_and_generates_for_lightweight(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    ["git", *args],
+                    cwd=str(repo),
+                    env={**dict(release.os.environ), **env},
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+
+            git("init", "-q")
+            (repo / "a.txt").write_text("1\n", encoding="utf-8")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "feat: first thing")
+            git("tag", "v0.1.0")  # lightweight: notes are generated
+            (repo / "a.txt").write_text("2\n", encoding="utf-8")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "fix: second thing")
+            msg_file = repo / "msg.txt"
+            msg_file.write_text(
+                release.format_tag_message("v0.1.1", "### Bug Fixes\n\n- custom\n"),
+                encoding="utf-8",
+            )
+            git("tag", "-a", "--cleanup=verbatim", "v0.1.1", "-F", str(msg_file))
+            msg_file.unlink()
+            git("tag", "not-a-release")
+
+            orig_root = release.ROOT
+            try:
+                release.ROOT = repo
+                text = release.build_all_tags_changelog(None)
+            finally:
+                release.ROOT = orig_root
+
+        self.assertEqual(release.changelog_versions(text), ["0.1.1", "0.1.0"])
+        self.assertIn("- custom", text)
+        self.assertIn("first thing", text)
+        self.assertNotIn("not-a-release", text)
+
+
 if __name__ == "__main__":
     unittest.main()

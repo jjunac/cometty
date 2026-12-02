@@ -200,24 +200,32 @@ pub(crate) fn show_update_notice(
                         }
                         _ => {}
                     }
-                    let (target, label) = match notice {
-                        UpdateNotice::Ready { .. } => (NoticeTarget::Restart, "Restart to update"),
-                        UpdateNotice::Available { .. } => (NoticeTarget::Open, "View release"),
+                    let primary = match notice {
+                        UpdateNotice::Ready { .. } => {
+                            Some((NoticeTarget::Restart, "Restart to update"))
+                        }
+                        UpdateNotice::Available { .. } => {
+                            Some((NoticeTarget::Open, "View release"))
+                        }
+                        // Background download: only "Later".
+                        UpdateNotice::Downloading { .. } => None,
                         // The install job is preparing the swap: no actions.
                         UpdateNotice::Preparing { .. } => return,
                     };
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        let (clicked, rect) = button(ui, target, label, true, theme);
-                        if let UpdateNotice::Available { url, .. } = notice {
-                            rects.open = Some(rect);
-                            action = clicked.then(|| UpdateAction::OpenRelease(url.clone()));
-                        } else {
-                            rects.restart = Some(rect);
-                            action = clicked.then_some(UpdateAction::Restart);
+                        if let Some((target, label)) = primary {
+                            let (clicked, rect) = button(ui, target, label, true, theme);
+                            if let UpdateNotice::Available { url, .. } = notice {
+                                rects.open = Some(rect);
+                                action = clicked.then(|| UpdateAction::OpenRelease(url.clone()));
+                            } else {
+                                rects.restart = Some(rect);
+                                action = clicked.then_some(UpdateAction::Restart);
+                            }
                         }
                         let (clicked, rect) =
-                            button(ui, NoticeTarget::Later, "Later", false, theme);
+                            button(ui, NoticeTarget::Later, "Later", primary.is_none(), theme);
                         rects.later = Some(rect);
                         if clicked {
                             action = Some(UpdateAction::Later);
@@ -503,6 +511,30 @@ mod tests {
         let texts = painted_texts(&notice);
         assert!(texts.contains(&download_line(&failure)), "{texts:?}");
         assert!(texts.iter().any(|t| t == "View release"), "{texts:?}");
+    }
+
+    #[test]
+    fn downloading_shows_its_headline_and_only_later() {
+        for verifying in [false, true] {
+            let notice = UpdateNotice::Downloading {
+                version: V,
+                verifying,
+            };
+            let texts = painted_texts(&notice);
+            assert!(texts.contains(&notice.headline()), "{texts:?}");
+            assert!(texts.iter().any(|t| t == "Later"), "{texts:?}");
+            assert!(!texts.iter().any(|t| t == "Restart to update"), "{texts:?}");
+
+            let ctx = egui::Context::default();
+            pass(&ctx, &notice, Vec::new());
+            let (_, rects) = pass(&ctx, &notice, Vec::new());
+            assert!(rects.body.is_some() && rects.later.is_some());
+            assert_eq!((rects.restart, rects.open), (None, None));
+            assert_eq!(
+                click_target(&notice, NoticeTarget::Later),
+                vec![UpdateAction::Later]
+            );
+        }
     }
 
     #[test]
