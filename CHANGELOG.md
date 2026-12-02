@@ -2,6 +2,30 @@
 
 Release notes for every Cometty version, newest first. `scripts/release.py` adds each entry in the release commit, and the app embeds this file to show what changed after an upgrade (`docs/usage.md#whats-new`).
 
+## 0.4.0 - 2026-12-02
+
+### Features
+
+- popup with changelog on restart after update (caf8c2a)
+- add pane splitting to tabs (f5cea82)
+- add OSC 133 shell integration with prompt navigation, output copy, and exit indicators (bf8a524)
+- add non-destructive line reflow across live rows and scrollback on resize (bc528c3)
+- add Chrome-style tab hover tooltip with command, CPU, and RAM usage (356ab0e)
+- add close confirmation modal for running foreground jobs (ee42611)
+
+### Bug Fixes
+
+- inset lone-tab park button from left edge (53e4ffa)
+
+<details>
+<summary>Maintenance</summary>
+
+- **docs:** sync documentation, comments, benchmark scripts, and tab invariants with codebase (0af3e48)
+
+</details>
+
+**Full Changelog**: https://github.com/jjunac/cometty/compare/v0.3.5...v0.4.0
+
 ## 0.3.5 - 2026-12-01
 
 ### Features
