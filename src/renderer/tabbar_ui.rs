@@ -1386,7 +1386,7 @@ impl TabbarUi {
             rect.min,
             egui::vec2(
                 if single {
-                    0.0
+                    tabbar::SINGLE_TAB_PARK_LEAD.min(rect.width())
                 } else {
                     ch[2].clamp(0.0, rect.width())
                 },
@@ -1738,7 +1738,7 @@ mod tests {
             let close = if self.tabs.len() > 1 {
                 (tabbar::TAB_CLOSE_LEAD + self.config.close_reserve).clamp(0.0, r[2] - r[0])
             } else {
-                0.0
+                tabbar::SINGLE_TAB_PARK_LEAD
             };
             let park = tabbar::park_hit(r[0] + close, r[2] - r[0] - close, r[3] - r[1]);
             // Painting uses the full cell; the recorded hit rect may have
@@ -1983,7 +1983,11 @@ mod tests {
                     assert_eq!(park_rect[3], close_rect[3]);
                 } else {
                     assert!(close_rect.is_none());
-                    assert_eq!(park_rect[0], r[0], "lone tab puts ↓ in the leftmost slot");
+                    assert_eq!(
+                        park_rect[0],
+                        r[0] + tabbar::SINGLE_TAB_PARK_LEAD,
+                        "lone tab insets ↓ from the container edge"
+                    );
                 }
 
                 h.frame(vec![Event::PointerMoved(h.body(id))]);

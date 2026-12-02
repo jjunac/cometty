@@ -13,7 +13,8 @@
 //! tab, followed immediately by park `↓` (both painted on hover only,
 //! layout-stable). The `⌘N` shortcut hint sits on the right for the first 9
 //! tabs when enough title space remains. A lone tab keeps the container
-//! outline and left-hand park button, without a close box or shortcut.
+//! outline and a left-hand park button (inset by `SINGLE_TAB_PARK_LEAD`),
+//! without a close box or shortcut.
 //! When parked tabs exist, a count pill after `+` reserves its width from
 //! the container and opens the background-tab popover.
 
@@ -831,6 +832,10 @@ pub fn tab_width(available: f32, count: usize, config: &TabbarConfig) -> f32 {
 /// changing the spacing to the park button.
 pub const TAB_CLOSE_LEAD: f32 = 4.0;
 
+/// Leading margin before the park button of a lone tab (which has no close
+/// box), keeping `↓` clear of the container's rounded outline.
+pub const SINGLE_TAB_PARK_LEAD: f32 = 8.0;
+
 /// Close hit box `[x, y, w, h]` for a tab starting at `tab_x` (left side),
 /// including the leading margin.
 pub fn close_hit(tab_x: f32, bar_h: f32, config: &TabbarConfig) -> [f32; 4] {
@@ -863,7 +868,7 @@ pub fn title_max_width(tab_w: f32, has_shortcut: bool, config: &TabbarConfig) ->
 /// renders without a close box or shortcut hint. Reserve the park button
 /// even while it is hidden so hovering never moves the title. Never negative.
 pub fn single_tab_title_max_width(tab_w: f32, config: &TabbarConfig) -> f32 {
-    (tab_w - TAB_PARK_RESERVE - config.gap * 2.0).max(0.0)
+    (tab_w - SINGLE_TAB_PARK_LEAD - TAB_PARK_RESERVE - config.gap * 2.0).max(0.0)
 }
 
 /// Truncate `title` with an ellipsis so `measure(fitted) <= max_width`.
@@ -1186,8 +1191,8 @@ mod tests {
     #[test]
     fn single_tab_title_max_width_reserves_the_park_control_and_side_gaps() {
         let cfg = cfg();
-        // No close box or shortcut reserve: 180 - 14 - 2*4 = 158.
-        assert_eq!(single_tab_title_max_width(180.0, &cfg), 158.0);
+        // No close box or shortcut reserve: 180 - 8 - 14 - 2*4 = 150.
+        assert_eq!(single_tab_title_max_width(180.0, &cfg), 150.0);
         assert_eq!(single_tab_title_max_width(0.0, &cfg), 0.0);
     }
 
