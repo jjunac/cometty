@@ -831,21 +831,13 @@ fn show_section(
             );
         }
         SettingsSection::Session => {
-            ui.label(
-                "Quitting (Cmd+Q or the window close button) remembers the open \
-                 tabs, their working directories, the active tab, and the \
-                 window size and position for the next launch; \"scrollback\" \
-                 also brings back each tab's history. Closing every tab starts \
-                 fresh. Running programs are not restored; \"off\" also forgets \
-                 the saved session at quit.",
-            );
             ui.horizontal(|ui| {
                 let slot = begin_reset_slot(ui);
                 ui.label("Restore on launch");
                 egui::ComboBox::from_id_salt("session-restore")
                     .selected_text(config.session.restore.as_str())
                     .show_ui(ui, |ui| {
-                        for mode in SESSION_RESTORE_MODES {
+                        for &(mode, _) in &SESSION_RESTORE_MODES {
                             if ui
                                 .selectable_value(
                                     &mut config.session.restore,
@@ -868,6 +860,45 @@ fn show_section(
                     ed.mark();
                 }
             });
+            ui.add_space(6.0);
+            const MODE_COL_WIDTH: f32 = 80.0;
+            for &(mode, description) in &SESSION_RESTORE_MODES {
+                let active = config.session.restore == mode;
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(MODE_COL_WIDTH, 0.0),
+                        egui::Layout::left_to_right(egui::Align::Min),
+                        |ui| {
+                            let label = if active {
+                                egui::RichText::new(mode).strong()
+                            } else {
+                                egui::RichText::new(mode).weak()
+                            };
+                            ui.add(egui::Label::new(label).extend());
+                        },
+                    );
+                    ui.vertical(|ui| {
+                        let desc = if active {
+                            egui::RichText::new(description)
+                        } else {
+                            egui::RichText::new(description).weak()
+                        };
+                        ui.add(egui::Label::new(desc).wrap());
+                    });
+                });
+                ui.add_space(2.0);
+            }
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.weak(
+                "• Saved when quitting (Cmd+Q or closing the window) with tabs open; \
+                 closing every tab starts fresh.",
+            );
+            ui.weak(
+                "• Running programs are not restored — shells start fresh in their \
+                 saved directories.",
+            );
         }
         SettingsSection::Cursor => {
             ui.label("Default shape and blinking apply to new tabs; blink timing is live.");
@@ -2089,6 +2120,88 @@ mod tests {
                 .background
                 .as_egui_color()
         ));
+    }
+
+    #[test]
+    fn session_section_lists_every_restore_mode_without_clipping() {
+        fn collect_texts<'a>(
+            shape: &'a egui::Shape,
+            clip: egui::Rect,
+            out: &mut Vec<(&'a str, egui::Rect, egui::Rect, usize)>,
+        ) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    out.push((t.galley.text(), rect, clip, t.galley.rows.len()));
+                }
+                egui::Shape::Vec(v) => {
+                    for child in v {
+                        collect_texts(child, clip, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for viewport in [
+            egui::vec2(620.0, 440.0),
+            egui::vec2(800.0, 600.0),
+            egui::vec2(1024.0, 768.0),
+        ] {
+            let mut settings = panel(SettingsSection::Session);
+            let mut config = Config::default();
+            let ctx = egui::Context::default();
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(raw_input_sized(viewport, Vec::new()), |ui| {
+                    let _ = show_settings(ui.ctx(), &mut settings, &mut config);
+                });
+                output.textures_delta.clear();
+                shapes = std::mem::take(&mut output.shapes);
+            }
+
+            let mut texts = Vec::new();
+            for cs in &shapes {
+                collect_texts(&cs.shape, cs.clip_rect, &mut texts);
+            }
+
+            for &(mode, description) in &SESSION_RESTORE_MODES {
+                let desc_entry = texts
+                    .iter()
+                    .find(|(text, _, _, _)| *text == description)
+                    .unwrap_or_else(|| {
+                        panic!("viewport {viewport:?}: missing description for mode {mode:?}")
+                    });
+                assert!(
+                    desc_entry.1.max.x <= desc_entry.2.max.x + 1.0,
+                    "viewport {viewport:?}: description for {mode:?} overflows clip right ({} > {})",
+                    desc_entry.1.max.x,
+                    desc_entry.2.max.x
+                );
+
+                // The mode label in the legend (aligned on the same top y as
+                // its description, not the ComboBox value) stays on one line
+                // and doesn't overlap the description column.
+                let mode_entry = texts
+                    .iter()
+                    .find(|(text, rect, _, _)| {
+                        *text == mode && (rect.min.y - desc_entry.1.min.y).abs() <= 2.0
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("viewport {viewport:?}: missing top-aligned mode label for {mode:?}")
+                    });
+                assert_eq!(
+                    mode_entry.3, 1,
+                    "viewport {viewport:?}: mode label {mode:?} wrapped unexpectedly"
+                );
+                assert!(
+                    mode_entry.1.max.x < desc_entry.1.min.x,
+                    "viewport {viewport:?}: mode label {mode:?} overlaps description ({:?} vs {:?})",
+                    mode_entry.1,
+                    desc_entry.1
+                );
+            }
+        }
     }
 
     fn section_lays_out_headless(section: SettingsSection) {

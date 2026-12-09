@@ -270,8 +270,22 @@ pub const CURSOR_SHAPES: [&str; 3] = ["block", "underline", "bar"];
 pub const LINK_MODIFIERS: [&str; 5] = ["auto", "cmd", "ctrl", "alt", "none"];
 /// Values offered for `[links] underline`.
 pub const LINK_UNDERLINES: [&str; 3] = ["always", "hover", "never"];
-/// Values offered for `[session] restore`.
-pub const SESSION_RESTORE_MODES: [&str; 3] = ["scrollback", "tabs", "off"];
+/// Values offered for `[session] restore`, paired with their Settings
+/// descriptions (in picker order).
+pub const SESSION_RESTORE_MODES: [(&str, &str); 3] = [
+    (
+        "scrollback",
+        "Reopens tabs, split panes, working directories, window size and position, plus each pane's history and screen.",
+    ),
+    (
+        "tabs",
+        "Reopens tabs, split panes, working directories, and window size and position with fresh screens.",
+    ),
+    (
+        "off",
+        "Starts fresh on launch and clears any saved session.",
+    ),
+];
 /// Values offered for `[clipboard] osc52` (least to most permissive).
 pub const OSC52_MODES: [&str; 3] = ["off", "write", "read-write"];
 /// Values offered for `[tabbar] attention` (most to least visible).
