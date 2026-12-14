@@ -73,7 +73,7 @@ impl App {
                     view.entries.len()
                 );
                 self.whatsnew = Some(WhatsNewWindow::new(view, Some(path)));
-                self.request_redraw_now();
+                self.request_redraw();
             }
         }
     }
@@ -92,7 +92,7 @@ impl App {
         // A launch popup still open keeps its marker duty.
         let record = self.whatsnew.take().and_then(|w| w.record);
         self.whatsnew = Some(WhatsNewWindow::new(view, record));
-        self.request_redraw_now();
+        self.request_redraw();
     }
 
     /// After the frame: opens a clicked link and closes the window when asked.
@@ -101,7 +101,7 @@ impl App {
             return;
         };
         if let Some(url) = window.link.take() {
-            match crate::links::open(&url) {
+            match crate::links::open::open(&url) {
                 Ok(pid) => log::info!(target: whatsnew::TARGET, "opened {url:?} (pid {pid})"),
                 Err(e) => log::debug!(target: whatsnew::TARGET, "did not open {url:?}: {e:?}"),
             }
@@ -120,13 +120,7 @@ impl App {
         if let Some(r) = self.renderer.as_mut() {
             r.surrender_egui_focus();
         }
-        self.request_redraw_now();
-    }
-
-    fn request_redraw_now(&self) {
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
     }
 }
 

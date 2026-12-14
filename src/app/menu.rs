@@ -8,7 +8,7 @@
 
 use crate::app::settings::{CheckButtonState, SettingsSection};
 use crate::config::InputConfig;
-use crate::links::OpenError;
+use crate::links::open::OpenError;
 use crate::renderer::update_ui::UpdateAction;
 use crate::selection::{CellPos, SelectMode, Selection};
 
@@ -575,9 +575,7 @@ impl App {
                 y: last_line,
             },
         });
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
         true
     }
 
@@ -601,8 +599,8 @@ impl App {
             tab.search.invalidate();
             true
         };
-        if cleared && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if cleared {
+            self.request_redraw();
         }
         cleared
     }
@@ -611,8 +609,8 @@ impl App {
         let changed = self
             .active_tab_mut()
             .is_some_and(|t| t.terminal.scroll_to_top());
-        if changed && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if changed {
+            self.request_redraw();
         }
         changed
     }
@@ -621,8 +619,8 @@ impl App {
         let changed = self
             .active_tab_mut()
             .is_some_and(|t| t.terminal.scroll_to_bottom());
-        if changed && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if changed {
+            self.request_redraw();
         }
         changed
     }
@@ -651,13 +649,269 @@ impl App {
     }
 
     fn open_help_url(&self, url: &str) {
-        match crate::links::open(url) {
+        match crate::links::open::open(url) {
             Ok(pid) => log::info!("opened help link {url:?} (pid {pid})"),
             Err(OpenError::Rejected | OpenError::NotFound) => {
                 log::debug!("refusing to open help link {url:?}");
             }
             Err(OpenError::Spawn(e)) => log::warn!("failed to open help link {url:?}: {e}"),
         }
+    }
+
+    fn push_egui_edit_event(&mut self, event: egui::Event) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.push_egui_event(event);
+            self.request_redraw();
+        }
+    }
+
+    fn open_settings_from_menu(&mut self, section: Option<SettingsSection>) {
+        self.prepare_settings_open();
+        if let Some(section) = section {
+            self.settings.section = section;
+        }
+        self.settings.open = true;
+        self.settings.notice = None;
+        self.request_redraw();
+    }
+
+    fn handle_panel_menu_action(&mut self, action: &MenuAction) -> bool {
+        match action {
+            MenuAction::CheckForUpdates => {
+                if self.settings.update_status.check_button != CheckButtonState::Unavailable {
+                    self.open_settings_from_menu(Some(SettingsSection::Updates));
+                    self.on_update_action(UpdateAction::CheckNow);
+                }
+            }
+            MenuAction::OpenSettings => self.open_settings_from_menu(None),
+            MenuAction::OpenLogs => {
+                self.dismiss_transient_chrome();
+                self.logs.show();
+                self.request_redraw();
+            }
+            MenuAction::OpenWhatsNew => {
+                self.dismiss_transient_chrome();
+                self.open_whatsnew_from_menu();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_edit_menu_action(&mut self, action: &MenuAction) -> bool {
+        let target = self.edit_target();
+        match action {
+            MenuAction::Cut => {
+                if target == EditTarget::Egui {
+                    self.push_egui_edit_event(egui::Event::Cut);
+                }
+            }
+            MenuAction::Copy => match target {
+                EditTarget::Egui => self.push_egui_edit_event(egui::Event::Copy),
+                EditTarget::Terminal => self.copy_selection(),
+                EditTarget::None => {}
+            },
+            MenuAction::Paste => match target {
+                EditTarget::Egui => {
+                    if let Some(contents) = self.clipboard_text() {
+                        let contents = contents.replace("\r\n", "\n");
+                        if !contents.is_empty() {
+                            self.push_egui_edit_event(egui::Event::Paste(contents));
+                        }
+                    }
+                }
+                EditTarget::Terminal => {
+                    self.note_input();
+                    self.paste_from_clipboard();
+                }
+                EditTarget::None => {}
+            },
+            MenuAction::SelectAll => match target {
+                EditTarget::Egui => self.push_egui_edit_event(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }),
+                EditTarget::Terminal => {
+                    self.select_all();
+                }
+                EditTarget::None => {}
+            },
+            MenuAction::SelectCommandOutput => {
+                if target == EditTarget::Terminal {
+                    self.select_command_output();
+                }
+            }
+            MenuAction::CopyCommandOutput => {
+                if target == EditTarget::Terminal {
+                    self.copy_command_output();
+                }
+            }
+            MenuAction::CopyPath => {
+                if !self.settings.open
+                    && let Some(id) = self.active_tab().map(|t| t.id)
+                {
+                    self.copy_tab_path(id);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_tab_pane_menu_action(
+        &mut self,
+        action: &MenuAction,
+        key_repeat: bool,
+    ) -> Option<MenuOutcome> {
+        let outcome = match action {
+            MenuAction::NewTab => {
+                if !self.settings.open {
+                    self.spawn_tab_for_window();
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::DuplicateTab => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.duplicate_tab(id);
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::ToggleBackgroundTab => {
+                if !self.settings.open {
+                    self.toggle_background_tab();
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::TogglePeekBackground => {
+                if !self.settings.open {
+                    self.toggle_peek_background();
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::CloseTab => {
+                if !key_repeat && !self.settings.open && self.request_close_active_pane() {
+                    MenuOutcome::Exit
+                } else {
+                    MenuOutcome::Continue
+                }
+            }
+            MenuAction::SplitRight
+            | MenuAction::SplitDown
+            | MenuAction::TogglePaneZoom
+            | MenuAction::EqualizePanes => {
+                if !key_repeat && !self.settings.open {
+                    let cmd = match action {
+                        MenuAction::SplitRight => crate::input::PaneShortcut::SplitRight,
+                        MenuAction::SplitDown => crate::input::PaneShortcut::SplitDown,
+                        MenuAction::TogglePaneZoom => crate::input::PaneShortcut::ToggleZoom,
+                        MenuAction::EqualizePanes => crate::input::PaneShortcut::Equalize,
+                        _ => unreachable!(),
+                    };
+                    self.run_pane_command(cmd);
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::CloseOtherTabs => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.request_close_other_tabs(id);
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::CloseTabsToRight => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    self.request_close_tabs_to_right(id);
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::PreviousTab | MenuAction::NextTab => {
+                if !self.settings.open {
+                    let delta = if matches!(action, MenuAction::PreviousTab) {
+                        -1
+                    } else {
+                        1
+                    };
+                    self.switch_relative(delta);
+                }
+                MenuOutcome::Continue
+            }
+            MenuAction::MoveTabLeft | MenuAction::MoveTabRight => {
+                if !self.settings.open
+                    && let Some(id) = self.active_foreground_id()
+                {
+                    let delta = if matches!(action, MenuAction::MoveTabLeft) {
+                        -1
+                    } else {
+                        1
+                    };
+                    self.move_tab_by(id, delta);
+                }
+                MenuOutcome::Continue
+            }
+            _ => return None,
+        };
+        Some(outcome)
+    }
+
+    fn handle_view_menu_action(&mut self, action: &MenuAction) -> bool {
+        match action {
+            MenuAction::PreviousPrompt => {
+                if self.edit_target() == EditTarget::Terminal {
+                    self.jump_prev_prompt();
+                }
+            }
+            MenuAction::NextPrompt => {
+                if self.edit_target() == EditTarget::Terminal {
+                    self.jump_next_prompt();
+                }
+            }
+            MenuAction::Find
+            | MenuAction::FindNext
+            | MenuAction::FindPrevious
+            | MenuAction::ClearScrollback
+            | MenuAction::ZoomIn
+            | MenuAction::ZoomOut
+            | MenuAction::ZoomReset
+            | MenuAction::ScrollToTop
+            | MenuAction::ScrollToBottom => {
+                if !self.settings.open {
+                    match action {
+                        MenuAction::Find => self.focus_search(),
+                        MenuAction::FindNext if self.search_open() => self.step_search(true),
+                        MenuAction::FindPrevious if self.search_open() => self.step_search(false),
+                        MenuAction::ClearScrollback => {
+                            self.clear_active_scrollback();
+                        }
+                        MenuAction::ZoomIn => {
+                            self.zoom_in();
+                        }
+                        MenuAction::ZoomOut => {
+                            self.zoom_out();
+                        }
+                        MenuAction::ZoomReset => {
+                            self.zoom_reset();
+                        }
+                        MenuAction::ScrollToTop => {
+                            self.scroll_active_to_top();
+                        }
+                        MenuAction::ScrollToBottom => {
+                            self.scroll_active_to_bottom();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Dispatch a native menu bar activation.
@@ -679,293 +933,43 @@ impl App {
                 if !key_repeat && self.request_quit(false) {
                     return MenuOutcome::Exit;
                 }
-            }
-            MenuAction::CheckForUpdates => {
-                if self.settings.update_status.check_button == CheckButtonState::Unavailable {
-                    return MenuOutcome::Continue;
-                }
-                self.cancel_tab_drag();
-                self.bg_popover_open = false;
-                self.tab_menu = None;
-                self.tab_hover.dismiss(false);
-                if !self.settings.open
-                    && let Some(r) = self.renderer.as_mut()
-                {
-                    r.surrender_egui_focus();
-                }
-                self.settings.section = SettingsSection::Updates;
-                self.settings.open = true;
-                self.settings.notice = None;
-                self.on_update_action(UpdateAction::CheckNow);
-                if let Some(w) = self.window.as_ref() {
-                    w.request_redraw();
-                }
-            }
-            MenuAction::OpenSettings => {
-                self.cancel_tab_drag();
-                self.bg_popover_open = false;
-                self.tab_menu = None;
-                self.tab_hover.dismiss(false);
-                if !self.settings.open
-                    && let Some(r) = self.renderer.as_mut()
-                {
-                    r.surrender_egui_focus();
-                }
-                self.settings.open = true;
-                self.settings.notice = None;
-                if let Some(w) = self.window.as_ref() {
-                    w.request_redraw();
-                }
-            }
-            MenuAction::OpenLogs => {
-                self.cancel_tab_drag();
-                self.bg_popover_open = false;
-                self.tab_menu = None;
-                self.tab_hover.dismiss(false);
-                self.logs.show();
-                if let Some(w) = self.window.as_ref() {
-                    w.request_redraw();
-                }
-            }
-            MenuAction::OpenWhatsNew => {
-                self.cancel_tab_drag();
-                self.bg_popover_open = false;
-                self.tab_menu = None;
-                self.tab_hover.dismiss(false);
-                self.open_whatsnew_from_menu();
-            }
-            MenuAction::NewTab => {
-                if !self.settings.open {
-                    self.spawn_tab_for_window();
-                }
-            }
-            MenuAction::DuplicateTab => {
-                if !self.settings.open
-                    && let Some(id) = self.active_foreground_id()
-                {
-                    self.duplicate_tab(id);
-                }
-            }
-            MenuAction::ToggleBackgroundTab => {
-                if !self.settings.open {
-                    self.toggle_background_tab();
-                }
-            }
-            MenuAction::TogglePeekBackground => {
-                if !self.settings.open {
-                    self.toggle_peek_background();
-                }
-            }
-            MenuAction::CloseTab => {
-                if !key_repeat && !self.settings.open && self.request_close_active_pane() {
-                    return MenuOutcome::Exit;
-                }
-            }
-            MenuAction::SplitRight => {
-                if !key_repeat && !self.settings.open {
-                    self.run_pane_command(crate::input::PaneShortcut::SplitRight);
-                }
-            }
-            MenuAction::SplitDown => {
-                if !key_repeat && !self.settings.open {
-                    self.run_pane_command(crate::input::PaneShortcut::SplitDown);
-                }
-            }
-            MenuAction::TogglePaneZoom => {
-                if !key_repeat && !self.settings.open {
-                    self.run_pane_command(crate::input::PaneShortcut::ToggleZoom);
-                }
-            }
-            MenuAction::EqualizePanes => {
-                if !key_repeat && !self.settings.open {
-                    self.run_pane_command(crate::input::PaneShortcut::Equalize);
-                }
-            }
-            MenuAction::CloseOtherTabs => {
-                if !self.settings.open
-                    && let Some(id) = self.active_foreground_id()
-                {
-                    self.request_close_other_tabs(id);
-                }
-            }
-            MenuAction::CloseTabsToRight => {
-                if !self.settings.open
-                    && let Some(id) = self.active_foreground_id()
-                {
-                    self.request_close_tabs_to_right(id);
-                }
+                MenuOutcome::Continue
             }
             MenuAction::CloseWindow => {
                 if !key_repeat && self.request_close_window() {
                     return MenuOutcome::Exit;
                 }
-            }
-            MenuAction::Cut => {
-                if self.edit_target() == EditTarget::Egui
-                    && let Some(r) = self.renderer.as_mut()
-                {
-                    r.push_egui_event(egui::Event::Cut);
-                    if let Some(w) = self.window.as_ref() {
-                        w.request_redraw();
-                    }
-                }
-            }
-            MenuAction::Copy => match self.edit_target() {
-                EditTarget::Egui => {
-                    if let Some(r) = self.renderer.as_mut() {
-                        r.push_egui_event(egui::Event::Copy);
-                        if let Some(w) = self.window.as_ref() {
-                            w.request_redraw();
-                        }
-                    }
-                }
-                EditTarget::Terminal => self.copy_selection(),
-                EditTarget::None => {}
-            },
-            MenuAction::Paste => match self.edit_target() {
-                EditTarget::Egui => {
-                    if let Some(contents) = self.clipboard_text() {
-                        let contents = contents.replace("\r\n", "\n");
-                        if !contents.is_empty()
-                            && let Some(r) = self.renderer.as_mut()
-                        {
-                            r.push_egui_event(egui::Event::Paste(contents));
-                            if let Some(w) = self.window.as_ref() {
-                                w.request_redraw();
-                            }
-                        }
-                    }
-                }
-                EditTarget::Terminal => {
-                    self.note_input();
-                    self.paste_from_clipboard();
-                }
-                EditTarget::None => {}
-            },
-            MenuAction::SelectAll => match self.edit_target() {
-                EditTarget::Egui => {
-                    if let Some(r) = self.renderer.as_mut() {
-                        r.push_egui_event(egui::Event::Key {
-                            key: egui::Key::A,
-                            physical_key: Some(egui::Key::A),
-                            pressed: true,
-                            repeat: false,
-                            modifiers: egui::Modifiers::COMMAND,
-                        });
-                        if let Some(w) = self.window.as_ref() {
-                            w.request_redraw();
-                        }
-                    }
-                }
-                EditTarget::Terminal => {
-                    self.select_all();
-                }
-                EditTarget::None => {}
-            },
-            MenuAction::SelectCommandOutput => {
-                if self.edit_target() == EditTarget::Terminal {
-                    self.select_command_output();
-                }
-            }
-            MenuAction::CopyCommandOutput => {
-                if self.edit_target() == EditTarget::Terminal {
-                    self.copy_command_output();
-                }
-            }
-            MenuAction::CopyPath => {
-                if !self.settings.open
-                    && let Some(id) = self.active_tab().map(|t| t.id)
-                {
-                    self.copy_tab_path(id);
-                }
-            }
-            MenuAction::Find => {
-                if !self.settings.open {
-                    self.focus_search();
-                }
-            }
-            MenuAction::FindNext => {
-                if !self.settings.open && self.search_open() {
-                    self.step_search(true);
-                }
-            }
-            MenuAction::FindPrevious => {
-                if !self.settings.open && self.search_open() {
-                    self.step_search(false);
-                }
-            }
-            MenuAction::ClearScrollback => {
-                if !self.settings.open {
-                    self.clear_active_scrollback();
-                }
+                MenuOutcome::Continue
             }
             MenuAction::SelectTheme(name) => {
                 self.select_theme_from_menu(name);
+                MenuOutcome::Continue
             }
-            MenuAction::ZoomIn => {
-                if !self.settings.open {
-                    self.zoom_in();
+            MenuAction::OpenDocs => {
+                self.open_help_url(DOCS_URL);
+                MenuOutcome::Continue
+            }
+            MenuAction::OpenReleases => {
+                self.open_help_url(RELEASES_URL);
+                MenuOutcome::Continue
+            }
+            MenuAction::ReportIssue => {
+                self.open_help_url(ISSUES_URL);
+                MenuOutcome::Continue
+            }
+            ref other => {
+                if let Some(outcome) = self.handle_tab_pane_menu_action(other, key_repeat) {
+                    return outcome;
                 }
-            }
-            MenuAction::ZoomOut => {
-                if !self.settings.open {
-                    self.zoom_out();
-                }
-            }
-            MenuAction::ZoomReset => {
-                if !self.settings.open {
-                    self.zoom_reset();
-                }
-            }
-            MenuAction::PreviousPrompt => {
-                if self.edit_target() == EditTarget::Terminal {
-                    self.jump_prev_prompt();
-                }
-            }
-            MenuAction::NextPrompt => {
-                if self.edit_target() == EditTarget::Terminal {
-                    self.jump_next_prompt();
-                }
-            }
-            MenuAction::ScrollToTop => {
-                if !self.settings.open {
-                    self.scroll_active_to_top();
-                }
-            }
-            MenuAction::ScrollToBottom => {
-                if !self.settings.open {
-                    self.scroll_active_to_bottom();
-                }
-            }
-            MenuAction::PreviousTab => {
-                if !self.settings.open {
-                    self.switch_relative(-1);
-                }
-            }
-            MenuAction::NextTab => {
-                if !self.settings.open {
-                    self.switch_relative(1);
-                }
-            }
-            MenuAction::MoveTabLeft => {
-                if !self.settings.open
-                    && let Some(id) = self.active_foreground_id()
+                if self.handle_panel_menu_action(other)
+                    || self.handle_edit_menu_action(other)
+                    || self.handle_view_menu_action(other)
                 {
-                    self.move_tab_by(id, -1);
+                    return MenuOutcome::Continue;
                 }
+                MenuOutcome::Continue
             }
-            MenuAction::MoveTabRight => {
-                if !self.settings.open
-                    && let Some(id) = self.active_foreground_id()
-                {
-                    self.move_tab_by(id, 1);
-                }
-            }
-            MenuAction::OpenDocs => self.open_help_url(DOCS_URL),
-            MenuAction::OpenReleases => self.open_help_url(RELEASES_URL),
-            MenuAction::ReportIssue => self.open_help_url(ISSUES_URL),
         }
-        MenuOutcome::Continue
     }
 }
 

@@ -451,6 +451,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "bytemuck",
+ "cometty-macros",
  "cosmic-text",
  "egui",
  "egui-wgpu",
@@ -479,6 +480,15 @@ dependencies = [
  "vte",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "cometty-macros"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

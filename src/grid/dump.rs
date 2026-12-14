@@ -19,7 +19,7 @@ impl Grid {
     /// line; soft-wrapped rows omit CRLF so replay preserves wrapped links.
     pub fn dump_primary(&self) -> Vec<u8> {
         let live = if self.in_alt {
-            self.saved_main_cells.as_deref().unwrap_or_default()
+            self.saved_main.as_ref().map_or(&[][..], |main| &main.cells)
         } else {
             &self.cells
         };

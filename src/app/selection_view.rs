@@ -47,8 +47,8 @@ impl App {
         let changed = self
             .active_tab_mut()
             .is_some_and(|t| t.terminal.jump_prev_prompt());
-        if changed && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if changed {
+            self.request_redraw();
         }
         changed
     }
@@ -58,8 +58,8 @@ impl App {
         let changed = self
             .active_tab_mut()
             .is_some_and(|t| t.terminal.jump_next_prompt());
-        if changed && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if changed {
+            self.request_redraw();
         }
         changed
     }
@@ -72,9 +72,7 @@ impl App {
         tab.select_mode = crate::selection::SelectMode::Char;
         tab.select_anchor = None;
         tab.selection = Some(range.into_selection());
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
         true
     }
 

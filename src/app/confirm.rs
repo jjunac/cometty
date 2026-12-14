@@ -182,18 +182,13 @@ impl App {
     }
 
     fn open_confirm_close(&mut self, confirm: ConfirmClose) {
-        self.cancel_tab_drag();
-        self.bg_popover_open = false;
-        self.tab_menu = None;
-        self.tab_hover.dismiss(false);
+        self.dismiss_transient_chrome();
         if let Some(r) = self.renderer.as_mut() {
             r.surrender_egui_focus();
         }
         self.confirm_close = Some(confirm);
         self.sync_menu(false);
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
     }
 
     /// Guarded close for one tab by stable ID. Returns `true` when the last tab
@@ -444,9 +439,7 @@ impl App {
         };
         if !should_exit {
             self.sync_menu(false);
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
+            self.request_redraw();
         }
         should_exit
     }
@@ -455,9 +448,7 @@ impl App {
     pub(crate) fn cancel_pending_close(&mut self) {
         if self.confirm_close.take().is_some() {
             self.sync_menu(false);
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
+            self.request_redraw();
         }
     }
 
@@ -516,9 +507,7 @@ impl App {
         if !keep {
             self.confirm_close = None;
             self.sync_menu(false);
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
+            self.request_redraw();
         }
     }
 }

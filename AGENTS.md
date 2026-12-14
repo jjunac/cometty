@@ -9,12 +9,12 @@ while terminal/history/transport/search are per-tab.
 ## Commands and verification
 
 ```sh
-cargo test --locked
+cargo test --locked --workspace
 sh -n install.sh
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 cargo check --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo fmt --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 git diff --check
 ```
 
@@ -36,12 +36,13 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 | Area | Entry points | Design reference |
 | --- | --- | --- |
 | Event loop / settings / logging / session | `src/main.rs`, `src/app/{mod,scheduling,persistence,session}.rs`, `src/{logbuf,logging,session}.rs` | [Architecture](docs/architecture.md) |
+| Config model / Settings panel | `src/config.rs` (`#[setting]`-annotated sections), `src/settings_meta.rs`, `libs/cometty-macros/`, `src/renderer/settings_ui.rs` | [Settings metadata](docs/architecture.md#settings-metadata) |
 | Parser / grid / history | `src/term.rs`, `src/term/parser.rs`, `src/grid/`, `src/progstatus.rs` (OSC 7501), `src/prompt.rs` (OSC 133) | [Terminal model](docs/terminal.md) |
 | Transport / shutdown | `src/pty.rs`, `src/pty/`, `src/app/pty_io.rs` | [PTY lifecycle](docs/pty.md) |
 | Text / GPU / chrome | `src/renderer/`, `src/theme.rs`, `src/scrollbar.rs`, `src/tabbar.rs` | [Rendering](docs/rendering.md) |
 | Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml`, `CHANGELOG.md` (written by `release.py`, embedded in the binary) | [Development](docs/development.md#releasing) |
 | What's new after an upgrade | `src/whatsnew.rs`, `src/app/whatsnew.rs`, `src/renderer/whatsnew_ui.rs` | [Architecture](docs/architecture.md#whats-new-after-an-upgrade) |
-| Input / search / links / titles | `src/app/{keyboard,mouse,search,links,tab,confirm}.rs`, pure `src/{input,search,selection,links,procinfo}.rs` | [Interaction](docs/interaction.md) |
+| Input / search / links / titles | `src/app/{keyboard,search,links,confirm}.rs`, `src/app/{mouse,tab}/`, pure `src/{input,search,selection,procinfo}.rs`, `src/links/` | [Interaction](docs/interaction.md) |
 | Split panes | pure `src/panes.rs`, `src/app/panes.rs`, `src/renderer/pane_slot.rs` | [Split panes](docs/interaction.md#split-panes), [rendering](docs/rendering.md#split-panes) |
 | Storage limits / diagnostics | History, input, parser, search and renderer ownership | [Memory](docs/memory.md), [profiling](docs/performance.md) |
 | Idle CPU / wakeups / energy | `src/perf.rs` counters, `scripts/compare/idle-probe.py` (`make bench-idle`) | [Idle CPU and energy](docs/idle.md) |
@@ -129,6 +130,10 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
   identity, never scroll on background refresh. Modifier-only hints must repaint;
   open links before mouse reporting. Preserve URI allowlisting and clipboard-read
   opt-in. See interaction docs for tab-label literal/OSC 7 precedence rules.
+- **Settings model:** a config field's `#[setting]` attribute is its only
+  default/range/options/label source; the panel, load repair, and reset all
+  read the derived typed `ROWS`. Never re-list fields by hand or add
+  string-keyed lookups; bespoke widgets go through `Custom` rows.
 - **Settings/logs:** `ConfigSaver` is the sole ordered writer; preserve debounce,
   generation checks, atomic replacement, shutdown flush, and GUI/CLI precedence.
   Unrelated chrome/input edits must not flush shaping caches. Keep record/display

@@ -18,10 +18,6 @@ pub const MAX_MARKS: usize = 4_096;
 /// Logical width of the left exit-status gutter when enabled.
 pub const PROMPT_GUTTER_POINTS: f32 = 6.0;
 
-/// Canonical config values for `[terminal] prompt_indicators` (single source of
-/// truth for config parsing and Settings UI).
-pub const PROMPT_INDICATOR_MODES: &[&str] = &["all", "errors", "off"];
-
 /// Bounded scan budget for optional parameters after `133;A` / `133;D`.
 const MAX_SCAN_FIELDS: usize = 32;
 const MAX_SCAN_BYTES: usize = 4_096;

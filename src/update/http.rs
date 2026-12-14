@@ -10,8 +10,8 @@ use std::cell::OnceCell;
 use std::io::{self, Read};
 
 use super::RUNNING_VERSION;
+use super::error::Failure;
 use super::limits::{RequestKind, limits};
-use super::state::Failure;
 
 /// Redirects followed per request before the request fails.
 const MAX_REDIRECTS: u32 = 5;

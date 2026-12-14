@@ -23,6 +23,7 @@ mod scrollbar;
 mod search;
 mod selection;
 mod session;
+mod settings_meta;
 mod tabbar;
 mod term;
 mod theme;
@@ -272,18 +273,14 @@ impl ApplicationHandler<UserEvent> for App {
             // is on screen (the logger doesn't wake us otherwise).
             UserEvent::LogAvailable => {
                 logging::acknowledge_wake();
-                if self.logs.open
-                    && let Some(w) = self.window.as_ref()
-                {
-                    w.request_redraw();
+                if self.logs.open {
+                    self.request_redraw();
                 }
             }
             UserEvent::ConfigSaveAvailable => {
                 self.service_config_saves(Instant::now(), false);
-                if self.settings.open
-                    && let Some(w) = self.window.as_ref()
-                {
-                    w.request_redraw();
+                if self.settings.open {
+                    self.request_redraw();
                 }
             }
             // Update job results; repaints only when the notice changes.
@@ -387,13 +384,8 @@ impl ApplicationHandler<UserEvent> for App {
                 | WindowEvent::CursorEntered { .. }
                 | WindowEvent::CursorLeft { .. }
         );
-        if response.repaint
-            && !pointer_motion
-            && !matches!(event, WindowEvent::RedrawRequested)
-            && let Some(w) = self.window.as_ref()
-        {
-            perf::add(perf::Metric::RequestEguiInput, 1);
-            w.request_redraw();
+        if response.repaint && !pointer_motion && !matches!(event, WindowEvent::RedrawRequested) {
+            self.request_redraw_for(perf::Metric::RequestEguiInput);
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -414,9 +406,7 @@ impl ApplicationHandler<UserEvent> for App {
                     .unwrap_or(1.0);
                 self.pending_resize = Some((size.width, size.height));
                 self.pending_scale = Some(scale);
-                if let Some(w) = self.window.as_ref() {
-                    w.request_redraw();
-                }
+                self.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(w) = self.window.as_ref() {
@@ -442,9 +432,7 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                     }
                     self.update_link_cursor();
-                    if let Some(w) = self.window.as_ref() {
-                        w.request_redraw();
-                    }
+                    self.request_redraw();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -547,11 +535,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             (repaint, earliest)
         });
-        if sync_repaint
-            && !suspended
-            && let Some(w) = self.window.as_ref()
-        {
-            w.request_redraw();
+        if sync_repaint && !suspended {
+            self.request_redraw();
         }
         let inactive = app::scheduling::blink_inactive(
             now,
@@ -575,9 +560,8 @@ impl ApplicationHandler<UserEvent> for App {
             blinking,
             Duration::from_millis(self.config.cursor.blink_ms.max(1)),
         );
-        if repaint && let Some(w) = self.window.as_ref() {
-            perf::add(perf::Metric::RequestBlink, 1);
-            w.request_redraw();
+        if repaint {
+            self.request_redraw_for(perf::Metric::RequestBlink);
         }
         if suspended {
             self.tab_hover.dismiss(false);
@@ -588,10 +572,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.service_tab_hover(now);
             next = app::scheduling::earlier(next, self.tab_hover.deadline());
             if self.output_presentation.take_due(now) {
-                if let Some(w) = self.window.as_ref() {
-                    perf::add(perf::Metric::RequestOutputDeadline, 1);
-                    w.request_redraw();
-                }
+                self.request_redraw_for(perf::Metric::RequestOutputDeadline);
             } else {
                 next = app::scheduling::earlier(next, self.output_presentation.deadline(now));
             }
@@ -604,9 +585,7 @@ impl ApplicationHandler<UserEvent> for App {
                         self.egui_repaint_at = None;
                         perf::add(perf::Metric::RequestEguiDeadline, 1);
                     }
-                    if let Some(w) = self.window.as_ref() {
-                        w.request_redraw();
-                    }
+                    self.request_redraw();
                 } else {
                     next = app::scheduling::earlier(next, Some(deadline));
                 }

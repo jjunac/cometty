@@ -8,13 +8,13 @@
 
 use super::theme_preview;
 use crate::app::settings::{
-    ATTENTION_MODES, CURSOR_SHAPES, CheckButtonState, FONT_FAMILIES, LINK_MODIFIERS,
-    LINK_UNDERLINES, LOG_LEVELS, OSC52_MODES, SESSION_RESTORE_MODES, SettingsPanel,
-    SettingsSection, UpdateStatusView, is_known_theme, normalize_min_max, repair_finite_f32,
-    repair_min_u32, repair_min_u64, repair_min_usize, repair_positive_f32, repair_positive_f64,
-    reset_all, reset_section, sanitize_cursor_shape, sanitize_key_label,
+    CheckButtonState, SettingsPanel, SettingsSection, UpdateStatusView, is_known_theme, reset_all,
+    reset_section,
 };
-use crate::config::{Config, MAX_LOG_BUFFER_LINES, MIN_LOG_BUFFER_LINES};
+use crate::config::{Config, DEFAULT_WORD_REGEX, is_valid_word_regex};
+use crate::settings_meta::{
+    Custom, Phase, Row, SectionVisitor, Settings, Widget, is_default, reset_row, sanitize_row,
+};
 
 /// Post-frame actions reported by [`show_settings`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,21 +187,25 @@ pub(crate) fn show_settings(
                                 });
                                 ui.separator();
                                 let cli_override = settings.cli_theme_override.is_some();
-                                {
-                                    let mut ed = Edit {
-                                        changed: &mut changed,
-                                        notice: &mut settings.notice,
-                                    };
-                                    check_updates |= show_section(
+                                config.visit_section(
+                                    section,
+                                    &mut ShowSection {
                                         ui,
-                                        section,
+                                        ed: Edit {
+                                            changed: &mut changed,
+                                            notice: &mut settings.notice,
+                                        },
                                         cli_override,
-                                        config,
-                                        settings.history_usage,
-                                        &settings.update_status,
-                                        &mut ed,
-                                    );
-                                }
+                                        history_usage: settings.history_usage,
+                                    },
+                                );
+                                check_updates |= show_section_footer(
+                                    ui,
+                                    section,
+                                    cli_override,
+                                    config,
+                                    &settings.update_status,
+                                );
                             });
                         });
                 });
@@ -220,6 +224,16 @@ pub(crate) fn show_settings(
 struct Edit<'a> {
     changed: &'a mut bool,
     notice: &'a mut Option<String>,
+}
+
+impl Edit<'_> {
+    fn mark(&mut self) {
+        *self.changed = true;
+    }
+
+    fn note(&mut self, msg: String) {
+        *self.notice = Some(msg);
+    }
 }
 
 /// Fixed-width slot left of every setting label: empty at default,
@@ -256,1347 +270,235 @@ fn end_reset_slot(ui: &mut egui::Ui, slot: egui::Rect, label: &str, modified: bo
     }
 }
 
-impl Edit<'_> {
-    fn mark(&mut self) {
-        *self.changed = true;
-    }
+/// Renders the visited section's [`Settings::ROWS`] generically.
+struct ShowSection<'u, 'e> {
+    ui: &'u mut egui::Ui,
+    ed: Edit<'e>,
+    cli_override: bool,
+    history_usage: Option<(usize, usize, u64)>,
+}
 
-    fn note(&mut self, msg: String) {
-        *self.notice = Some(msg);
-    }
-
-    /// Positive-float row. The `DragValue` rejects non-numeric keystrokes;
-    /// out-of-range input snaps back to the compiled default with a hint.
-    fn f32(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        value: &mut f32,
-        range: std::ops::RangeInclusive<f32>,
-        default: f32,
-    ) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui
-                .add(egui::DragValue::new(value).range(range).speed(0.1))
-                .changed()
-            {
-                let (fixed, repaired) = repair_positive_f32(*value, default);
-                *value = fixed;
-                if repaired {
-                    self.note(format!("{label} must be positive; reset to {default}"));
+impl SectionVisitor<SettingsSection> for ShowSection<'_, '_> {
+    fn visit<S: Settings>(&mut self, section: SettingsSection, s: &mut S) {
+        let ui = &mut *self.ui;
+        if let Some(intro) = S::INTRO {
+            ui.label(intro);
+        }
+        if section == SettingsSection::Terminal
+            && let Some((lines, bytes, dropped)) = self.history_usage
+        {
+            ui.label(format!(
+                "Active tab: {lines} history rows · {:.1} MiB retained · {dropped} evicted",
+                bytes as f64 / (1024.0 * 1024.0)
+            ));
+        }
+        let mut d = S::default();
+        for rows in S::ROWS.chunk_by(|a, b| a.group == b.group) {
+            let mut show = |ui: &mut egui::Ui| {
+                for row in rows {
+                    show_row(ui, &mut self.ed, self.cli_override, row, s, &mut d);
                 }
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    /// Float row where zero is legal (only non-finite input is repaired).
-    fn f32_or_zero(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        value: &mut f32,
-        range: std::ops::RangeInclusive<f32>,
-        default: f32,
-    ) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui
-                .add(egui::DragValue::new(value).range(range).speed(0.1))
-                .changed()
-            {
-                let (fixed, repaired) = repair_finite_f32(*value, default);
-                *value = fixed;
-                if repaired {
-                    self.note(format!("{label} must be a number; reset to {default}"));
+            };
+            match rows[0].group {
+                Some(group) => {
+                    egui::CollapsingHeader::new(group)
+                        .id_salt((section.title(), group))
+                        .show(ui, show);
                 }
-                self.mark();
+                None => show(ui),
             }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    fn usize(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        value: &mut usize,
-        range: std::ops::RangeInclusive<usize>,
-        min: usize,
-        default: usize,
-    ) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui.add(egui::DragValue::new(value).range(range)).changed() {
-                let (fixed, repaired) = repair_min_usize(*value, min, default);
-                *value = fixed;
-                if repaired {
-                    self.note(format!("{label} must be ≥ {min}; reset to {default}"));
-                }
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    fn u32(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        value: &mut u32,
-        range: std::ops::RangeInclusive<u32>,
-        min: u32,
-        default: u32,
-    ) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui.add(egui::DragValue::new(value).range(range)).changed() {
-                let (fixed, repaired) = repair_min_u32(*value, min, default);
-                *value = fixed;
-                if repaired {
-                    self.note(format!("{label} must be ≥ {min}; reset to {default}"));
-                }
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    fn u64(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        value: &mut u64,
-        range: std::ops::RangeInclusive<u64>,
-        min: u64,
-        default: u64,
-    ) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui.add(egui::DragValue::new(value).range(range)).changed() {
-                let (fixed, repaired) = repair_min_u64(*value, min, default);
-                *value = fixed;
-                if repaired {
-                    self.note(format!("{label} must be ≥ {min}; reset to {default}"));
-                }
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    fn u8(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        value: &mut u8,
-        range: std::ops::RangeInclusive<u8>,
-        default: u8,
-    ) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui.add(egui::DragValue::new(value).range(range)).changed() {
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    fn f64(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        value: &mut f64,
-        range: std::ops::RangeInclusive<f64>,
-        default: f64,
-    ) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui
-                .add(egui::DragValue::new(value).range(range).speed(0.1))
-                .changed()
-            {
-                let (fixed, repaired) = repair_positive_f64(*value, default);
-                *value = fixed;
-                if repaired {
-                    self.note(format!("{label} must be positive; reset to {default}"));
-                }
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    fn flag(&mut self, ui: &mut egui::Ui, label: &str, value: &mut bool, default: bool) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            if ui.checkbox(value, label).changed() {
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, *value != default) {
-                *value = default;
-                self.mark();
-            }
-        });
-    }
-
-    fn text(&mut self, ui: &mut egui::Ui, label: &str, value: &mut String, default: &str) {
-        ui.horizontal(|ui| {
-            let slot = begin_reset_slot(ui);
-            ui.label(label);
-            if ui.text_edit_singleline(value).changed() {
-                self.mark();
-            }
-            if end_reset_slot(ui, slot, label, value.as_str() != default) {
-                *value = default.to_string();
-                self.mark();
-            }
-        });
+        }
     }
 }
 
-/// Returns `true` when the user clicked the manual "Check for updates" button
-/// in the Updates section.
-fn show_section(
+fn show_row<S>(
     ui: &mut egui::Ui,
-    section: SettingsSection,
-    cli_override: bool,
-    config: &mut Config,
-    history_usage: Option<(usize, usize, u64)>,
-    update_status: &UpdateStatusView,
     ed: &mut Edit,
-) -> bool {
-    let d = Config::default();
-    match section {
-        SettingsSection::Theme => {
+    cli_override: bool,
+    row: &Row<S>,
+    s: &mut S,
+    d: &mut S,
+) {
+    let enabled = row.enabled_if.is_none_or(|enabled| enabled(s));
+    ui.add_enabled_ui(enabled, |ui| {
+        if let Widget::Custom(Custom::ThemeName(get)) = &row.widget {
+            let name = get(s);
             if cli_override {
                 ui.label(
                     "Color theme edits save to the file; the live session keeps \
-                    the CLI theme until relaunch without --theme.",
+                     the CLI theme until relaunch without --theme.",
                 );
             }
-            if !is_known_theme(&config.theme.name) {
+            if !is_known_theme(name) {
                 ui.colored_label(
                     egui::Color32::YELLOW,
-                    format!(
-                        "Unknown theme {:?}; pick one or type a name.",
-                        config.theme.name
-                    ),
+                    format!("Unknown theme {name:?}; pick one or type a name."),
                 );
             }
-            ui.horizontal(|ui| {
+        }
+        let mut changed = ui
+            .horizontal(|ui| {
                 let slot = begin_reset_slot(ui);
-                ui.label("Color theme");
-                ui.horizontal_wrapped(|ui| {
-                    for theme in crate::theme::Theme::all() {
-                        let selected = config.theme.name == theme.name;
-                        if theme_preview::theme_button(ui, theme.name, selected) && !selected {
-                            config.theme.name = theme.name.to_string();
-                            ed.mark();
-                        }
-                    }
-                });
-                if end_reset_slot(ui, slot, "theme", config.theme.name != d.theme.name) {
-                    config.theme.name = d.theme.name.clone();
+                let changed = row_widget(ui, row, s);
+                if end_reset_slot(ui, slot, row.label, !is_default(row, s, d)) {
+                    reset_row(row, s, d);
                     ed.mark();
                 }
-            });
-            if !is_known_theme(&config.theme.name) {
-                ed.text(ui, "Custom name", &mut config.theme.name, &d.theme.name);
-                if config.theme.name.trim().is_empty() {
-                    config.theme.name = d.theme.name.clone();
-                    ed.note("Theme name can't be empty; reset to default".to_string());
-                    ed.mark();
-                }
+                changed
+            })
+            .inner;
+        changed |= row_extras(ui, row, s);
+        if changed {
+            if let Some(reason) = sanitize_row(row, s, d, Phase::Edit) {
+                ed.note(format!("{} {reason}; repaired", row.label));
             }
-            ed.flag(
-                ui,
-                "Brighten bold ANSI colors",
-                &mut config.theme.bold_is_bright,
-                d.theme.bold_is_bright,
-            );
-            ui.label(
-                egui::RichText::new(
-                    "Draw bold text with standard ANSI foreground colors (0–7) \
-                     using their bright counterparts (8–15).",
-                )
-                .small()
-                .weak(),
-            );
-            ui.add_space(8.0);
-            theme_preview::show_theme_preview(ui, &config.theme.name, cli_override);
+            ed.mark();
         }
-        SettingsSection::Font => {
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Family");
-                egui::ComboBox::from_id_salt("font-family")
-                    .selected_text(config.font.family.as_str())
-                    .show_ui(ui, |ui| {
-                        for fam in FONT_FAMILIES {
-                            if ui
-                                .selectable_value(&mut config.font.family, fam.to_string(), fam)
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(ui, slot, "font family", config.font.family != d.font.family) {
-                    config.font.family = d.font.family.clone();
-                    ed.mark();
-                }
-            });
-            if !FONT_FAMILIES.contains(&config.font.family.as_str()) {
-                ui.label("Custom family (not in the preset list):");
-                ed.text(ui, "Custom family", &mut config.font.family, &d.font.family);
-            }
-            ed.f32(
-                ui,
-                "Size",
-                &mut config.font.size,
-                crate::config::MIN_FONT_SIZE..=crate::config::MAX_FONT_SIZE,
-                d.font.size,
-            );
-            ed.f32(
-                ui,
-                "Line height factor",
-                &mut config.font.line_height_factor,
-                0.5..=3.0,
-                d.font.line_height_factor,
-            );
-            egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-                ed.f32(
-                    ui,
-                    "Cell width factor",
-                    &mut config.font.cell_width_factor,
-                    0.3..=1.5,
-                    d.font.cell_width_factor,
-                );
-                ed.f32_or_zero(
-                    ui,
-                    "Underline factor",
-                    &mut config.font.underline_factor,
-                    0.0..=0.5,
-                    d.font.underline_factor,
-                );
-            });
+        if let Some(hint) = row.hint {
+            ui.label(egui::RichText::new(hint).small().weak());
         }
-        SettingsSection::Window => {
-            ed.text(ui, "Title", &mut config.window.title, &d.window.title);
-            if config.window.title.trim().is_empty() {
-                config.window.title = d.window.title.clone();
-                ed.note("Title can't be empty; reset to default".to_string());
-                ed.mark();
-            }
-            ui.label("Size resizes the live window.");
-            ed.u32(
-                ui,
-                "Width",
-                &mut config.window.width,
-                100..=10_000,
-                1,
-                d.window.width,
-            );
-            ed.u32(
-                ui,
-                "Height",
-                &mut config.window.height,
-                100..=10_000,
-                1,
-                d.window.height,
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Confirm close");
-                egui::ComboBox::from_id_salt("window-confirm-close")
-                    .selected_text(config.window.confirm_close.as_str())
-                    .show_ui(ui, |ui| {
-                        for mode in crate::config::ConfirmCloseMode::ALL {
-                            let label = mode.as_str();
-                            if ui
-                                .selectable_value(
-                                    &mut config.window.confirm_close,
-                                    label.to_string(),
-                                    label,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "confirm close",
-                    config.window.confirm_close != d.window.confirm_close,
-                ) {
-                    config.window.confirm_close = d.window.confirm_close.clone();
-                    ed.mark();
-                }
-            });
-            ui.label(
-                egui::RichText::new(
-                    "Ask before closing tabs or quitting: \"running\" prompts only \
-                     when an active foreground process would be terminated.",
-                )
-                .small()
-                .weak(),
-            );
-        }
-        SettingsSection::Terminal => {
-            ui.label("Scrollback and dimensions apply live; running shells keep going.");
-            ui.label("Oldest history is evicted at either cap; wide tabs may retain fewer lines. Zero disables history.");
-            if let Some((lines, bytes, dropped)) = history_usage {
-                ui.label(format!(
-                    "Active tab: {lines} history rows · {:.1} MiB retained · {dropped} evicted",
-                    bytes as f64 / (1024.0 * 1024.0)
-                ));
-            }
-            ed.usize(
-                ui,
-                "Scrollback lines",
-                &mut config.terminal.scrollback_lines,
-                0..=1_000_000,
-                0,
-                d.terminal.scrollback_lines,
-            );
-            ed.usize(
-                ui,
-                "History bytes / tab",
-                &mut config.terminal.scrollback_bytes,
-                0..=1024 * 1024 * 1024,
-                0,
-                d.terminal.scrollback_bytes,
-            );
-            ed.usize(
-                ui,
-                "Max cells / live buffer",
-                &mut config.terminal.max_cells,
-                1..=1024 * 1024,
-                1,
-                d.terminal.max_cells,
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Min dim");
-                if ui
-                    .add(egui::DragValue::new(&mut config.terminal.min_dim).range(1..=100_000))
-                    .changed()
-                {
-                    let (min, max, repaired) = normalize_min_max(
-                        config.terminal.min_dim,
-                        config.terminal.max_dim,
-                        d.terminal.min_dim,
-                        d.terminal.max_dim,
-                    );
-                    config.terminal.min_dim = min;
-                    config.terminal.max_dim = max;
-                    if repaired {
-                        ed.note("Min/max dims repaired (no zero, min ≤ max)".to_string());
-                    }
-                    ed.mark();
-                }
-                ui.label("Max dim");
-                if ui
-                    .add(egui::DragValue::new(&mut config.terminal.max_dim).range(1..=100_000))
-                    .changed()
-                {
-                    let (min, max, repaired) = normalize_min_max(
-                        config.terminal.min_dim,
-                        config.terminal.max_dim,
-                        d.terminal.min_dim,
-                        d.terminal.max_dim,
-                    );
-                    config.terminal.min_dim = min;
-                    config.terminal.max_dim = max;
-                    if repaired {
-                        ed.note("Min/max dims repaired (no zero, min ≤ max)".to_string());
-                    }
-                    ed.mark();
-                }
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "dims",
-                    config.terminal.min_dim != d.terminal.min_dim
-                        || config.terminal.max_dim != d.terminal.max_dim,
-                ) {
-                    config.terminal.min_dim = d.terminal.min_dim;
-                    config.terminal.max_dim = d.terminal.max_dim;
-                    ed.mark();
-                }
-            });
-            ed.usize(
-                ui,
-                "Tab stop",
-                &mut config.terminal.tab_stop,
-                1..=64,
-                1,
-                d.terminal.tab_stop,
-            );
-            ed.usize(
-                ui,
-                "Max title chars",
-                &mut config.terminal.max_title_chars,
-                1..=4096,
-                1,
-                d.terminal.max_title_chars,
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Prompt exit indicators");
-                egui::ComboBox::from_id_salt("terminal-prompt-indicators")
-                    .selected_text(config.terminal.prompt_indicators.as_str())
-                    .show_ui(ui, |ui| {
-                        for mode in crate::prompt::PROMPT_INDICATOR_MODES {
-                            if ui
-                                .selectable_value(
-                                    &mut config.terminal.prompt_indicators,
-                                    (*mode).to_string(),
-                                    *mode,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "prompt exit indicators",
-                    config.terminal.prompt_indicators != d.terminal.prompt_indicators,
-                ) {
-                    config.terminal.prompt_indicators = d.terminal.prompt_indicators.clone();
-                    ed.mark();
-                }
-            });
-            ui.weak(
-                "Show left-gutter bars for OSC 133 command status (green = 0, red = error, \
-                 blue = running). Hover for exit code or click to select output.",
-            );
-        }
-        SettingsSection::Shell => {
-            ui.label("Applies to new tabs; running sessions keep their shell.");
-            ed.text(
-                ui,
-                "Shell (empty = $SHELL)",
-                &mut config.shell.shell,
-                &d.shell.shell,
-            );
-            ed.text(ui, "TERM", &mut config.shell.term, &d.shell.term);
-            if config.shell.term.trim().is_empty() {
-                config.shell.term = d.shell.term.clone();
-                ed.note("TERM can't be empty; reset to default".to_string());
-                ed.mark();
-            }
-            ed.text(
-                ui,
-                "Working dir (empty = $HOME)",
-                &mut config.shell.cwd,
-                &d.shell.cwd,
-            );
-        }
-        SettingsSection::Session => {
-            ui.label(
-                "Quitting (Cmd+Q or the window close button) remembers the open \
-                 tabs, their working directories, the active tab, and the \
-                 window size and position for the next launch; \"scrollback\" \
-                 also brings back each tab's history. Closing every tab starts \
-                 fresh. Running programs are not restored; \"off\" also forgets \
-                 the saved session at quit.",
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Restore on launch");
-                egui::ComboBox::from_id_salt("session-restore")
-                    .selected_text(config.session.restore.as_str())
-                    .show_ui(ui, |ui| {
-                        for mode in SESSION_RESTORE_MODES {
-                            if ui
-                                .selectable_value(
-                                    &mut config.session.restore,
-                                    mode.to_string(),
-                                    mode,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "restore on launch",
-                    config.session.restore != d.session.restore,
-                ) {
-                    config.session.restore = d.session.restore.clone();
-                    ed.mark();
-                }
-            });
-        }
-        SettingsSection::Cursor => {
-            ui.label("Default shape and blinking apply to new tabs; blink timing is live.");
-            ed.u64(
-                ui,
-                "Blink ms",
-                &mut config.cursor.blink_ms,
-                1..=10_000,
-                1,
-                d.cursor.blink_ms,
-            );
-            ed.u64(
-                ui,
-                "Stop blinking after ms (0 = never)",
-                &mut config.cursor.blink_timeout_ms,
-                0..=600_000,
-                0,
-                d.cursor.blink_timeout_ms,
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Default shape");
-                egui::ComboBox::from_id_salt("cursor-shape")
-                    .selected_text(config.cursor.default_shape.as_str())
-                    .show_ui(ui, |ui| {
-                        for shape in CURSOR_SHAPES {
-                            if ui
-                                .selectable_value(
-                                    &mut config.cursor.default_shape,
-                                    shape.to_string(),
-                                    shape,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "cursor shape",
-                    config.cursor.default_shape != d.cursor.default_shape,
-                ) {
-                    config.cursor.default_shape = d.cursor.default_shape.clone();
-                    ed.mark();
-                }
-            });
-            {
-                let (fixed, repaired) = sanitize_cursor_shape(&config.cursor.default_shape);
-                if repaired {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        format!(
-                            "Unknown shape {:?}; using {fixed:?} until fixed.",
-                            config.cursor.default_shape
-                        ),
-                    );
-                    config.cursor.default_shape = fixed;
-                    ed.note("Cursor shape repaired to block".to_string());
-                    ed.mark();
-                }
-            }
-            ed.flag(
-                ui,
-                "Blinking by default",
-                &mut config.cursor.default_blinking,
-                true,
-            );
-            egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-                ed.f32_or_zero(
-                    ui,
-                    "Underline factor",
-                    &mut config.cursor.underline_factor,
-                    0.0..=1.0,
-                    d.cursor.underline_factor,
-                );
-                ed.f32(
-                    ui,
-                    "Bar width factor",
-                    &mut config.cursor.bar_width_factor,
-                    0.05..=1.0,
-                    d.cursor.bar_width_factor,
-                );
-            });
-        }
-        SettingsSection::Selection => {
-            ed.u64(
-                ui,
-                "Double-click ms",
-                &mut config.selection.double_click_ms,
-                0..=5000,
-                0,
-                d.selection.double_click_ms,
-            );
-            ed.text(
-                ui,
-                "Word regex",
-                &mut config.selection.word_regex,
-                &d.selection.word_regex,
-            );
-            if !config.selection.word_regex_valid() {
-                ui.colored_label(
-                    egui::Color32::YELLOW,
-                    format!(
-                        "Invalid regex {:?}; using default {:?} until fixed.",
-                        config.selection.word_regex,
-                        crate::config::DEFAULT_WORD_REGEX
-                    ),
-                );
-            }
-            ui.weak(
-                "Match-words pattern for double-click (triple-click selects the line; \
-                 quadruple-click selects OSC 133 command output).",
-            );
-        }
-        SettingsSection::Scrollbar => {
-            ed.f32(
-                ui,
-                "Track width",
-                &mut config.scrollbar.track_width,
-                2.0..=64.0,
-                d.scrollbar.track_width,
-            );
-            ed.f32(
-                ui,
-                "Min thumb",
-                &mut config.scrollbar.min_thumb,
-                4.0..=200.0,
-                d.scrollbar.min_thumb,
-            );
-            ed.f32_or_zero(
-                ui,
-                "Pad",
-                &mut config.scrollbar.pad,
-                0.0..=32.0,
-                d.scrollbar.pad,
-            );
-            ed.u64(
-                ui,
-                "Fade delay ms",
-                &mut config.scrollbar.fade_delay_ms,
-                0..=10_000,
-                0,
-                d.scrollbar.fade_delay_ms,
-            );
-            ed.f32(
-                ui,
-                "Fade speed",
-                &mut config.scrollbar.fade_speed,
-                0.1..=50.0,
-                d.scrollbar.fade_speed,
-            );
-        }
-        SettingsSection::Tabbar => {
-            ed.f32_or_zero(
-                ui,
-                "Height",
-                &mut config.tabbar.height,
-                0.0..=200.0,
-                d.tabbar.height,
-            );
-            ed.f32(
-                ui,
-                "Min tab width",
-                &mut config.tabbar.min_tab_width,
-                10.0..=1000.0,
-                d.tabbar.min_tab_width,
-            );
-            ed.u8(
-                ui,
-                "Tab corner radius",
-                &mut config.tabbar.corner_radius_tab,
-                0..=24,
-                d.tabbar.corner_radius_tab,
-            );
-            ed.u8(
-                ui,
-                "Bar corner radius",
-                &mut config.tabbar.corner_radius_bar,
-                0..=24,
-                d.tabbar.corner_radius_bar,
-            );
-            ed.f32_or_zero(
-                ui,
-                "Inset X",
-                &mut config.tabbar.inset_x,
-                0.0..=200.0,
-                d.tabbar.inset_x,
-            );
-            ed.f32_or_zero(
-                ui,
-                "Inset Y",
-                &mut config.tabbar.inset_y,
-                0.0..=200.0,
-                d.tabbar.inset_y,
-            );
-            ed.f32_or_zero(
-                ui,
-                "Close reserve",
-                &mut config.tabbar.close_reserve,
-                0.0..=200.0,
-                d.tabbar.close_reserve,
-            );
-            ed.f32_or_zero(
-                ui,
-                "Shortcut reserve",
-                &mut config.tabbar.shortcut_reserve,
-                0.0..=200.0,
-                d.tabbar.shortcut_reserve,
-            );
-            ed.f32_or_zero(ui, "Gap", &mut config.tabbar.gap, 0.0..=200.0, d.tabbar.gap);
-            ed.f32(
-                ui,
-                "Plus diameter",
-                &mut config.tabbar.plus_diameter,
-                8.0..=200.0,
-                d.tabbar.plus_diameter,
-            );
-            ed.f32_or_zero(
-                ui,
-                "Plus gap",
-                &mut config.tabbar.plus_gap,
-                0.0..=200.0,
-                d.tabbar.plus_gap,
-            );
-            ed.usize(
-                ui,
-                "Max label chars",
-                &mut config.tabbar.max_label_chars,
-                1..=256,
-                1,
-                d.tabbar.max_label_chars,
-            );
-            ed.text(
-                ui,
-                "Title format",
-                &mut config.tabbar.title_format,
-                &d.tabbar.title_format,
-            );
-            ui.weak(
-                "Variables: $title (shell OSC), $command (foreground process), \
-                 $cwd (working dir), $tab (index). All empty -> Tab N.",
-            );
-            ed.flag(
-                ui,
-                "Show a running program's own title",
-                &mut config.tabbar.live_title,
-                d.tabbar.live_title,
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Attention");
-                egui::ComboBox::from_id_salt("tabbar-attention")
-                    .selected_text(config.tabbar.attention.as_str())
-                    .show_ui(ui, |ui| {
-                        for mode in ATTENTION_MODES {
-                            if ui
-                                .selectable_value(
-                                    &mut config.tabbar.attention,
-                                    mode.to_string(),
-                                    mode,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "attention",
-                    config.tabbar.attention != d.tabbar.attention,
-                ) {
-                    config.tabbar.attention = d.tabbar.attention.clone();
-                    ed.mark();
-                }
-            });
-            ui.weak(
-                "Unseen tabs glow when they ring the bell, send a notification, \
-                 or their program starts waiting on you or finishes.",
-            );
-            ed.flag(
-                ui,
-                "Show tab hover tooltip",
-                &mut config.tabbar.hover_tooltip,
-                d.tabbar.hover_tooltip,
-            );
-            ui.weak(
-                "Hover a tab in the tab bar or background tray to inspect its full \
-                 title, running command, CPU usage, and RAM usage.",
-            );
-        }
-        SettingsSection::Panes => {
-            ed.f32_or_zero(
-                ui,
-                "Divider width",
-                &mut config.panes.divider_width,
-                0.0..=crate::config::MAX_PANE_DIVIDER,
-                d.panes.divider_width,
-            );
-            ed.f32_or_zero(
-                ui,
-                "Inactive dimming",
-                &mut config.panes.inactive_dim,
-                0.0..=crate::config::MAX_PANE_DIM,
-                d.panes.inactive_dim,
-            );
-            ed.flag(
-                ui,
-                "Outline the focused pane",
-                &mut config.panes.focus_border,
-                d.panes.focus_border,
-            );
-            ed.usize(
-                ui,
-                "Resize step (cells)",
-                &mut config.panes.resize_step,
-                1..=crate::config::MAX_PANE_STEP,
-                1,
-                d.panes.resize_step,
-            );
-            ed.flag(
-                ui,
-                "New splits inherit the working directory",
-                &mut config.panes.inherit_cwd,
-                d.panes.inherit_cwd,
-            );
-            ui.weak(
-                "Split, focus, resize, zoom, and equalize shortcuts are under Input. \
-                 Dragging a divider with the mouse also resizes panes.",
-            );
-        }
-        SettingsSection::Input => {
-            for (label, value, fallback) in [
-                (
-                    "Copy key",
-                    &mut config.input.copy_key,
-                    d.input.copy_key.as_str(),
-                ),
-                (
-                    "Paste key",
-                    &mut config.input.paste_key,
-                    d.input.paste_key.as_str(),
-                ),
-                (
-                    "New tab key",
-                    &mut config.input.new_tab_key,
-                    d.input.new_tab_key.as_str(),
-                ),
-                (
-                    "Close tab key",
-                    &mut config.input.close_tab_key,
-                    d.input.close_tab_key.as_str(),
-                ),
-                (
-                    "Search key",
-                    &mut config.input.search_key,
-                    d.input.search_key.as_str(),
-                ),
-                (
-                    "Background key",
-                    &mut config.input.background_key,
-                    d.input.background_key.as_str(),
-                ),
-            ] {
-                ui.horizontal(|ui| {
-                    let slot = begin_reset_slot(ui);
-                    ui.label(label);
-                    let mut buf = value.clone();
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut buf).desired_width(28.0))
-                        .changed()
-                    {
-                        *value = sanitize_key_label(&buf, fallback);
-                        ed.mark();
-                    }
-                    if end_reset_slot(ui, slot, label, value.as_str() != fallback) {
-                        *value = fallback.to_string();
-                        ed.mark();
-                    }
-                });
-            }
-            ed.flag(
-                ui,
-                "Copy on Ctrl+Shift",
-                &mut config.input.copy_ctrl_shift,
-                true,
-            );
-            ed.flag(ui, "Copy on Cmd/Super", &mut config.input.copy_super, true);
-            ed.flag(
-                ui,
-                "Paste on Ctrl+Shift",
-                &mut config.input.paste_ctrl_shift,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Paste on Cmd/Super",
-                &mut config.input.paste_super,
-                true,
-            );
-            ed.flag(ui, "New tab on Ctrl", &mut config.input.new_tab_ctrl, true);
-            ed.flag(
-                ui,
-                "New tab on Cmd/Super",
-                &mut config.input.new_tab_super,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Close tab on Ctrl+Shift",
-                &mut config.input.close_tab_ctrl_shift,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Close tab on Cmd/Super",
-                &mut config.input.close_tab_super,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Search on Ctrl",
-                &mut config.input.search_ctrl,
-                d.input.search_ctrl,
-            );
-            ed.flag(
-                ui,
-                "Search on Cmd/Super",
-                &mut config.input.search_super,
-                d.input.search_super,
-            );
-            ed.flag(
-                ui,
-                "Zoom on Ctrl",
-                &mut config.input.zoom_ctrl,
-                d.input.zoom_ctrl,
-            );
-            ed.flag(
-                ui,
-                "Zoom on Cmd/Super",
-                &mut config.input.zoom_super,
-                d.input.zoom_super,
-            );
-            ed.flag(
-                ui,
-                "Tab switch on Ctrl",
-                &mut config.input.tab_switch_ctrl,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Tab switch on Cmd/Super",
-                &mut config.input.tab_switch_super,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Background on Ctrl+Shift",
-                &mut config.input.background_ctrl_shift,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Background on Cmd/Super",
-                &mut config.input.background_super,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Peek background on Cmd/Super+Shift",
-                &mut config.input.peek_super_shift,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Peek on Ctrl+Shift+Alt",
-                &mut config.input.peek_ctrl_shift_alt,
-                false,
-            );
-            ed.flag(
-                ui,
-                "Shift+PgUp/Dn scrolls",
-                &mut config.input.shift_page_scroll,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Prompt jump on Cmd/Super+Up/Down",
-                &mut config.input.prompt_jump_super,
-                d.input.prompt_jump_super,
-            );
-            ed.flag(
-                ui,
-                "Prompt jump on Ctrl+Shift+Up/Down",
-                &mut config.input.prompt_jump_ctrl_shift,
-                d.input.prompt_jump_ctrl_shift,
-            );
-            ed.f64(
-                ui,
-                "Lines per tick",
-                &mut config.input.lines_per_tick,
-                0.1..=100.0,
-                d.input.lines_per_tick,
-            );
-            ed.f32(
-                ui,
-                "Pixel fallback line height",
-                &mut config.input.pixel_fallback_line_height,
-                1.0..=200.0,
-                d.input.pixel_fallback_line_height,
-            );
-        }
-        SettingsSection::Links => {
-            ui.label(
-                "Hold the open modifier to underline OSC 8 hyperlinks, detected \
-                 URLs (http, https, ftp, mailto, www., and local file://), and \
-                 existing local paths; click while holding it to open them. \
-                 Remote file:// hosts are refused, and executables or app \
-                 bundles are revealed in the file manager instead of launched.",
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Open modifier");
-                egui::ComboBox::from_id_salt("links-modifier")
-                    .selected_text(config.links.open_modifier.as_str())
-                    .show_ui(ui, |ui| {
-                        for mode in LINK_MODIFIERS {
-                            if ui
-                                .selectable_value(
-                                    &mut config.links.open_modifier,
-                                    mode.to_string(),
-                                    mode,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "open modifier",
-                    config.links.open_modifier != d.links.open_modifier,
-                ) {
-                    config.links.open_modifier = d.links.open_modifier.clone();
-                    ed.mark();
-                }
-            });
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Underline");
-                egui::ComboBox::from_id_salt("links-underline")
-                    .selected_text(config.links.underline.as_str())
-                    .show_ui(ui, |ui| {
-                        for mode in LINK_UNDERLINES {
-                            if ui
-                                .selectable_value(
-                                    &mut config.links.underline,
-                                    mode.to_string(),
-                                    mode,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "underline",
-                    config.links.underline != d.links.underline,
-                ) {
-                    config.links.underline = d.links.underline.clone();
-                    ed.mark();
-                }
-            });
-            ed.flag(
-                ui,
-                "Detect plain-text URLs",
-                &mut config.links.detect_urls,
-                true,
-            );
-            ed.flag(
-                ui,
-                "Open local files and paths",
-                &mut config.links.open_files,
-                true,
-            );
-            ui.add_enabled_ui(config.links.open_files, |ui| {
-                ed.flag(
-                    ui,
-                    "Detect plain-text paths",
-                    &mut config.links.detect_paths,
-                    true,
-                );
-                ed.text(
-                    ui,
-                    "File opener (empty = OS default)",
-                    &mut config.links.file_opener,
-                    &d.links.file_opener,
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Optional command template supporting {path}, {line}, {col} \
-                         (for example: code -g {path}:{line}:{col} or zed {path}:{line}:{col}).",
-                    )
-                    .small()
-                    .weak(),
-                );
-            });
-        }
-        SettingsSection::Clipboard => {
-            ui.label(
-                "OSC 52 lets terminal programs (tmux, nvim, …) read and write \
-                 the system clipboard. Writes are convenient; reads expose the \
-                 clipboard to any program, so they are opt-in.",
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("OSC 52 access");
-                egui::ComboBox::from_id_salt("clipboard-osc52")
-                    .selected_text(config.clipboard.osc52.as_str())
-                    .show_ui(ui, |ui| {
-                        for mode in OSC52_MODES {
-                            if ui
-                                .selectable_value(
-                                    &mut config.clipboard.osc52,
-                                    mode.to_string(),
-                                    mode,
-                                )
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(
-                    ui,
-                    slot,
-                    "OSC 52 access",
-                    config.clipboard.osc52 != d.clipboard.osc52,
-                ) {
-                    config.clipboard.osc52 = d.clipboard.osc52.clone();
-                    ed.mark();
-                }
-            });
-        }
-        SettingsSection::Logs => {
-            ui.label(
-                "Recorded in memory for the Logs window (Ctrl/Cmd+Shift+L or \
-                 Help > Logs…). The level applies to cometty's own logs; \
-                 other crates are held to warnings unless the filter below \
-                 says otherwise. Terminal output on stderr still follows \
-                 RUST_LOG.",
-            );
-            ui.horizontal(|ui| {
-                let slot = begin_reset_slot(ui);
-                ui.label("Record level");
-                egui::ComboBox::from_id_salt("log-level")
-                    .selected_text(config.log.level.as_str())
-                    .show_ui(ui, |ui| {
-                        for name in LOG_LEVELS {
-                            if ui
-                                .selectable_value(&mut config.log.level, name.to_string(), name)
-                                .changed()
-                            {
-                                ed.mark();
-                            }
-                        }
-                    });
-                if end_reset_slot(ui, slot, "log level", config.log.level != d.log.level) {
-                    config.log.level = d.log.level.clone();
-                    ed.mark();
-                }
-            });
-            egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-                ed.text(ui, "Filter", &mut config.log.filter, &d.log.filter);
-                ui.label(
-                    egui::RichText::new(
-                        "RUST_LOG syntax, e.g. cometty=debug,wgpu=debug,warn \
-                         (empty = cometty=<level>,warn)",
-                    )
-                    .small()
-                    .weak(),
-                );
-                ed.usize(
-                    ui,
-                    "Buffer lines",
-                    &mut config.log.buffer_lines,
-                    MIN_LOG_BUFFER_LINES..=MAX_LOG_BUFFER_LINES,
-                    MIN_LOG_BUFFER_LINES,
-                    d.log.buffer_lines,
-                );
-            });
-        }
-        SettingsSection::Updates => return show_updates_section(ui, config, update_status, ed),
-    }
-    false
+    });
 }
 
-/// Updates section: the `[update] enabled` toggle, read-only status from
-/// [`UpdateStatusView`], and a manual "Check for updates" button. The toggle
-/// goes through [`Edit`], so the post-frame path live-applies it and
-/// `ConfigSaver` persists it; the button returns `true` on click without
-/// mutating `config`, and the panel never touches updater state directly.
-fn show_updates_section(
+fn drag<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
-    config: &mut Config,
-    status: &UpdateStatusView,
-    ed: &mut Edit,
+    label: &str,
+    value: &mut T,
+    range: &std::ops::RangeInclusive<T>,
 ) -> bool {
-    let d = Config::default();
-    ui.label(
-        "Checks GitHub for new Cometty releases at launch and once a day. \
-         When running from the app bundle, a verified update is downloaded \
-         in the background and installed only after you choose \
-         \"Restart to update\".",
-    );
-    ed.flag(
-        ui,
-        "Check for updates automatically",
-        &mut config.update.enabled,
-        d.update.enabled,
-    );
+    ui.label(label);
+    let speed = if T::INTEGRAL { 1.0 } else { 0.1 };
+    ui.add(
+        egui::DragValue::new(value)
+            .range(range.clone())
+            .speed(speed),
+    )
+    .changed()
+}
+
+/// The row's main widget (right of the reset slot). Returns whether it
+/// changed the value.
+fn row_widget<S>(ui: &mut egui::Ui, row: &Row<S>, s: &mut S) -> bool {
+    let label = row.label;
+    match &row.widget {
+        Widget::F32(n) => drag(ui, label, (n.get)(s), &n.range),
+        Widget::F64(n) => drag(ui, label, (n.get)(s), &n.range),
+        Widget::U8(n) => drag(ui, label, (n.get)(s), &n.range),
+        Widget::U32(n) => drag(ui, label, (n.get)(s), &n.range),
+        Widget::U64(n) => drag(ui, label, (n.get)(s), &n.range),
+        Widget::Usize(n) => drag(ui, label, (n.get)(s), &n.range),
+        Widget::Flag(get) => ui.checkbox(get(s), label).changed(),
+        Widget::Text { get, .. } | Widget::Custom(Custom::WordRegex(get)) => {
+            ui.label(label);
+            ui.text_edit_singleline(get(s)).changed()
+        }
+        Widget::Choice { get, options, .. } => {
+            ui.label(label);
+            let value = get(s);
+            let mut changed = false;
+            egui::ComboBox::from_id_salt(("settings-choice", label))
+                .selected_text(value.as_str())
+                .show_ui(ui, |ui| {
+                    for &opt in options.iter() {
+                        changed |= ui.selectable_value(value, opt.to_string(), opt).changed();
+                    }
+                });
+            changed
+        }
+        Widget::KeyLabel(get) => {
+            ui.label(label);
+            ui.add(egui::TextEdit::singleline(get(s)).desired_width(28.0))
+                .changed()
+        }
+        Widget::Custom(Custom::ThemeName(get)) => {
+            ui.label(label);
+            let name = get(s);
+            let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                for theme in crate::theme::Theme::all() {
+                    let selected = *name == theme.name;
+                    if theme_preview::theme_button(ui, theme.name, selected) && !selected {
+                        *name = theme.name.to_string();
+                        changed = true;
+                    }
+                }
+            });
+            changed
+        }
+        Widget::Custom(Custom::DimPair(min, max)) => {
+            ui.label(label);
+            let range = 1..=usize::from(u16::MAX);
+            let min_changed = ui
+                .add(egui::DragValue::new(min(s)).range(range.clone()))
+                .changed();
+            let max_changed = ui.add(egui::DragValue::new(max(s)).range(range)).changed();
+            min_changed || max_changed
+        }
+    }
+}
+
+/// Follow-up lines under a row: custom-value fields and validity warnings.
+fn row_extras<S>(ui: &mut egui::Ui, row: &Row<S>, s: &mut S) -> bool {
+    let custom_field = |ui: &mut egui::Ui, label: &str, value: &mut String| {
+        ui.horizontal(|ui| {
+            ui.add_space(RESET_SLOT_WIDTH + ui.spacing().item_spacing.x);
+            ui.label(label);
+            ui.text_edit_singleline(value).changed()
+        })
+        .inner
+    };
+    match &row.widget {
+        Widget::Custom(Custom::ThemeName(get)) if !is_known_theme(get(s)) => {
+            custom_field(ui, "Custom name", get(s))
+        }
+        Widget::Choice {
+            get,
+            options,
+            free: true,
+        } if !options.contains(&get(s).as_str()) => {
+            custom_field(ui, "Custom (not a preset)", get(s))
+        }
+        Widget::Custom(Custom::WordRegex(get)) => {
+            let pattern = get(s);
+            if !is_valid_word_regex(pattern) {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    format!(
+                        "Invalid regex {pattern:?}; using default {DEFAULT_WORD_REGEX:?} until fixed."
+                    ),
+                );
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Section-specific content below the rows. Returns `true` when the user
+/// clicked the manual "Check for updates" button in the Updates section.
+fn show_section_footer(
+    ui: &mut egui::Ui,
+    section: SettingsSection,
+    cli_override: bool,
+    config: &Config,
+    update_status: &UpdateStatusView,
+) -> bool {
+    match section {
+        SettingsSection::Theme => {
+            ui.add_space(8.0);
+            theme_preview::show_theme_preview(ui, &config.theme.name, cli_override);
+            false
+        }
+        SettingsSection::Updates => show_update_status(ui, update_status),
+        _ => false,
+    }
+}
+
+/// Updater status and the manual check button. `[update] enabled` is a
+/// plain row that `ConfigSaver` persists; the button returns `true` on
+/// click without mutating `config`, and the panel never touches updater
+/// state directly.
+fn show_update_status(ui: &mut egui::Ui, status: &UpdateStatusView) -> bool {
     ui.separator();
     if !status.version.is_empty() {
         ui.label(format!("Current version: {}", status.version));

@@ -38,12 +38,12 @@ make verify
 script, Clippy, and Rust test checks on macOS):
 
 ```sh
-cargo test --locked
+cargo test --locked --workspace
 sh -n install.sh
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 cargo check --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo fmt --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 git diff --check
 ```
 

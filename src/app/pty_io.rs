@@ -17,16 +17,40 @@ struct TouchedPane {
     attention: bool,
 }
 
+/// Output and exits collected during one fair-drain pass before post-drain
+/// updates and exit reconciliation mutate tab indices.
+struct DrainBatch {
+    drained_bytes: usize,
+    titles_before: Vec<Option<String>>,
+    /// Per touched pane: its OSC 7501 record version at its first chunk,
+    /// and whether its output asked for attention (bell, notification, …).
+    touched: Vec<TouchedPane>,
+    /// OSC 52 requests leave the terminal (which owns no clipboard), but
+    /// the app-wide arboard handle is borrowed mutably: collect first,
+    /// apply after the tab loop.
+    clipboard_ops: Vec<(usize, u64, crate::term::ClipboardOp)>,
+    /// Panes whose shell exited: (tab index, pane id). A tab closes once
+    /// its last pane goes; an earlier pane just gives its space away.
+    exited: Vec<(usize, u64)>,
+}
+
+/// Outcome of reconciling exited panes and tabs at the end of a drain pass.
+struct ExitReconcile {
+    all_closed: bool,
+    removed: bool,
+    panes_removed: bool,
+}
+
 impl App {
     pub(crate) fn scroll_terminal(&mut self, delta: isize) {
         if delta == 0 {
             return;
         }
-        if let Some(t) = self.active_tab_mut()
-            && t.terminal.scroll_by(delta)
-            && let Some(w) = self.window.as_ref()
+        if self
+            .active_tab_mut()
+            .is_some_and(|t| t.terminal.scroll_by(delta))
         {
-            w.request_redraw();
+            self.request_redraw();
         }
     }
 
@@ -42,6 +66,35 @@ impl App {
     }
 
     fn drain_pty_inner(&mut self, request_frame: bool) -> bool {
+        self.collect_input_notices(request_frame);
+        self.pty_pending = self.pty_work_pending();
+        if !self.pty_pending || self.pty_schedule.exhausted(Duration::ZERO) {
+            return self.tabs.is_empty();
+        }
+        let _timing = crate::perf::measure(crate::perf::Metric::Drain);
+        let start = Instant::now();
+        let batch = self.drain_fair_quanta(start);
+        let (chrome_changed, cwd_changed) = self.apply_post_drain_updates(
+            &batch.titles_before,
+            &batch.touched,
+            batch.clipboard_ops,
+        );
+        let exits = self.reconcile_exited_panes_and_tabs(batch.exited, cwd_changed);
+        if exits.all_closed {
+            return true;
+        }
+        self.finish_drain_accounting_and_redraw(
+            start,
+            batch.drained_bytes,
+            &batch.touched,
+            chrome_changed,
+            exits,
+            request_frame,
+        );
+        false
+    }
+
+    fn collect_input_notices(&mut self, request_frame: bool) {
         let mut notice_changed = false;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             for pane in &mut tab.panes {
@@ -54,31 +107,19 @@ impl App {
                 }
             }
         }
-        if notice_changed
-            && request_frame
-            && !self.visuals_suspended()
-            && let Some(w) = self.window.as_ref()
-        {
-            w.request_redraw();
+        if notice_changed && request_frame && !self.visuals_suspended() {
+            self.request_redraw();
         }
-        self.pty_pending = self.pty_work_pending();
-        if !self.pty_pending || self.pty_schedule.exhausted(Duration::ZERO) {
-            return self.tabs.is_empty();
-        }
-        let _timing = crate::perf::measure(crate::perf::Metric::Drain);
-        // Panes whose shell exited: (tab index, pane id). A tab closes once
-        // its last pane goes; an earlier pane just gives its space away.
-        let mut exited: Vec<(usize, u64)> = Vec::new();
-        // OSC 52 requests leave the terminal (which owns no clipboard), but
-        // the app-wide arboard handle is borrowed mutably: collect first,
-        // apply after the tab loop.
-        let mut clipboard_ops: Vec<(usize, u64, crate::term::ClipboardOp)> = Vec::new();
-        let start = Instant::now();
-        let mut drained_bytes: usize = 0;
-        let mut titles_before = vec![None; self.tabs.len()];
-        // Per touched pane: its OSC 7501 record version at its first chunk,
-        // and whether its output asked for attention (bell, notification, …).
-        let mut touched: Vec<TouchedPane> = Vec::new();
+    }
+
+    fn drain_fair_quanta(&mut self, start: Instant) -> DrainBatch {
+        let mut batch = DrainBatch {
+            drained_bytes: 0,
+            titles_before: vec![None; self.tabs.len()],
+            touched: Vec::new(),
+            clipboard_ops: Vec::new(),
+            exited: Vec::new(),
+        };
         let mut empty_visits = 0;
         // One chunk per visit is the per-tab quantum, taken from the pane the
         // tab's own weighted order picks. The persistent orders also survive
@@ -87,118 +128,15 @@ impl App {
             let Some(i) = self.pty_schedule.next_tab(self.tabs.len(), self.active) else {
                 break;
             };
-            let pane_count = self.tabs[i].panes.len();
-            let focus_index = self.tabs[i].focus_index();
-            let first = self.tabs[i].pane_order.next_tab(pane_count, focus_index);
-            let mut served = None;
-            for step in 0..pane_count {
-                let index = (first.unwrap_or(0) + step) % pane_count;
-                let pane = &mut self.tabs[i].panes[index];
-                if !pane.pty.reply_blocked()
-                    && let Some(reply) = pane.pending_reply.take()
-                {
-                    pane.pending_reply = pane.pty.reply(reply);
-                }
-                let event = if exited.contains(&(i, pane.id)) || pane.pty.reply_blocked() {
-                    None
-                } else {
-                    pane.pty.try_recv()
-                };
-                match event {
-                    Some(event) => {
-                        served = Some((index, event));
-                        break;
-                    }
-                    None => pane.last_service = None,
-                }
-            }
-            match served {
+            match self.poll_tab_pane(i, &batch.exited) {
                 Some((index, PtyEvent::Data(bytes))) => {
-                    if titles_before[i].is_none() {
-                        titles_before[i] = Some(self.title_for_tab(i, &self.tabs[i]));
-                    }
                     empty_visits = 0;
-                    let active_tab = i == self.active;
-                    let tab = &mut self.tabs[i];
-                    let tab_id = tab.id;
-                    let pane = &mut tab.panes[index];
-                    let pane_id = pane.id;
-                    if !touched.iter().any(|t| t.pane == pane_id) {
-                        touched.push(TouchedPane {
-                            tab: i,
-                            pane: pane_id,
-                            status_before: pane.terminal.status().version(),
-                            attention: false,
-                        });
-                    }
-                    let now = Instant::now();
-                    if crate::perf::enabled()
-                        && let Some(last) = pane.last_service.replace(now)
-                    {
-                        crate::perf::tab_duration(
-                            tab_id,
-                            crate::perf::TabMetric::ServiceGap,
-                            now.saturating_duration_since(last),
-                        );
-                    }
-                    if let Some(input) = pane.last_key_write.take() {
-                        let elapsed = now.saturating_duration_since(input);
-                        if elapsed <= Duration::from_secs(2) {
-                            crate::perf::tab_duration(
-                                tab_id,
-                                crate::perf::TabMetric::InputOutput,
-                                elapsed,
-                            );
-                            log::debug!("input-to-first-output tab={tab_id} {elapsed:?}");
-                        }
-                    }
-                    drained_bytes = drained_bytes.saturating_add(bytes.len());
-                    self.pty_schedule.add_bytes(bytes.len());
-                    pane.title_dirty = true;
-                    let before = pane.terminal.grid().version;
-                    let evicted_before = pane.terminal.grid().history_dropped();
-                    {
-                        let _timing = crate::perf::measure(crate::perf::Metric::Parse);
-                        pane.terminal.feed(&bytes);
-                    }
-                    let evicted = pane
-                        .terminal
-                        .grid()
-                        .history_dropped()
-                        .saturating_sub(evicted_before);
-                    pane.rebase_selection(evicted as usize);
-                    crate::perf::add(crate::perf::Metric::ParsedBytes, bytes.len());
-                    // Query replies (DA / CPR / DSR / DECRQM) flow back.
-                    let reply = pane.terminal.take_response();
-                    if !reply.is_empty() {
-                        pane.pending_reply = pane.pty.reply(reply);
-                    }
-                    clipboard_ops.extend(
-                        pane.terminal
-                            .take_clipboard()
-                            .into_iter()
-                            .map(|op| (i, pane_id, op)),
-                    );
-                    // Coalesced per drain: a BEL storm is one signal.
-                    let wants_attention = pane.terminal.take_attention();
-                    if before != pane.terminal.grid().version {
-                        pane.visual_dirty = true;
-                        // Keep the oldest unpresented output stamp, not
-                        // the most recent chunk in a continuous flood.
-                        if active_tab {
-                            pane.last_output.get_or_insert(now);
-                        }
-                    }
-                    let in_sync = pane.terminal.in_sync();
-                    pane.sync.update(in_sync, now);
-                    if let Some(t) = touched.iter_mut().find(|t| t.pane == pane_id) {
-                        t.attention |= wants_attention;
-                    }
+                    self.process_pty_chunk(i, index, &bytes, &mut batch);
                 }
                 Some((index, PtyEvent::Exit)) => {
                     let pane_id = self.tabs[i].panes[index].id;
                     log::info!("shell exited (tab {i}, pane {pane_id})");
-                    exited.push((i, pane_id));
+                    batch.exited.push((i, pane_id));
                     empty_visits += 1;
                 }
                 None => empty_visits += 1,
@@ -208,6 +146,129 @@ impl App {
                 break;
             }
         }
+        batch
+    }
+
+    fn poll_tab_pane(
+        &mut self,
+        tab_idx: usize,
+        exited: &[(usize, u64)],
+    ) -> Option<(usize, PtyEvent)> {
+        let tab = &mut self.tabs[tab_idx];
+        let pane_count = tab.panes.len();
+        let focus_index = tab.focus_index();
+        let first = tab.pane_order.next_tab(pane_count, focus_index);
+        for step in 0..pane_count {
+            let index = (first.unwrap_or(0) + step) % pane_count;
+            let pane = &mut tab.panes[index];
+            if !pane.pty.reply_blocked()
+                && let Some(reply) = pane.pending_reply.take()
+            {
+                pane.pending_reply = pane.pty.reply(reply);
+            }
+            let event = if exited.contains(&(tab_idx, pane.id)) || pane.pty.reply_blocked() {
+                None
+            } else {
+                pane.pty.try_recv()
+            };
+            match event {
+                Some(event) => return Some((index, event)),
+                None => pane.last_service = None,
+            }
+        }
+        None
+    }
+
+    fn process_pty_chunk(
+        &mut self,
+        tab_idx: usize,
+        pane_idx: usize,
+        bytes: &[u8],
+        batch: &mut DrainBatch,
+    ) {
+        if batch.titles_before[tab_idx].is_none() {
+            batch.titles_before[tab_idx] = Some(self.title_for_tab(tab_idx, &self.tabs[tab_idx]));
+        }
+        let active_tab = tab_idx == self.active;
+        let tab = &mut self.tabs[tab_idx];
+        let tab_id = tab.id;
+        let pane = &mut tab.panes[pane_idx];
+        let pane_id = pane.id;
+        if !batch.touched.iter().any(|t| t.pane == pane_id) {
+            batch.touched.push(TouchedPane {
+                tab: tab_idx,
+                pane: pane_id,
+                status_before: pane.terminal.status().version(),
+                attention: false,
+            });
+        }
+        let now = Instant::now();
+        if crate::perf::enabled()
+            && let Some(last) = pane.last_service.replace(now)
+        {
+            crate::perf::tab_duration(
+                tab_id,
+                crate::perf::TabMetric::ServiceGap,
+                now.saturating_duration_since(last),
+            );
+        }
+        if let Some(input) = pane.last_key_write.take() {
+            let elapsed = now.saturating_duration_since(input);
+            if elapsed <= Duration::from_secs(2) {
+                crate::perf::tab_duration(tab_id, crate::perf::TabMetric::InputOutput, elapsed);
+                log::debug!("input-to-first-output tab={tab_id} {elapsed:?}");
+            }
+        }
+        batch.drained_bytes = batch.drained_bytes.saturating_add(bytes.len());
+        self.pty_schedule.add_bytes(bytes.len());
+        pane.title_dirty = true;
+        let before = pane.terminal.grid().version;
+        let evicted_before = pane.terminal.grid().history_dropped();
+        {
+            let _timing = crate::perf::measure(crate::perf::Metric::Parse);
+            pane.terminal.feed(bytes);
+        }
+        let evicted = pane
+            .terminal
+            .grid()
+            .history_dropped()
+            .saturating_sub(evicted_before);
+        pane.rebase_selection(evicted as usize);
+        crate::perf::add(crate::perf::Metric::ParsedBytes, bytes.len());
+        // Query replies (DA / CPR / DSR / DECRQM) flow back.
+        let reply = pane.terminal.take_response();
+        if !reply.is_empty() {
+            pane.pending_reply = pane.pty.reply(reply);
+        }
+        batch.clipboard_ops.extend(
+            pane.terminal
+                .take_clipboard()
+                .into_iter()
+                .map(|op| (tab_idx, pane_id, op)),
+        );
+        // Coalesced per drain: a BEL storm is one signal.
+        let wants_attention = pane.terminal.take_attention();
+        if before != pane.terminal.grid().version {
+            pane.visual_dirty = true;
+            // Keep the oldest unpresented output stamp, not
+            // the most recent chunk in a continuous flood.
+            if active_tab {
+                pane.last_output.get_or_insert(now);
+            }
+        }
+        let in_sync = pane.terminal.in_sync();
+        pane.sync.update(in_sync, now);
+        if let Some(t) = batch.touched.iter_mut().find(|t| t.pane == pane_id) {
+            t.attention |= wants_attention;
+        }
+    }
+
+    fn apply_post_drain_updates(
+        &mut self,
+        titles_before: &[Option<String>],
+        touched: &[TouchedPane],
+        clipboard_ops: Vec<(usize, u64, crate::term::ClipboardOp)>,
+    ) -> (bool, bool) {
         let mut chrome_changed = false;
         let mut cwd_changed = false;
         for (i, before) in titles_before.iter().enumerate() {
@@ -222,7 +283,7 @@ impl App {
                 chrome_changed |= *before != self.title_for_tab(i, &self.tabs[i]);
             }
         }
-        for t in &touched {
+        for t in touched {
             let i = t.tab;
             // Panes can exit mid-drain; indices are still those of the loop.
             let Some(pane) = self.tabs[i].pane_mut(t.pane) else {
@@ -256,6 +317,14 @@ impl App {
         if !clipboard_ops.is_empty() {
             self.handle_clipboard_ops(clipboard_ops);
         }
+        (chrome_changed, cwd_changed)
+    }
+
+    fn reconcile_exited_panes_and_tabs(
+        &mut self,
+        mut exited: Vec<(usize, u64)>,
+        cwd_changed: bool,
+    ) -> ExitReconcile {
         // Remove exited panes, then tabs left without any, from the back so
         // indices stay valid; restore the displayed tab's identity (a peek
         // may survive) and the foreground/background partition.
@@ -294,7 +363,11 @@ impl App {
             self.session_changed();
         }
         if self.tabs.is_empty() {
-            return true;
+            return ExitReconcile {
+                all_closed: true,
+                removed,
+                panes_removed,
+            };
         }
         if removed {
             self.reconcile_removed_tabs(active_before, was_peeking, exited_tabs[0]);
@@ -311,6 +384,22 @@ impl App {
             // The sibling inherits the closed pane's rectangle.
             self.sync_tab_sizes();
         }
+        ExitReconcile {
+            all_closed: false,
+            removed,
+            panes_removed,
+        }
+    }
+
+    fn finish_drain_accounting_and_redraw(
+        &mut self,
+        start: Instant,
+        drained_bytes: usize,
+        touched: &[TouchedPane],
+        chrome_changed: bool,
+        exits: ExitReconcile,
+        request_frame: bool,
+    ) {
         self.pty_pending = self.pty_work_pending();
         let drain_elapsed = start.elapsed();
         self.pty_schedule.finish_call(drain_elapsed);
@@ -339,21 +428,12 @@ impl App {
         });
         if request_frame && !self.visuals_suspended() {
             let output_due = visible_changed && self.output_presentation.dirty(Instant::now());
-            if (output_due || chrome_changed || removed || panes_removed)
-                && let Some(w) = self.window.as_ref()
-            {
-                crate::perf::add(
-                    if output_due {
-                        crate::perf::Metric::RequestOutput
-                    } else {
-                        crate::perf::Metric::RequestChrome
-                    },
-                    1,
-                );
-                w.request_redraw();
+            if output_due {
+                self.request_redraw_for(crate::perf::Metric::RequestOutput);
+            } else if chrome_changed || exits.removed || exits.panes_removed {
+                self.request_redraw_for(crate::perf::Metric::RequestChrome);
             }
         }
-        false
     }
 
     /// Whether any pane has parser work queued: output to parse or a reply

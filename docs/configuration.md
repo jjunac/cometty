@@ -2,7 +2,10 @@
 
 cometty reads TOML from `$HOME/.config/cometty/config.toml`. Missing files or
 keys use defaults. An unreadable/invalid file falls back to defaults and shows a
-warning in Settings.
+warning in Settings. Loaded values are repaired with the same rules the
+Settings panel enforces: numbers are clamped to the panel's range (non-finite
+numbers use the default), and unknown values for fixed-choice keys use the
+default.
 
 ```sh
 cometty --config /path/to/config.toml

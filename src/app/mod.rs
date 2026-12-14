@@ -274,6 +274,39 @@ impl App {
         })
     }
 
+    pub(crate) fn request_redraw(&self) {
+        if let Some(w) = self.window.as_ref() {
+            w.request_redraw();
+        }
+    }
+
+    pub(crate) fn request_redraw_for(&self, metric: crate::perf::Metric) {
+        if let Some(w) = self.window.as_ref() {
+            crate::perf::add(metric, 1);
+            w.request_redraw();
+        }
+    }
+
+    /// Dismiss transient tab-strip chrome (drag preview, background popover,
+    /// context menu, hover card) before opening a panel or modal.
+    pub(crate) fn dismiss_transient_chrome(&mut self) {
+        self.cancel_tab_drag();
+        self.bg_popover_open = false;
+        self.tab_menu = None;
+        self.tab_hover.dismiss(false);
+    }
+
+    /// Dismiss transient chrome and surrender stale egui focus before opening
+    /// or toggling the Settings panel.
+    pub(crate) fn prepare_settings_open(&mut self) {
+        self.dismiss_transient_chrome();
+        if !self.settings.open
+            && let Some(r) = self.renderer.as_mut()
+        {
+            r.surrender_egui_focus();
+        }
+    }
+
     pub(crate) fn visuals_suspended(&self) -> bool {
         self.occluded
             || self.zero_sized
@@ -291,11 +324,8 @@ impl App {
         // Typing into the terminal dismisses any resting tab hover card so it
         // never obscures the top rows while the user works.
         self.dismiss_tab_hover(true);
-        if scheduling::blink_restart(now, &mut self.last_blink, &mut self.cursor_visible)
-            && let Some(w) = self.window.as_ref()
-        {
-            crate::perf::add(crate::perf::Metric::RequestBlink, 1);
-            w.request_redraw();
+        if scheduling::blink_restart(now, &mut self.last_blink, &mut self.cursor_visible) {
+            self.request_redraw_for(crate::perf::Metric::RequestBlink);
         }
     }
 
@@ -315,8 +345,8 @@ impl App {
             }
             tab.input_notice.take().is_some()
         });
-        if cleared && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if cleared {
+            self.request_redraw();
         }
     }
 
@@ -443,9 +473,7 @@ impl App {
         self.reconcile_tab_menu();
         self.reconcile_tab_hover();
         self.sync_menu(false);
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
     }
 
     /// Route a settings diff to the live session (theme/font/window/
@@ -551,8 +579,6 @@ impl App {
         }
         self.sync_window_title();
         self.sync_menu(false);
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
     }
 }

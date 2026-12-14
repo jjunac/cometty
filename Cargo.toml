@@ -45,6 +45,8 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 serde_json = "=1.0.154"
 # Auto-update SHA-256 of the release archive. Exact pin.
 sha2 = "=0.11.1"
+# `#[derive(Settings)]` / `#[derive(SettingsSections)]` (in-repo proc-macro crate).
+cometty-macros = { path = "libs/cometty-macros" }
 [dev-dependencies]
 # Native allocation counters for the opt-in offscreen staging regression only.
 # Normal builds keep wgpu's counter instrumentation disabled.
@@ -71,3 +73,8 @@ objc2-foundation = "0.3"
 # Shared with glyphon; see vendor/cosmic-text/PATCHES.md for removal/update steps.
 [patch.crates-io]
 cosmic-text = { path = "vendor/cosmic-text" }
+
+# In-repo proc-macro crate; the vendored cosmic-text patch is not a member.
+[workspace]
+members = ["libs/cometty-macros"]
+exclude = ["vendor/cosmic-text"]

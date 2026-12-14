@@ -9,70 +9,10 @@ use std::path::PathBuf;
 use winit::keyboard::{Key, ModifiersState};
 
 use crate::config::Config;
+use crate::settings_meta::ResetSections;
 
-/// Sidebar sections, in display order. Basics are shown inline per section;
-/// fine-grained knobs sit under an `Advanced` collapsing header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingsSection {
-    Theme,
-    Font,
-    Window,
-    Terminal,
-    Shell,
-    Session,
-    Cursor,
-    Selection,
-    Scrollbar,
-    Tabbar,
-    Panes,
-    Input,
-    Links,
-    Clipboard,
-    Logs,
-    Updates,
-}
-
-impl SettingsSection {
-    pub const ALL: [Self; 16] = [
-        Self::Theme,
-        Self::Font,
-        Self::Window,
-        Self::Terminal,
-        Self::Shell,
-        Self::Session,
-        Self::Cursor,
-        Self::Selection,
-        Self::Scrollbar,
-        Self::Tabbar,
-        Self::Panes,
-        Self::Input,
-        Self::Links,
-        Self::Clipboard,
-        Self::Logs,
-        Self::Updates,
-    ];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Theme => "Theme",
-            Self::Font => "Font",
-            Self::Window => "Window",
-            Self::Terminal => "Terminal",
-            Self::Shell => "Shell",
-            Self::Session => "Session",
-            Self::Cursor => "Cursor",
-            Self::Selection => "Selection",
-            Self::Scrollbar => "Scrollbar",
-            Self::Tabbar => "Tab bar",
-            Self::Panes => "Panes",
-            Self::Input => "Input",
-            Self::Links => "Links",
-            Self::Clipboard => "Clipboard",
-            Self::Logs => "Logs",
-            Self::Updates => "Updates",
-        }
-    }
-}
+/// Sidebar sections, generated from [`Config`]'s field order.
+pub use crate::config::SettingsSection;
 
 /// Startup context captured in `main` before `App` takes over.
 pub struct AppStartup {
@@ -238,47 +178,13 @@ pub fn diff_actions(old: &Config, new: &Config) -> ApplyActions {
 
 /// Reset one sidebar section to compiled defaults.
 pub fn reset_section(config: &mut Config, section: SettingsSection) {
-    let defaults = Config::default();
-    match section {
-        SettingsSection::Theme => config.theme = defaults.theme,
-        SettingsSection::Font => config.font = defaults.font,
-        SettingsSection::Window => config.window = defaults.window,
-        SettingsSection::Terminal => config.terminal = defaults.terminal,
-        SettingsSection::Shell => config.shell = defaults.shell,
-        SettingsSection::Session => config.session = defaults.session,
-        SettingsSection::Cursor => config.cursor = defaults.cursor,
-        SettingsSection::Selection => config.selection = defaults.selection,
-        SettingsSection::Scrollbar => config.scrollbar = defaults.scrollbar,
-        SettingsSection::Tabbar => config.tabbar = defaults.tabbar,
-        SettingsSection::Panes => config.panes = defaults.panes,
-        SettingsSection::Input => config.input = defaults.input,
-        SettingsSection::Links => config.links = defaults.links,
-        SettingsSection::Clipboard => config.clipboard = defaults.clipboard,
-        SettingsSection::Logs => config.log = defaults.log,
-        SettingsSection::Updates => config.update = defaults.update,
-    }
+    config.visit_section(section, &mut ResetSections);
 }
 
 /// Global reset: the whole file back to compiled defaults.
 pub fn reset_all(config: &mut Config) {
     *config = Config::default();
 }
-
-pub const FONT_FAMILIES: [&str; 5] = ["monospace", "sans", "serif", "cursive", "fantasy"];
-pub const CURSOR_SHAPES: [&str; 3] = ["block", "underline", "bar"];
-/// Values offered for `[links] open_modifier` (in picker order).
-pub const LINK_MODIFIERS: [&str; 5] = ["auto", "cmd", "ctrl", "alt", "none"];
-/// Values offered for `[links] underline`.
-pub const LINK_UNDERLINES: [&str; 3] = ["always", "hover", "never"];
-/// Values offered for `[session] restore`.
-pub const SESSION_RESTORE_MODES: [&str; 3] = ["scrollback", "tabs", "off"];
-/// Values offered for `[clipboard] osc52` (least to most permissive).
-pub const OSC52_MODES: [&str; 3] = ["off", "write", "read-write"];
-/// Values offered for `[tabbar] attention` (most to least visible).
-pub const ATTENTION_MODES: [&str; 3] = ["pulse", "static", "off"];
-/// Values offered for `[log] level` (least to most verbose). Parsing is
-/// `log`'s own, so these names are just the picker's list.
-pub const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
 
 pub fn is_known_theme(name: &str) -> bool {
     crate::theme::Theme::all().iter().any(|t| t.name == name)
@@ -299,114 +205,6 @@ pub fn is_settings_toggle(logical_key: &Key, modifiers: &ModifiersState) -> bool
     let ctrl = modifiers.control_key() && !modifiers.super_key();
     let sup = modifiers.super_key() && !modifiers.control_key();
     ctrl != sup
-}
-
-/// Clamp a positive float, falling back to the compiled default.
-/// Returns `(value, was_repaired)` so the UI can show an inline hint.
-pub fn repair_positive_f32(value: f32, fallback: f32) -> (f32, bool) {
-    if value.is_finite() && value > 0.0 {
-        (value, false)
-    } else {
-        (fallback, true)
-    }
-}
-
-/// Keep any finite float (zero allowed), else `fallback`.
-/// Returns `(value, was_repaired)`.
-pub fn repair_finite_f32(value: f32, fallback: f32) -> (f32, bool) {
-    if value.is_finite() {
-        (value, false)
-    } else {
-        (fallback, true)
-    }
-}
-
-/// Clamp a positive double, falling back to the compiled default.
-/// Returns `(value, was_repaired)`.
-pub fn repair_positive_f64(value: f64, fallback: f64) -> (f64, bool) {
-    if value.is_finite() && value > 0.0 {
-        (value, false)
-    } else {
-        (fallback, true)
-    }
-}
-
-/// Clamp a `usize` below `min` back to `fallback`.
-/// Returns `(value, was_repaired)`.
-pub fn repair_min_usize(value: usize, min: usize, fallback: usize) -> (usize, bool) {
-    if value >= min {
-        (value, false)
-    } else {
-        (fallback, true)
-    }
-}
-
-/// Clamp a `u32` below `min` back to `fallback`.
-/// Returns `(value, was_repaired)`.
-pub fn repair_min_u32(value: u32, min: u32, fallback: u32) -> (u32, bool) {
-    if value >= min {
-        (value, false)
-    } else {
-        (fallback, true)
-    }
-}
-
-/// Clamp a `u64` below `min` back to `fallback`.
-/// Returns `(value, was_repaired)`.
-pub fn repair_min_u64(value: u64, min: u64, fallback: u64) -> (u64, bool) {
-    if value >= min {
-        (value, false)
-    } else {
-        (fallback, true)
-    }
-}
-
-/// Repair a min/max pair (`0` = degenerate, inverted = swapped).
-/// Returns `(min, max, was_repaired)`.
-pub fn normalize_min_max(
-    min: usize,
-    max: usize,
-    default_min: usize,
-    default_max: usize,
-) -> (usize, usize, bool) {
-    let mut repaired = false;
-    let mut min = if min == 0 {
-        repaired = true;
-        default_min
-    } else {
-        min
-    };
-    let mut max = if max == 0 {
-        repaired = true;
-        default_max
-    } else {
-        max
-    };
-    if min > max {
-        std::mem::swap(&mut min, &mut max);
-        repaired = true;
-    }
-    (min, max, repaired)
-}
-
-/// Keep the first alphanumeric char of a shortcut label, else `fallback`.
-pub fn sanitize_key_label(raw: &str, fallback: &str) -> String {
-    if let Some(ch) = raw.chars().find(|c| c.is_ascii_alphanumeric()) {
-        ch.to_ascii_lowercase().to_string()
-    } else {
-        fallback.to_string()
-    }
-}
-
-/// Accept only `block | underline | bar` (case-insensitive).
-/// Returns `(shape, was_repaired)`.
-pub fn sanitize_cursor_shape(raw: &str) -> (String, bool) {
-    let lower = raw.trim().to_ascii_lowercase();
-    if CURSOR_SHAPES.contains(&lower.as_str()) {
-        (lower, false)
-    } else {
-        ("block".to_string(), true)
-    }
 }
 
 #[cfg(test)]
@@ -435,33 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn repair_helpers() {
-        assert_eq!(repair_positive_f32(14.0, 14.0), (14.0, false));
-        assert_eq!(repair_positive_f32(0.0, 14.0), (14.0, true));
-        assert_eq!(repair_positive_f32(f32::NAN, 14.0), (14.0, true));
-        assert_eq!(repair_positive_f32(f32::INFINITY, 14.0), (14.0, true));
-        assert_eq!(repair_finite_f32(0.0, 2.0), (0.0, false));
-        assert_eq!(repair_finite_f32(f32::NAN, 2.0), (2.0, true));
-        assert_eq!(repair_positive_f64(7.0, 7.0), (7.0, false));
-        assert_eq!(repair_positive_f64(0.0, 7.0), (7.0, true));
-        assert_eq!(repair_min_usize(5, 1, 8), (5, false));
-        assert_eq!(repair_min_usize(0, 1, 8), (8, true));
-        assert_eq!(repair_min_u32(800, 1, 800), (800, false));
-        assert_eq!(repair_min_u32(0, 1, 800), (800, true));
-        assert_eq!(repair_min_u64(530, 1, 530), (530, false));
-        assert_eq!(repair_min_u64(0, 1, 530), (530, true));
-        assert_eq!(normalize_min_max(1, 1024, 1, 1024), (1, 1024, false));
-        assert_eq!(normalize_min_max(0, 0, 1, 1024), (1, 1024, true));
-        assert_eq!(normalize_min_max(9999, 10, 1, 1024), (10, 9999, true));
-    }
-
-    #[test]
-    fn sanitize_helpers() {
-        assert_eq!(sanitize_key_label("C", "c"), "c");
-        assert_eq!(sanitize_key_label("", "c"), "c");
-        assert_eq!(sanitize_key_label(",,t", "c"), "t");
-        assert_eq!(sanitize_cursor_shape("Bar"), ("bar".to_string(), false));
-        assert_eq!(sanitize_cursor_shape("beam"), ("block".to_string(), true));
+    fn known_theme_names() {
         assert!(is_known_theme("vscode"));
         assert!(!is_known_theme("nope"));
     }

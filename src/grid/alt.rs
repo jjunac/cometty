@@ -1,7 +1,23 @@
 //! Alt-screen buffer + mode flags (cursor visibility, bracketed paste).
 
-use super::Grid;
-use super::cell::{Cursor, CursorStyle};
+use super::cell::{Cursor, CursorStyle, Pen};
+use super::{Grid, Row};
+
+/// Primary-screen state parked by `enter_alt` and restored by `exit_alt`.
+/// Resize reflows `cells`/`cursor`/`saved_cursor` behind the alt buffer.
+pub(super) struct SavedMainScreen {
+    pub(super) cells: Vec<Row>,
+    pub(super) cursor: Cursor,
+    pub(super) saved_cursor: Option<Cursor>,
+    pub(super) saved_pen: Option<Pen>,
+    pub(super) saved_style: Option<CursorStyle>,
+    pub(super) saved_origin: Option<bool>,
+    pub(super) scroll_top: usize,
+    pub(super) scroll_bottom: usize,
+    pub(super) origin: bool,
+    pub(super) insert: bool,
+    pub(super) wrap: bool,
+}
 
 /// Effective mouse tracking level (`1000` / `1002` / `1003`).
 /// `1006` (SGR encoding) is orthogonal and stored separately.
@@ -41,10 +57,7 @@ impl Grid {
 
     pub fn restore_cursor(&mut self) {
         if let Some(c) = self.saved_cursor {
-            self.cursor = Cursor {
-                x: c.x.min(self.cols.saturating_sub(1)),
-                y: c.y.min(self.rows.saturating_sub(1)),
-            };
+            self.cursor = c.clamped(self.cols, self.rows);
         }
         if let Some(p) = self.saved_pen {
             self.pen = p;
@@ -283,17 +296,19 @@ impl Grid {
             }
             return;
         }
-        self.saved_main_cells = Some(std::mem::take(&mut self.cells));
-        self.saved_main_cursor = Some(self.cursor);
-        self.saved_main_saved_cursor = self.saved_cursor;
-        self.saved_main_saved_pen = self.saved_pen;
-        self.saved_main_saved_style = self.saved_style;
-        self.saved_main_saved_origin = self.saved_origin;
-        self.saved_main_scroll_top = Some(self.scroll_top);
-        self.saved_main_scroll_bottom = Some(self.scroll_bottom);
-        self.saved_main_origin = Some(self.origin_mode);
-        self.saved_main_insert = Some(self.insert_mode);
-        self.saved_main_wrap = Some(self.auto_wrap);
+        self.saved_main = Some(SavedMainScreen {
+            cells: std::mem::take(&mut self.cells),
+            cursor: self.cursor,
+            saved_cursor: self.saved_cursor,
+            saved_pen: self.saved_pen,
+            saved_style: self.saved_style,
+            saved_origin: self.saved_origin,
+            scroll_top: self.scroll_top,
+            scroll_bottom: self.scroll_bottom,
+            origin: self.origin_mode,
+            insert: self.insert_mode,
+            wrap: self.auto_wrap,
+        });
         self.cells = (0..self.rows).map(|_| self.blank_row()).collect();
         self.cursor = Cursor { x: 0, y: 0 };
         self.saved_cursor = None;
@@ -312,40 +327,28 @@ impl Grid {
         if !self.in_alt {
             return;
         }
-        if let Some(main) = self.saved_main_cells.take() {
-            self.cells = main;
-        } else {
-            self.cells = (0..self.rows).map(|_| self.blank_row()).collect();
-        }
-        if let Some(c) = self.saved_main_cursor.take() {
-            self.cursor = Cursor {
-                x: c.x.min(self.cols.saturating_sub(1)),
-                y: c.y.min(self.rows.saturating_sub(1)),
-            };
-        }
-        self.saved_cursor = self.saved_main_saved_cursor.take();
-        self.saved_pen = self.saved_main_saved_pen.take();
-        self.saved_style = self.saved_main_saved_style.take();
-        self.saved_origin = self.saved_main_saved_origin.take();
-        if let (Some(top), Some(bottom)) = (
-            self.saved_main_scroll_top.take(),
-            self.saved_main_scroll_bottom.take(),
-        ) {
+        if let Some(main) = self.saved_main.take() {
+            self.cells = main.cells;
+            self.cursor = main.cursor.clamped(self.cols, self.rows);
+            self.saved_cursor = main.saved_cursor;
+            self.saved_pen = main.saved_pen;
+            self.saved_style = main.saved_style;
+            self.saved_origin = main.saved_origin;
             let max = self.rows.saturating_sub(1);
-            self.scroll_top = top.min(max);
-            self.scroll_bottom = bottom.min(max);
+            self.scroll_top = main.scroll_top.min(max);
+            self.scroll_bottom = main.scroll_bottom.min(max);
             if self.scroll_top >= self.scroll_bottom && self.rows > 1 {
                 self.reset_scroll_region();
             }
-        }
-        if let Some(o) = self.saved_main_origin.take() {
-            self.origin_mode = o;
-        }
-        if let Some(i) = self.saved_main_insert.take() {
-            self.insert_mode = i;
-        }
-        if let Some(w) = self.saved_main_wrap.take() {
-            self.auto_wrap = w;
+            self.origin_mode = main.origin;
+            self.insert_mode = main.insert;
+            self.auto_wrap = main.wrap;
+        } else {
+            self.cells = (0..self.rows).map(|_| self.blank_row()).collect();
+            self.saved_cursor = None;
+            self.saved_pen = None;
+            self.saved_style = None;
+            self.saved_origin = None;
         }
         self.in_alt = false;
         self.scroll_offset = 0;

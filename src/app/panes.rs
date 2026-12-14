@@ -183,9 +183,7 @@ impl App {
                 .drag_divider(drag.divider, target, area, divider, min)
         {
             self.pane_layout_dirty = true;
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
+            self.request_redraw();
         }
     }
 
@@ -433,9 +431,7 @@ impl App {
             self.sync_window_title();
             self.sync_menu(false);
         }
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
     }
 
     /// Remove pane `pane_id` of tab `tab_id` (unguarded). A tab's last pane

@@ -1,249 +1,34 @@
 //! Centralized user configuration (TOML file + defaults).
 //!
-//! All user-tunable values live here so a future settings UI only edits
-//! [`Config`]. Defaults preserve the historical hardcoded behavior.
-//! Precedence: `defaults < file < CLI flags` (`--theme`, `--config`).
+//! All user-tunable values live here, and the Settings panel only edits
+//! [`Config`]. Each section struct derives [`Settings`]: its `#[setting]`
+//! field attributes are the single source of defaults, ranges, picker
+//! options, labels, and hints for the Settings panel and for load-time
+//! repair (see [`crate::settings_meta`]). Defaults preserve the historical
+//! hardcoded behavior. Precedence: `defaults < file < CLI flags`
+//! (`--theme`, `--config`).
 
 use std::path::PathBuf;
 
+use cometty_macros::{Settings, SettingsSections};
 use serde::{Deserialize, Serialize};
 
-// --- default fns (used by `Default` impls and serde) ---
-
-fn d_theme_name() -> String {
-    "tokyo-night".to_string()
-}
-fn d_font_family() -> String {
-    "monospace".to_string()
-}
-fn d_font_size() -> f32 {
-    14.0
-}
-fn d_line_factor() -> f32 {
-    1.25
-}
-fn d_cell_factor() -> f32 {
-    0.602
-}
-fn d_underline_factor() -> f32 {
-    0.07
-}
-fn d_window_title() -> String {
-    "cometty".to_string()
-}
-fn d_window_width() -> u32 {
-    800
-}
-fn d_window_height() -> u32 {
-    600
-}
-fn d_confirm_close() -> String {
-    ConfirmCloseMode::Running.as_str().to_string()
-}
-fn d_scrollback() -> usize {
-    10_000
-}
-fn d_scrollback_bytes() -> usize {
-    128 * 1024 * 1024
-}
-fn d_max_cells() -> usize {
-    1024 * 1024
-}
-fn d_min_dim() -> usize {
-    1
-}
-fn d_max_dim() -> usize {
-    1024
-}
-fn d_tab_stop() -> usize {
-    8
-}
-fn d_max_title_chars() -> usize {
-    256
-}
-fn d_prompt_indicators() -> String {
-    "all".to_string()
-}
-fn d_shell() -> String {
-    String::new()
-}
-fn d_term() -> String {
-    "xterm-256color".to_string()
-}
-fn d_cwd() -> String {
-    String::new()
-}
-fn d_blink_ms() -> u64 {
-    530
-}
-fn d_blink_timeout_ms() -> u64 {
-    10_000
-}
-fn d_cursor_shape() -> String {
-    "block".to_string()
-}
-fn d_true() -> bool {
-    true
-}
-fn d_cursor_underline_factor() -> f32 {
-    0.14
-}
-fn d_bar_factor() -> f32 {
-    0.3
-}
-fn d_track_width() -> f32 {
-    10.0
-}
-fn d_min_thumb() -> f32 {
-    20.0
-}
-fn d_pad() -> f32 {
-    2.0
-}
-fn d_fade_delay_ms() -> u64 {
-    800
-}
-fn d_fade_speed() -> f32 {
-    5.0
-}
-fn d_tabbar_height() -> f32 {
-    38.0
-}
-fn d_min_tab_width() -> f32 {
-    100.0
-}
-fn d_corner_tab() -> u8 {
-    8
-}
-fn d_corner_bar() -> u8 {
-    10
-}
-fn d_inset_x() -> f32 {
-    38.0
-}
-fn d_inset_y() -> f32 {
-    5.0
-}
-fn d_close_reserve() -> f32 {
-    20.0
-}
-fn d_shortcut_reserve() -> f32 {
-    34.0
-}
-fn d_gap() -> f32 {
-    4.0
-}
-fn d_plus_d() -> f32 {
-    28.0
-}
-fn d_plus_gap() -> f32 {
-    8.0
-}
-fn d_max_label_chars() -> usize {
-    32
-}
-fn d_title_format() -> String {
-    "$command | $cwd".to_string()
-}
-fn d_live_title() -> bool {
-    true
-}
-fn d_attention() -> String {
-    "pulse".to_string()
-}
-fn d_double_click_ms() -> u64 {
-    400
-}
-fn d_word_regex() -> String {
-    DEFAULT_WORD_REGEX.to_string()
-}
-fn d_log_level() -> String {
-    "debug".to_string()
-}
-fn d_log_filter() -> String {
-    String::new()
-}
-fn d_log_buffer_lines() -> usize {
-    1000
-}
-fn d_key_c() -> String {
-    "c".to_string()
-}
-fn d_key_v() -> String {
-    "v".to_string()
-}
-fn d_key_t() -> String {
-    "t".to_string()
-}
-fn d_key_w() -> String {
-    "w".to_string()
-}
-fn d_key_b() -> String {
-    "b".to_string()
-}
-fn d_key_f() -> String {
-    "f".to_string()
-}
-fn d_key_d() -> String {
-    "d".to_string()
-}
-/// Ctrl+F opens the find bar only off macOS; there Cmd+F is the terminal
-/// convention and Ctrl+F belongs to the shell (readline forward-char).
-fn d_panes_ctrl_shift() -> bool {
-    // Alt+Shift+Arrow is word selection in many TUIs; on macOS the Cmd set
-    // covers panes, so the Ctrl+Shift set stays opt-in there.
-    !cfg!(target_os = "macos")
-}
-
-fn d_search_ctrl() -> bool {
-    !cfg!(target_os = "macos")
-}
-/// Ctrl++ / Ctrl+- / Ctrl+0 zoom only off macOS by default; on macOS Cmd is
-/// the app modifier and Ctrl stays free for the shell/TUI.
-fn d_zoom_ctrl() -> bool {
-    !cfg!(target_os = "macos")
-}
-/// `Ctrl+Shift+Up/Down` prompt jumping only off macOS by default; on macOS
-/// `Cmd+Up/Down` is the convention and `Ctrl+Shift+Arrows` stay free for TUIs.
-fn d_prompt_jump_ctrl_shift() -> bool {
-    !cfg!(target_os = "macos")
-}
-fn d_lines_per_tick() -> f64 {
-    7.0
-}
-fn d_pixel_fallback() -> f32 {
-    20.0
-}
-fn d_open_modifier() -> String {
-    "auto".to_string()
-}
-fn d_link_underline() -> String {
-    "hover".to_string()
-}
-fn d_osc52() -> String {
-    "write".to_string()
-}
-fn d_session_restore() -> String {
-    "scrollback".to_string()
-}
+use crate::settings_meta::{Phase, SanitizeSections};
 
 // --- sections ---
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
 pub struct ThemeConfig {
-    #[serde(default = "d_theme_name")]
+    #[setting(label = "Color theme", custom = ThemeName, default = "tokyo-night")]
     pub name: String,
-    #[serde(default = "d_true")]
+    #[setting(
+        label = "Brighten bold ANSI colors",
+        hint = "Draw bold text with standard ANSI foreground colors (0–7) \
+                using their bright counterparts (8–15).",
+        default = true
+    )]
     pub bold_is_bright: bool,
-}
-
-impl Default for ThemeConfig {
-    fn default() -> Self {
-        Self {
-            name: d_theme_name(),
-            bold_is_bright: d_true(),
-        }
-    }
 }
 
 /// Accepted bounds for font size in logical points (Settings UI + zoom).
@@ -252,30 +37,34 @@ pub const MAX_FONT_SIZE: f32 = 72.0;
 /// Increment applied per keyboard/menu zoom step (logical points).
 pub const FONT_ZOOM_STEP: f32 = 1.0;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
 pub struct FontConfig {
-    #[serde(default = "d_font_family")]
+    #[setting(
+        label = "Family",
+        choice = ["monospace", "sans", "serif", "cursive", "fantasy"],
+        free,
+        default = "monospace"
+    )]
     pub family: String,
-    #[serde(default = "d_font_size")]
+    #[setting(label = "Size", range = MIN_FONT_SIZE..=MAX_FONT_SIZE, default = 14.0)]
     pub size: f32,
-    #[serde(default = "d_line_factor")]
+    #[setting(label = "Line height factor", range = 0.5..=3.0, default = 1.25)]
     pub line_height_factor: f32,
-    #[serde(default = "d_cell_factor")]
+    #[setting(
+        label = "Cell width factor",
+        group = "Advanced",
+        range = 0.3..=1.5,
+        default = 0.602
+    )]
     pub cell_width_factor: f32,
-    #[serde(default = "d_underline_factor")]
+    #[setting(
+        label = "Underline factor",
+        group = "Advanced",
+        range = 0.0..=0.5,
+        default = 0.07
+    )]
     pub underline_factor: f32,
-}
-
-impl Default for FontConfig {
-    fn default() -> Self {
-        Self {
-            family: d_font_family(),
-            size: d_font_size(),
-            line_height_factor: d_line_factor(),
-            cell_width_factor: d_cell_factor(),
-            underline_factor: d_underline_factor(),
-        }
-    }
 }
 
 /// When closing a tab, window, or the app prompts for confirmation.
@@ -295,6 +84,12 @@ pub enum ConfirmCloseMode {
 
 impl ConfirmCloseMode {
     pub const ALL: [Self; 3] = [Self::Running, Self::Always, Self::Never];
+    /// Config spellings of [`Self::ALL`], in the same order.
+    pub const NAMES: [&str; 3] = [
+        Self::ALL[0].as_str(),
+        Self::ALL[1].as_str(),
+        Self::ALL[2].as_str(),
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -313,28 +108,25 @@ impl ConfirmCloseMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(intro = "Size resizes the live window.")]
 pub struct WindowConfig {
-    #[serde(default = "d_window_title")]
+    #[setting(label = "Title", non_empty, default = "cometty")]
     pub title: String,
-    #[serde(default = "d_window_width")]
+    #[setting(label = "Width", range = 100..=10_000, default = 800)]
     pub width: u32,
-    #[serde(default = "d_window_height")]
+    #[setting(label = "Height", range = 100..=10_000, default = 600)]
     pub height: u32,
     /// Close confirmation policy: `"running"` (default), `"always"`, or `"never"`.
-    #[serde(default = "d_confirm_close")]
+    #[setting(
+        label = "Confirm close",
+        choice = ConfirmCloseMode::NAMES,
+        hint = "Ask before closing tabs or quitting: \"running\" prompts only \
+                when an active foreground process would be terminated.",
+        default = ConfirmCloseMode::Running.as_str()
+    )]
     pub confirm_close: String,
-}
-
-impl Default for WindowConfig {
-    fn default() -> Self {
-        Self {
-            title: d_window_title(),
-            width: d_window_width(),
-            height: d_window_height(),
-            confirm_close: d_confirm_close(),
-        }
-    }
 }
 
 impl WindowConfig {
@@ -343,153 +135,145 @@ impl WindowConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(
+    intro = "Scrollback and dimensions apply live; running shells keep going. \
+             Oldest history is evicted at either cap; wide tabs may retain \
+             fewer lines. Zero disables history."
+)]
 pub struct TerminalConfig {
-    #[serde(default = "d_scrollback")]
+    #[setting(label = "Scrollback lines", range = 0..=1_000_000, default = 10_000)]
     pub scrollback_lines: usize,
     /// Per-tab retained history storage, including capacities and cluster tails.
-    #[serde(default = "d_scrollback_bytes")]
+    #[setting(
+        label = "History bytes / tab",
+        range = 0..=1024 * 1024 * 1024,
+        default = 128 * 1024 * 1024
+    )]
     pub scrollback_bytes: usize,
     /// Live cells per buffer, in addition to the per-axis and PTY limits.
-    #[serde(default = "d_max_cells")]
+    #[setting(
+        label = "Max cells / live buffer",
+        range = 1..=1024 * 1024,
+        default = 1024 * 1024
+    )]
     pub max_cells: usize,
-    #[serde(default = "d_min_dim")]
+    #[setting(label = "Min / max dims", custom = DimPair, pair = max_dim, default = 1)]
     pub min_dim: usize,
-    #[serde(default = "d_max_dim")]
+    /// Edited with `min_dim` (one paired row).
+    #[setting(skip, default = 1024)]
     pub max_dim: usize,
-    #[serde(default = "d_tab_stop")]
+    #[setting(label = "Tab stop", range = 1..=64, default = 8)]
     pub tab_stop: usize,
-    #[serde(default = "d_max_title_chars")]
+    #[setting(label = "Max title chars", range = 1..=4096, default = 256)]
     pub max_title_chars: usize,
     /// Left-gutter `OSC 133` prompt exit-status indicators: `"all"` (succeeded,
     /// failed, and running), `"errors"` (failed commands only), or `"off"`
     /// (hide indicators and remove the gutter).
-    #[serde(default = "d_prompt_indicators")]
+    #[setting(
+        label = "Prompt exit indicators",
+        choice = ["all", "errors", "off"],
+        hint = "Show left-gutter bars for OSC 133 command status (green = 0, \
+                red = error, blue = running). Hover for exit code or click to \
+                select output.",
+        default = "all"
+    )]
     pub prompt_indicators: String,
 }
 
-impl Default for TerminalConfig {
-    fn default() -> Self {
-        Self {
-            scrollback_lines: d_scrollback(),
-            scrollback_bytes: d_scrollback_bytes(),
-            max_cells: d_max_cells(),
-            min_dim: d_min_dim(),
-            max_dim: d_max_dim(),
-            tab_stop: d_tab_stop(),
-            max_title_chars: d_max_title_chars(),
-            prompt_indicators: d_prompt_indicators(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(intro = "Applies to new tabs; running sessions keep their shell.")]
 pub struct ShellConfig {
     /// Empty = auto (`$SHELL` or `/bin/bash`, `COMSPEC` on Windows); bundled
     /// macOS launches start this default as a login shell.
-    #[serde(default = "d_shell")]
+    #[setting(label = "Shell (empty = $SHELL)", default = "")]
     pub shell: String,
-    #[serde(default = "d_term")]
+    #[setting(label = "TERM", non_empty, default = "xterm-256color")]
     pub term: String,
     /// Empty = `$HOME` or `/`.
-    #[serde(default = "d_cwd")]
+    #[setting(label = "Working dir (empty = $HOME)", default = "")]
     pub cwd: String,
 }
 
-impl Default for ShellConfig {
-    fn default() -> Self {
-        Self {
-            shell: d_shell(),
-            term: d_term(),
-            cwd: d_cwd(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(intro = "Default shape and blinking apply to new tabs; blink timing is live.")]
 pub struct CursorConfig {
-    #[serde(default = "d_blink_ms")]
+    #[setting(label = "Blink ms", range = 1..=10_000, default = 530)]
     pub blink_ms: u64,
     /// Stop blinking this long after the last keyboard, IME or paste input;
     /// `0` blinks forever. Unfocused windows never blink.
-    #[serde(default = "d_blink_timeout_ms")]
+    #[setting(
+        label = "Stop blinking after ms (0 = never)",
+        range = 0..=600_000,
+        default = 10_000
+    )]
     pub blink_timeout_ms: u64,
     /// `"block" | "underline" | "bar"` — initial DECSCUSR shape.
-    #[serde(default = "d_cursor_shape")]
+    #[setting(label = "Default shape", choice = ["block", "underline", "bar"], default = "block")]
     pub default_shape: String,
-    #[serde(default = "d_true")]
+    #[setting(label = "Blinking by default", default = true)]
     pub default_blinking: bool,
-    #[serde(default = "d_cursor_underline_factor")]
+    #[setting(
+        label = "Underline factor",
+        group = "Advanced",
+        range = 0.0..=1.0,
+        default = 0.14
+    )]
     pub underline_factor: f32,
-    #[serde(default = "d_bar_factor")]
+    #[setting(
+        label = "Bar width factor",
+        group = "Advanced",
+        range = 0.05..=1.0,
+        default = 0.3
+    )]
     pub bar_width_factor: f32,
 }
 
-impl Default for CursorConfig {
-    fn default() -> Self {
-        Self {
-            blink_ms: d_blink_ms(),
-            blink_timeout_ms: d_blink_timeout_ms(),
-            default_shape: d_cursor_shape(),
-            default_blinking: true,
-            underline_factor: d_cursor_underline_factor(),
-            bar_width_factor: d_bar_factor(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
 pub struct ScrollbarConfig {
-    #[serde(default = "d_track_width")]
+    #[setting(label = "Track width", range = 2.0..=64.0, default = 10.0)]
     pub track_width: f32,
-    #[serde(default = "d_min_thumb")]
+    #[setting(label = "Min thumb", range = 4.0..=200.0, default = 20.0)]
     pub min_thumb: f32,
-    #[serde(default = "d_pad")]
+    #[setting(label = "Pad", range = 0.0..=32.0, default = 2.0)]
     pub pad: f32,
-    #[serde(default = "d_fade_delay_ms")]
+    #[setting(label = "Fade delay ms", range = 0..=10_000, default = 800)]
     pub fade_delay_ms: u64,
-    #[serde(default = "d_fade_speed")]
+    #[setting(label = "Fade speed", range = 0.1..=50.0, default = 5.0)]
     pub fade_speed: f32,
 }
 
-impl Default for ScrollbarConfig {
-    fn default() -> Self {
-        Self {
-            track_width: d_track_width(),
-            min_thumb: d_min_thumb(),
-            pad: d_pad(),
-            fade_delay_ms: d_fade_delay_ms(),
-            fade_speed: d_fade_speed(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
 pub struct TabbarConfig {
-    #[serde(default = "d_tabbar_height")]
+    #[setting(label = "Height", range = 0.0..=200.0, default = 38.0)]
     pub height: f32,
-    #[serde(default = "d_min_tab_width")]
+    #[setting(label = "Min tab width", range = 10.0..=1000.0, default = 100.0)]
     pub min_tab_width: f32,
-    #[serde(default = "d_corner_tab")]
+    #[setting(label = "Tab corner radius", range = 0..=24, default = 8)]
     pub corner_radius_tab: u8,
-    #[serde(default = "d_corner_bar")]
+    #[setting(label = "Bar corner radius", range = 0..=24, default = 10)]
     pub corner_radius_bar: u8,
     /// Empty chrome before the tabs (after traffic lights) and after `+`.
-    #[serde(default = "d_inset_x")]
+    #[setting(label = "Inset X", range = 0.0..=200.0, default = 38.0)]
     pub inset_x: f32,
-    #[serde(default = "d_inset_y")]
+    #[setting(label = "Inset Y", range = 0.0..=200.0, default = 5.0)]
     pub inset_y: f32,
-    #[serde(default = "d_close_reserve")]
+    #[setting(label = "Close reserve", range = 0.0..=200.0, default = 20.0)]
     pub close_reserve: f32,
-    #[serde(default = "d_shortcut_reserve")]
+    #[setting(label = "Shortcut reserve", range = 0.0..=200.0, default = 34.0)]
     pub shortcut_reserve: f32,
-    #[serde(default = "d_gap")]
+    #[setting(label = "Gap", range = 0.0..=200.0, default = 4.0)]
     pub gap: f32,
-    #[serde(default = "d_plus_d")]
+    #[setting(label = "Plus diameter", range = 8.0..=200.0, default = 28.0)]
     pub plus_diameter: f32,
-    #[serde(default = "d_plus_gap")]
+    #[setting(label = "Plus gap", range = 0.0..=200.0, default = 8.0)]
     pub plus_gap: f32,
-    #[serde(default = "d_max_label_chars")]
+    #[setting(label = "Max label chars", range = 1..=256, default = 32)]
     pub max_label_chars: usize,
     /// Template for tab labels, interpolated per tab. Variables:
     /// `$title` (OSC 0/1/2), `$command` (foreground process), `$cwd`
@@ -497,62 +281,64 @@ pub struct TabbarConfig {
     /// `${name}` delimits a variable before more text; `$$` is a literal
     /// `$`; unknown `$name` stays literal. When every referenced variable
     /// is empty the label falls back to `Tab N`.
-    #[serde(default = "d_title_format")]
+    #[setting(
+        label = "Title format",
+        trim,
+        hint = "Variables: $title (shell OSC), $command (foreground process), \
+                $cwd (working dir), $tab (index). All empty -> Tab N.",
+        default = "$command | $cwd"
+    )]
     pub title_format: String,
     /// While a job owns the terminal and has set its own OSC 0/1/2 title,
     /// show that title instead of `title_format`. At the prompt (or once
     /// the job exits) the template applies again.
-    #[serde(default = "d_live_title")]
+    #[setting(label = "Show a running program's own title", default = true)]
     pub live_title: bool,
     /// Highlight for tabs that rang the bell, sent a notification, or whose
     /// program started waiting on the user / finished while unseen:
     /// `"pulse"` (a short animation, then a steady glow), `"static"`, or
     /// `"off"`.
-    #[serde(default = "d_attention")]
+    #[setting(
+        label = "Attention",
+        choice = ["pulse", "static", "off"],
+        hint = "Unseen tabs glow when they ring the bell, send a notification, \
+                or their program starts waiting on you or finishes.",
+        default = "pulse"
+    )]
     pub attention: String,
     /// Show a hover card with the tab's full title, running command, CPU usage,
     /// and RAM usage when hovering a tab in the tab bar or background popover.
-    #[serde(default = "d_true")]
+    #[setting(
+        label = "Show tab hover tooltip",
+        hint = "Hover a tab in the tab bar or background tray to inspect its \
+                full title, running command, CPU usage, and RAM usage.",
+        default = true
+    )]
     pub hover_tooltip: bool,
 }
 
-impl Default for TabbarConfig {
-    fn default() -> Self {
-        Self {
-            height: d_tabbar_height(),
-            min_tab_width: d_min_tab_width(),
-            corner_radius_tab: d_corner_tab(),
-            corner_radius_bar: d_corner_bar(),
-            inset_x: d_inset_x(),
-            inset_y: d_inset_y(),
-            close_reserve: d_close_reserve(),
-            shortcut_reserve: d_shortcut_reserve(),
-            gap: d_gap(),
-            plus_diameter: d_plus_d(),
-            plus_gap: d_plus_gap(),
-            max_label_chars: d_max_label_chars(),
-            title_format: d_title_format(),
-            live_title: d_live_title(),
-            attention: d_attention(),
-            hover_tooltip: d_true(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
 pub struct SelectionConfig {
-    #[serde(default = "d_double_click_ms")]
+    #[setting(label = "Double-click ms", range = 0..=5000, default = 400)]
     pub double_click_ms: u64,
     /// Match-words regex for double-click selection (default
     /// `"[A-Za-z0-9_]+"`, the old alphanumeric-plus-`word_extra_chars`
     /// behavior). Invalid or empty patterns fall back to the default at
     /// runtime and are repaired on load.
-    #[serde(default = "d_word_regex")]
+    #[setting(
+        label = "Word regex",
+        custom = WordRegex,
+        hint = "Match-words pattern for double-click (triple-click selects the \
+                line; quadruple-click selects OSC 133 command output).",
+        default = DEFAULT_WORD_REGEX
+    )]
     pub word_regex: String,
     /// Deprecated: pre-regex extra word chars (default `"_"`). Loaded for
     /// migration but never saved (`skip_serializing`); a non-default value
     /// with a default `word_regex` is converted to `[A-Za-z0-9…]+` on load.
     #[serde(default, skip_serializing)]
+    #[setting(skip, default = "")]
     pub word_extra_chars: String,
 }
 
@@ -575,51 +361,55 @@ static DEFAULT_COMPILED_WORD_REGEX: std::sync::LazyLock<regex::Regex> =
         regex::Regex::new(DEFAULT_WORD_REGEX).expect("default word regex compiles")
     });
 
-impl SelectionConfig {
-    /// Effective pattern: `word_regex` when non-empty, else the default.
-    pub fn word_pattern(&self) -> &str {
-        if self.word_regex.is_empty() {
-            DEFAULT_WORD_REGEX
-        } else {
-            &self.word_regex
-        }
-    }
-
-    /// Borrow the compiled effective pattern and its validation result.
-    /// Failed in-progress edits are cached too, and use the default matcher.
-    pub fn with_word_regex<T>(&self, use_regex: impl FnOnce(&regex::Regex, bool) -> T) -> T {
-        WORD_REGEX.with(|slot| {
-            let mut cache = slot.borrow_mut();
-            let pattern = self.word_pattern();
-            if cache.as_ref().is_none_or(|entry| entry.pattern != pattern) {
-                *cache = Some(CachedWordRegex {
-                    pattern: pattern.to_owned(),
-                    compiled: regex::Regex::new(pattern).ok(),
-                });
-            }
-            let entry = cache.as_ref().unwrap();
-            use_regex(
-                entry
-                    .compiled
-                    .as_ref()
-                    .unwrap_or(&DEFAULT_COMPILED_WORD_REGEX),
-                entry.compiled.is_some(),
-            )
-        })
-    }
-
-    pub fn word_regex_valid(&self) -> bool {
-        self.with_word_regex(|_, valid| valid)
+/// Effective pattern: `pattern` when non-empty, else the default.
+fn effective_word_pattern(pattern: &str) -> &str {
+    if pattern.is_empty() {
+        DEFAULT_WORD_REGEX
+    } else {
+        pattern
     }
 }
 
-impl Default for SelectionConfig {
-    fn default() -> Self {
-        Self {
-            double_click_ms: d_double_click_ms(),
-            word_regex: d_word_regex(),
-            word_extra_chars: String::new(),
+/// Borrow the compiled effective `pattern` and its validation result.
+/// Failed in-progress edits are cached too, and use the default matcher.
+fn with_cached_word_regex<T>(pattern: &str, use_regex: impl FnOnce(&regex::Regex, bool) -> T) -> T {
+    WORD_REGEX.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        let pattern = effective_word_pattern(pattern);
+        if cache.as_ref().is_none_or(|entry| entry.pattern != pattern) {
+            *cache = Some(CachedWordRegex {
+                pattern: pattern.to_owned(),
+                compiled: regex::Regex::new(pattern).ok(),
+            });
         }
+        let entry = cache.as_ref().unwrap();
+        use_regex(
+            entry
+                .compiled
+                .as_ref()
+                .unwrap_or(&DEFAULT_COMPILED_WORD_REGEX),
+            entry.compiled.is_some(),
+        )
+    })
+}
+
+/// Whether `pattern` (empty = default) compiles, through the per-thread
+/// cache so the Settings panel can check it every frame.
+pub fn is_valid_word_regex(pattern: &str) -> bool {
+    with_cached_word_regex(pattern, |_, valid| valid)
+}
+
+impl SelectionConfig {
+    /// Borrow the compiled effective pattern and its validation result.
+    /// Failed in-progress edits are cached too, and use the default matcher.
+    pub fn with_word_regex<T>(&self, use_regex: impl FnOnce(&regex::Regex, bool) -> T) -> T {
+        with_cached_word_regex(&self.word_regex, use_regex)
+    }
+
+    /// Inspection helper (perf bench); the panel uses [`is_valid_word_regex`].
+    #[allow(dead_code)]
+    pub fn word_regex_valid(&self) -> bool {
+        is_valid_word_regex(&self.word_regex)
     }
 }
 
@@ -631,31 +421,41 @@ pub const MAX_LOG_BUFFER_LINES: usize = 100_000;
 /// errors still reach the panel, their debug/trace noise does not.
 pub const LOG_DEPS_LEVEL: &str = "warn";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(intro = "Recorded in memory for the Logs window (Ctrl/Cmd+Shift+L or \
+             Help > Logs…). The level applies to cometty's own logs; other \
+             crates are held to warnings unless the filter below says \
+             otherwise. Terminal output on stderr still follows RUST_LOG.")]
 pub struct LogConfig {
     /// Most verbose level recorded for cometty's own logs (`off`..`trace`).
     /// Stderr output is independent (`RUST_LOG`).
-    #[serde(default = "d_log_level")]
+    #[setting(
+        label = "Record level",
+        choice = ["off", "error", "warn", "info", "debug", "trace"],
+        default = "debug"
+    )]
     pub level: String,
     /// Raw `RUST_LOG`-style directives for the in-app buffer. Empty =
     /// `cometty=<level>,<LOG_DEPS_LEVEL>`, i.e. app logs at `level` plus
     /// dependency warnings. Set e.g. `cometty=debug,wgpu=debug,warn` to
     /// pull a dependency's detail into the panel.
-    #[serde(default = "d_log_filter")]
+    #[setting(
+        label = "Filter",
+        group = "Advanced",
+        hint = "RUST_LOG syntax, e.g. cometty=debug,wgpu=debug,warn \
+                (empty = cometty=<level>,warn)",
+        default = ""
+    )]
     pub filter: String,
     /// In-app buffer capacity in entries; oldest entries drop first.
-    #[serde(default = "d_log_buffer_lines")]
+    #[setting(
+        label = "Buffer lines",
+        group = "Advanced",
+        range = MIN_LOG_BUFFER_LINES..=MAX_LOG_BUFFER_LINES,
+        default = 1000
+    )]
     pub buffer_lines: usize,
-}
-
-impl Default for LogConfig {
-    fn default() -> Self {
-        Self {
-            level: d_log_level(),
-            filter: d_log_filter(),
-            buffer_lines: d_log_buffer_lines(),
-        }
-    }
 }
 
 impl LogConfig {
@@ -671,192 +471,165 @@ impl LogConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Default only off macOS: there Cmd is the app modifier, and Ctrl
+/// combinations (readline forward-char, word selection, …) stay free for
+/// the shell and TUIs.
+const OFF_MACOS: bool = !cfg!(target_os = "macos");
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
 pub struct InputConfig {
-    #[serde(default = "d_key_c")]
+    #[setting(label = "Copy key", key, default = "c")]
     pub copy_key: String,
-    #[serde(default = "d_key_v")]
+    #[setting(label = "Paste key", key, default = "v")]
     pub paste_key: String,
-    #[serde(default = "d_key_t")]
+    #[setting(label = "New tab key", key, default = "t")]
     pub new_tab_key: String,
     /// Close the active tab (`Cmd+W` / `Ctrl+Shift+W`).
-    #[serde(default = "d_key_w")]
+    #[setting(label = "Close tab key", key, default = "w")]
     pub close_tab_key: String,
-    #[serde(default = "d_key_f")]
+    #[setting(label = "Search key", key, default = "f")]
     pub search_key: String,
     /// Park the active tab into the background tray (`Cmd+B` / `Ctrl+Shift+B`).
-    #[serde(default = "d_key_b")]
+    #[setting(label = "Background key", key, default = "b")]
     pub background_key: String,
     /// Split the focused pane (`Cmd+D` right / `Cmd+Shift+D` down, or
     /// `Ctrl+Shift+D` right / `Ctrl+Shift+Alt+D` down).
-    #[serde(default = "d_key_d")]
+    #[setting(label = "Split key", key, default = "d")]
     pub split_key: String,
+    #[setting(label = "Copy on Ctrl+Shift", default = true)]
+    pub copy_ctrl_shift: bool,
+    #[setting(label = "Copy on Cmd/Super", default = true)]
+    pub copy_super: bool,
+    #[setting(label = "Paste on Ctrl+Shift", default = true)]
+    pub paste_ctrl_shift: bool,
+    #[setting(label = "Paste on Cmd/Super", default = true)]
+    pub paste_super: bool,
+    #[setting(label = "New tab on Ctrl", default = true)]
+    pub new_tab_ctrl: bool,
+    #[setting(label = "New tab on Cmd/Super", default = true)]
+    pub new_tab_super: bool,
+    /// `Ctrl+Shift+W` closes the active tab on keyboards without Cmd/Super
+    /// (plain `Ctrl+W` stays free for the shell/vim).
+    #[setting(label = "Close tab on Ctrl+Shift", default = true)]
+    pub close_tab_ctrl_shift: bool,
+    /// `Cmd+W` closes the active tab.
+    #[setting(label = "Close tab on Cmd/Super", default = true)]
+    pub close_tab_super: bool,
+    /// Ctrl+F opens the find bar only off macOS; there Cmd+F is the terminal
+    /// convention and Ctrl+F belongs to the shell (readline forward-char).
+    #[setting(label = "Search on Ctrl", default = OFF_MACOS)]
+    pub search_ctrl: bool,
+    #[setting(label = "Search on Cmd/Super", default = true)]
+    pub search_super: bool,
+    /// `Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` font zoom (off by default on
+    /// macOS where `Cmd` is the app modifier).
+    #[setting(label = "Zoom on Ctrl", default = OFF_MACOS)]
+    pub zoom_ctrl: bool,
+    /// `Cmd++` / `Cmd+=` / `Cmd+-` / `Cmd+0` font zoom.
+    #[setting(label = "Zoom on Cmd/Super", default = true)]
+    pub zoom_super: bool,
+    #[setting(label = "Tab switch on Ctrl", default = true)]
+    pub tab_switch_ctrl: bool,
+    #[setting(label = "Tab switch on Cmd/Super", default = true)]
+    pub tab_switch_super: bool,
+    /// `Ctrl+Shift+B` parks/unparks on keyboards without Cmd/Super.
+    #[setting(label = "Background on Ctrl+Shift", default = true)]
+    pub background_ctrl_shift: bool,
+    /// `Cmd+B` parks/unparks the active foreground tab.
+    #[setting(label = "Background on Cmd/Super", default = true)]
+    pub background_super: bool,
+    /// `Cmd+Shift+B` peeks the most recent background tab.
+    #[setting(label = "Peek background on Cmd/Super+Shift", default = true)]
+    pub peek_super_shift: bool,
+    /// opt-in `Ctrl+Shift+Alt+B` peek fallback (off: many layouts use the
+    /// Ctrl+Alt "AltGr" combination for text input).
+    #[setting(label = "Peek on Ctrl+Shift+Alt", default = false)]
+    pub peek_ctrl_shift_alt: bool,
     /// Pane shortcuts on `Cmd`: split (`Cmd+D`, `Cmd+Shift+D`), focus
     /// (`Cmd+Alt+Arrow`), resize (`Cmd+Ctrl+Arrow`), zoom
     /// (`Cmd+Shift+Enter`), and equalize (`Cmd+Shift+E`).
-    #[serde(default = "d_true")]
+    #[setting(label = "Panes on Cmd/Super", default = true)]
     pub panes_super: bool,
     /// Pane shortcuts for keyboards without Cmd/Super: split
     /// (`Ctrl+Shift+D`, `Ctrl+Shift+Alt+D`), focus (`Alt+Shift+Arrow`),
     /// resize (`Ctrl+Alt+Shift+Arrow`), zoom (`Ctrl+Shift+Enter`), and
-    /// equalize (`Ctrl+Shift+E`).
-    #[serde(default = "d_panes_ctrl_shift")]
+    /// equalize (`Ctrl+Shift+E`). Alt+Shift+Arrow is word selection in many
+    /// TUIs; on macOS the Cmd set covers panes, so this stays opt-in there.
+    #[setting(label = "Panes on Ctrl+Shift", default = OFF_MACOS)]
     pub panes_ctrl_shift: bool,
-    #[serde(default = "d_true")]
-    pub copy_ctrl_shift: bool,
-    #[serde(default = "d_true")]
-    pub copy_super: bool,
-    #[serde(default = "d_true")]
-    pub paste_ctrl_shift: bool,
-    #[serde(default = "d_true")]
-    pub paste_super: bool,
-    #[serde(default = "d_true")]
-    pub new_tab_ctrl: bool,
-    #[serde(default = "d_true")]
-    pub new_tab_super: bool,
-    /// `Ctrl+Shift+W` closes the active tab on keyboards without Cmd/Super
-    /// (plain `Ctrl+W` stays free for the shell/vim).
-    #[serde(default = "d_true")]
-    pub close_tab_ctrl_shift: bool,
-    /// `Cmd+W` closes the active tab.
-    #[serde(default = "d_true")]
-    pub close_tab_super: bool,
-    #[serde(default = "d_search_ctrl")]
-    pub search_ctrl: bool,
-    #[serde(default = "d_true")]
-    pub search_super: bool,
-    /// `Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` font zoom (off by default on
-    /// macOS where `Cmd` is the app modifier).
-    #[serde(default = "d_zoom_ctrl")]
-    pub zoom_ctrl: bool,
-    /// `Cmd++` / `Cmd+=` / `Cmd+-` / `Cmd+0` font zoom.
-    #[serde(default = "d_true")]
-    pub zoom_super: bool,
-    #[serde(default = "d_true")]
-    pub tab_switch_ctrl: bool,
-    #[serde(default = "d_true")]
-    pub tab_switch_super: bool,
-    /// `Cmd+B` parks/unparks the active foreground tab.
-    #[serde(default = "d_true")]
-    pub background_super: bool,
-    /// `Ctrl+Shift+B` parks/unparks on keyboards without Cmd/Super.
-    #[serde(default = "d_true")]
-    pub background_ctrl_shift: bool,
-    /// `Cmd+Shift+B` peeks the most recent background tab.
-    #[serde(default = "d_true")]
-    pub peek_super_shift: bool,
-    /// opt-in `Ctrl+Shift+Alt+B` peek fallback (off: many layouts use the
-    /// Ctrl+Alt "AltGr" combination for text input).
-    #[serde(default)]
-    pub peek_ctrl_shift_alt: bool,
-    #[serde(default = "d_true")]
+    #[setting(label = "Shift+PgUp/Dn scrolls", default = true)]
     pub shift_page_scroll: bool,
     /// `Cmd+Up/Down` (macOS) / `Super+Up/Down` (Linux) jump between `OSC 133` prompts.
-    #[serde(default = "d_true")]
+    #[setting(label = "Prompt jump on Cmd/Super+Up/Down", default = true)]
     pub prompt_jump_super: bool,
-    /// `Ctrl+Shift+Up/Down` jump between `OSC 133` prompts (off by default on macOS).
-    #[serde(default = "d_prompt_jump_ctrl_shift")]
+    /// `Ctrl+Shift+Up/Down` jump between `OSC 133` prompts (off by default on
+    /// macOS, where `Cmd+Up/Down` is the convention).
+    #[setting(label = "Prompt jump on Ctrl+Shift+Up/Down", default = OFF_MACOS)]
     pub prompt_jump_ctrl_shift: bool,
-    #[serde(default = "d_lines_per_tick")]
+    #[setting(label = "Lines per tick", range = 0.1..=100.0, default = 7.0)]
     pub lines_per_tick: f64,
-    #[serde(default = "d_pixel_fallback")]
+    #[setting(label = "Pixel fallback line height", range = 1.0..=200.0, default = 20.0)]
     pub pixel_fallback_line_height: f32,
 }
 
-impl Default for InputConfig {
-    fn default() -> Self {
-        Self {
-            copy_key: d_key_c(),
-            paste_key: d_key_v(),
-            new_tab_key: d_key_t(),
-            close_tab_key: d_key_w(),
-            search_key: d_key_f(),
-            background_key: d_key_b(),
-            split_key: d_key_d(),
-            panes_super: true,
-            panes_ctrl_shift: d_panes_ctrl_shift(),
-            copy_ctrl_shift: true,
-            copy_super: true,
-            paste_ctrl_shift: true,
-            paste_super: true,
-            new_tab_ctrl: true,
-            new_tab_super: true,
-            close_tab_ctrl_shift: true,
-            close_tab_super: true,
-            search_ctrl: d_search_ctrl(),
-            search_super: true,
-            zoom_ctrl: d_zoom_ctrl(),
-            zoom_super: true,
-            tab_switch_ctrl: true,
-            tab_switch_super: true,
-            background_super: true,
-            background_ctrl_shift: true,
-            peek_super_shift: true,
-            peek_ctrl_shift_alt: false,
-            shift_page_scroll: true,
-            prompt_jump_super: true,
-            prompt_jump_ctrl_shift: d_prompt_jump_ctrl_shift(),
-            lines_per_tick: d_lines_per_tick(),
-            pixel_fallback_line_height: d_pixel_fallback(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(
+    intro = "Hold the open modifier to underline OSC 8 hyperlinks, detected \
+             URLs (http, https, ftp, mailto, www., and local file://), and \
+             existing local paths; click while holding it to open them. \
+             Remote file:// hosts are refused, and executables or app \
+             bundles are revealed in the file manager instead of launched."
+)]
 pub struct LinksConfig {
     /// Which modifier reveals link hints and opens them on click:
     /// `"auto"` (Cmd on macOS, Ctrl elsewhere), `"cmd"`, `"ctrl"`, `"alt"`,
     /// or `"none"` (hints and click-to-open disabled).
-    #[serde(default = "d_open_modifier")]
+    #[setting(label = "Open modifier", choice = ["auto", "cmd", "ctrl", "alt", "none"], default = "auto")]
     pub open_modifier: String,
     /// When link underlines are painted: `"always"`, `"hover"`
     /// (only while the open modifier is held), or `"never"`.
-    #[serde(default = "d_link_underline")]
+    #[setting(label = "Underline", choice = ["always", "hover", "never"], default = "hover")]
     pub underline: String,
     /// Detect plain-text URLs (`https://…`, `www.…`, `mailto:…`, and
     /// `file://…` when `open_files` is enabled) in addition to `OSC 8`
     /// hyperlinks.
-    #[serde(default = "d_true")]
+    #[setting(label = "Detect plain-text URLs", default = true)]
     pub detect_urls: bool,
     /// Allow opening local `file://` links and detected local paths.
     /// When `false`, local file links are refused and no filesystem probes run.
-    #[serde(default = "d_true")]
+    #[setting(label = "Open local files and paths", default = true)]
     pub open_files: bool,
     /// Detect plain-text absolute and relative local paths against the tab's
     /// working directory (only active when `open_files` is `true`).
-    #[serde(default = "d_true")]
+    #[setting(label = "Detect plain-text paths", enabled_if = open_files, default = true)]
     pub detect_paths: bool,
     /// Optional custom command template for opening local files/directories
     /// (empty = OS default opener). Supports `{path}`, `{line}`, and `{col}`.
-    #[serde(default)]
+    #[setting(
+        label = "File opener (empty = OS default)",
+        trim,
+        enabled_if = open_files,
+        hint = "Optional command template supporting {path}, {line}, {col} \
+                (for example: code -g {path}:{line}:{col} or zed {path}:{line}:{col}).",
+        default = ""
+    )]
     pub file_opener: String,
 }
 
-impl Default for LinksConfig {
-    fn default() -> Self {
-        Self {
-            open_modifier: d_open_modifier(),
-            underline: d_link_underline(),
-            detect_urls: true,
-            open_files: true,
-            detect_paths: true,
-            file_opener: String::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(
+    intro = "OSC 52 lets terminal programs (tmux, nvim, …) read and write \
+             the system clipboard. Writes are convenient; reads expose the \
+             clipboard to any program, so they are opt-in."
+)]
 pub struct ClipboardConfig {
     /// `OSC 52` access: `"off"`, `"write"` (apps may set the clipboard),
     /// or `"read-write"` (apps may also read it back — privacy risk).
-    #[serde(default = "d_osc52")]
+    #[setting(label = "OSC 52 access", choice = ["off", "write", "read-write"], default = "write")]
     pub osc52: String,
-}
-
-impl Default for ClipboardConfig {
-    fn default() -> Self {
-        Self { osc52: d_osc52() }
-    }
 }
 
 impl ClipboardConfig {
@@ -869,21 +642,26 @@ impl ClipboardConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(
+    intro = "Quitting (Cmd+Q or the window close button) remembers the open \
+             tabs, their working directories, the active tab, and the \
+             window size and position for the next launch; \"scrollback\" \
+             also brings back each tab's history. Closing every tab starts \
+             fresh. Running programs are not restored; \"off\" also forgets \
+             the saved session at quit."
+)]
 pub struct SessionConfig {
     /// What quitting remembers for the next launch: `"scrollback"` (tabs
     /// plus each tab's history and screen), `"tabs"` (tab order, working
     /// directories, active tab, window geometry), or `"off"`.
-    #[serde(default = "d_session_restore")]
+    #[setting(
+        label = "Restore on launch",
+        choice = ["scrollback", "tabs", "off"],
+        default = "scrollback"
+    )]
     pub restore: String,
-}
-
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            restore: d_session_restore(),
-        }
-    }
 }
 
 impl SessionConfig {
@@ -896,40 +674,6 @@ impl SessionConfig {
     }
 }
 
-/// Split-pane appearance and behavior. Shortcuts live in `[input]`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PanesConfig {
-    /// Divider thickness between panes, in logical points (`0` = none;
-    /// panes then touch and the focus border is the only separator).
-    #[serde(default = "d_pane_divider")]
-    pub divider_width: f32,
-    /// How much unfocused panes are dimmed, `0.0` (not at all) to `0.8`.
-    #[serde(default = "d_pane_dim")]
-    pub inactive_dim: f32,
-    /// Outline the focused pane with the theme's accent color.
-    #[serde(default = "d_true")]
-    pub focus_border: bool,
-    /// Cells moved per keyboard resize step.
-    #[serde(default = "d_pane_step")]
-    pub resize_step: usize,
-    /// A new split starts its shell in the focused pane's working directory
-    /// (otherwise `[shell] cwd` applies).
-    #[serde(default = "d_true")]
-    pub inherit_cwd: bool,
-}
-
-impl Default for PanesConfig {
-    fn default() -> Self {
-        Self {
-            divider_width: d_pane_divider(),
-            inactive_dim: d_pane_dim(),
-            focus_border: true,
-            resize_step: d_pane_step(),
-            inherit_cwd: true,
-        }
-    }
-}
-
 /// Largest accepted `[panes] divider_width` in logical points.
 pub const MAX_PANE_DIVIDER: f32 = 8.0;
 /// Largest accepted `[panes] inactive_dim`.
@@ -937,66 +681,73 @@ pub const MAX_PANE_DIM: f32 = 0.8;
 /// Largest accepted `[panes] resize_step` in cells.
 pub const MAX_PANE_STEP: usize = 64;
 
-fn d_pane_divider() -> f32 {
-    1.0
+/// Split-pane appearance and behavior. Shortcuts live in `[input]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(
+    intro = "Split, focus, resize, zoom, and equalize shortcuts are under \
+             Input. Dragging a divider with the mouse also resizes panes."
+)]
+pub struct PanesConfig {
+    /// Divider thickness between panes, in logical points (`0` = none;
+    /// panes then touch and the focus border is the only separator).
+    #[setting(label = "Divider width", range = 0.0..=MAX_PANE_DIVIDER, default = 1.0)]
+    pub divider_width: f32,
+    /// How much unfocused panes are dimmed, `0.0` (not at all) to `0.8`.
+    #[setting(label = "Inactive dimming", range = 0.0..=MAX_PANE_DIM, default = 0.35)]
+    pub inactive_dim: f32,
+    /// Outline the focused pane with the theme's accent color.
+    #[setting(label = "Outline the focused pane", default = true)]
+    pub focus_border: bool,
+    /// Cells moved per keyboard resize step.
+    #[setting(label = "Resize step (cells)", range = 1..=MAX_PANE_STEP, default = 2)]
+    pub resize_step: usize,
+    /// A new split starts its shell in the focused pane's working directory
+    /// (otherwise `[shell] cwd` applies).
+    #[setting(label = "New splits inherit the working directory", default = true)]
+    pub inherit_cwd: bool,
 }
 
-fn d_pane_dim() -> f32 {
-    0.35
-}
-
-fn d_pane_step() -> usize {
-    2
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
+#[serde(default)]
+#[settings(
+    intro = "Checks GitHub for new Cometty releases at launch and once a day. \
+             When running from the app bundle, a verified update is downloaded \
+             in the background and installed only after you choose \
+             \"Restart to update\"."
+)]
 pub struct UpdateConfig {
     /// Check GitHub for new releases at launch and daily; in an `.app`
     /// bundle, also download and stage them for a confirmed restart.
-    #[serde(default = "d_true")]
+    #[setting(label = "Check for updates automatically", default = true)]
     pub enabled: bool,
 }
 
-impl Default for UpdateConfig {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The whole config file. Field order is the Settings sidebar order; each
+/// field becomes one [`SettingsSection`] variant.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, SettingsSections)]
+#[serde(default)]
+#[settings_sections(name = SettingsSection)]
 pub struct Config {
-    #[serde(default)]
     pub theme: ThemeConfig,
-    #[serde(default)]
     pub font: FontConfig,
-    #[serde(default)]
     pub window: WindowConfig,
-    #[serde(default)]
     pub terminal: TerminalConfig,
-    #[serde(default)]
     pub shell: ShellConfig,
-    #[serde(default)]
-    pub cursor: CursorConfig,
-    #[serde(default)]
-    pub scrollbar: ScrollbarConfig,
-    #[serde(default)]
-    pub tabbar: TabbarConfig,
-    #[serde(default)]
-    pub selection: SelectionConfig,
-    #[serde(default)]
-    pub input: InputConfig,
-    #[serde(default)]
-    pub links: LinksConfig,
-    #[serde(default)]
-    pub clipboard: ClipboardConfig,
-    #[serde(default)]
     pub session: SessionConfig,
-    #[serde(default)]
-    pub log: LogConfig,
-    #[serde(default)]
-    pub update: UpdateConfig,
-    #[serde(default)]
+    pub cursor: CursorConfig,
+    pub selection: SelectionConfig,
+    pub scrollbar: ScrollbarConfig,
+    #[section(title = "Tab bar")]
+    pub tabbar: TabbarConfig,
     pub panes: PanesConfig,
+    pub input: InputConfig,
+    pub links: LinksConfig,
+    pub clipboard: ClipboardConfig,
+    #[section(variant = Logs)]
+    pub log: LogConfig,
+    #[section(variant = Updates)]
+    pub update: UpdateConfig,
 }
 
 impl Config {
@@ -1044,99 +795,10 @@ impl Config {
         self.save_to_path(&path)
     }
 
-    /// Clamp obviously degenerate values so a bad file can't break layout.
+    /// Repair a loaded file so a bad value can't break layout: every
+    /// section is clamped/normalized by its `#[setting]` annotations
+    /// ([`Phase::Load`]).
     fn sanitized(mut self) -> Self {
-        if !self.font.size.is_finite() || self.font.size <= 0.0 {
-            self.font.size = d_font_size();
-        }
-        if !self.font.line_height_factor.is_finite() || self.font.line_height_factor <= 0.0 {
-            self.font.line_height_factor = d_line_factor();
-        }
-        if !self.font.cell_width_factor.is_finite() || self.font.cell_width_factor <= 0.0 {
-            self.font.cell_width_factor = d_cell_factor();
-        }
-        if self.terminal.max_dim == 0 {
-            self.terminal.max_dim = d_max_dim();
-        }
-        if self.terminal.min_dim == 0 {
-            self.terminal.min_dim = 1;
-        }
-        if self.terminal.min_dim > self.terminal.max_dim {
-            std::mem::swap(&mut self.terminal.min_dim, &mut self.terminal.max_dim);
-        }
-        self.terminal.max_cells = self.terminal.max_cells.clamp(1, d_max_cells());
-        self.terminal.max_dim = self.terminal.max_dim.min(u16::MAX as usize);
-        self.terminal.min_dim = self.terminal.min_dim.min(self.terminal.max_dim);
-        if self.terminal.tab_stop == 0 {
-            self.terminal.tab_stop = d_tab_stop();
-        }
-        self.terminal.prompt_indicators = {
-            let normalized = self.terminal.prompt_indicators.trim().to_ascii_lowercase();
-            if crate::prompt::PROMPT_INDICATOR_MODES.contains(&normalized.as_str()) {
-                normalized
-            } else {
-                d_prompt_indicators()
-            }
-        };
-        if self.window.width == 0 {
-            self.window.width = d_window_width();
-        }
-        if self.window.height == 0 {
-            self.window.height = d_window_height();
-        }
-        self.window.confirm_close = ConfirmCloseMode::from_config(&self.window.confirm_close)
-            .as_str()
-            .to_string();
-        // Canonical (lowercase) level name so the picker matches the file.
-        self.log.level = match self.log.level.parse::<log::LevelFilter>() {
-            Ok(level) => level.as_str().to_ascii_lowercase(),
-            Err(_) => d_log_level(),
-        };
-        self.tabbar.title_format = self.tabbar.title_format.trim().to_string();
-        self.tabbar.attention = match self.tabbar.attention.trim().to_ascii_lowercase().as_str() {
-            known @ ("pulse" | "static" | "off") => known.to_string(),
-            _ => d_attention(),
-        };
-        // Enum-ish strings: unknown values fall back to the compiled
-        // defaults so the picker and the runtime agree.
-        self.links.open_modifier = match self
-            .links
-            .open_modifier
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            known @ ("auto" | "cmd" | "ctrl" | "alt" | "none") => known.to_string(),
-            _ => d_open_modifier(),
-        };
-        self.links.underline = match self.links.underline.trim().to_ascii_lowercase().as_str() {
-            known @ ("always" | "hover" | "never") => known.to_string(),
-            _ => d_link_underline(),
-        };
-        self.links.file_opener = self.links.file_opener.trim().to_string();
-        self.clipboard.osc52 = match self.clipboard.osc52.trim().to_ascii_lowercase().as_str() {
-            known @ ("off" | "write" | "read-write") => known.to_string(),
-            _ => d_osc52(),
-        };
-        self.session.restore = match self.session.restore.trim().to_ascii_lowercase().as_str() {
-            known @ ("scrollback" | "tabs" | "off") => known.to_string(),
-            _ => d_session_restore(),
-        };
-        self.panes.divider_width = if self.panes.divider_width.is_finite() {
-            self.panes.divider_width.clamp(0.0, MAX_PANE_DIVIDER)
-        } else {
-            d_pane_divider()
-        };
-        self.panes.inactive_dim = if self.panes.inactive_dim.is_finite() {
-            self.panes.inactive_dim.clamp(0.0, MAX_PANE_DIM)
-        } else {
-            d_pane_dim()
-        };
-        self.panes.resize_step = self.panes.resize_step.clamp(1, MAX_PANE_STEP);
-        self.log.buffer_lines = self
-            .log
-            .buffer_lines
-            .clamp(MIN_LOG_BUFFER_LINES, MAX_LOG_BUFFER_LINES);
         // Deprecated `word_extra_chars` migration: a non-empty legacy value
         // with a default `word_regex` becomes `[A-Za-z0-9…]+`. Runs before
         // regex validation so a migrated pattern is itself validated.
@@ -1156,11 +818,7 @@ impl Config {
             }
         }
         self.selection.word_extra_chars.clear();
-        if self.selection.word_regex.is_empty()
-            || regex::Regex::new(&self.selection.word_regex).is_err()
-        {
-            self.selection.word_regex = DEFAULT_WORD_REGEX.to_string();
-        }
+        self.visit_sections(&mut SanitizeSections(Phase::Load));
         self
     }
 }
@@ -1288,7 +946,7 @@ mod tests {
     #[test]
     fn tabbar_title_format_parses_and_trims() {
         let c: Config = toml::from_str("[tabbar]\ntitle_format=\"  $command [$cwd]  \"\n").unwrap();
-        assert_eq!(c.tabbar.max_label_chars, d_max_label_chars());
+        assert_eq!(c.tabbar.max_label_chars, 32);
         assert_eq!(c.sanitized().tabbar.title_format, "$command [$cwd]");
         // Missing key keeps the default; an empty template is a valid
         // (if degenerate) choice that falls back to `Tab N`.
@@ -1318,7 +976,10 @@ mod tests {
         c.terminal.min_dim = 9999;
         c.terminal.max_dim = 10;
         let s = c.sanitized();
-        assert_eq!(s.font.size, 14.0);
+        assert_eq!(
+            s.font.size, MIN_FONT_SIZE,
+            "clamped into the Settings range"
+        );
         assert!(s.terminal.min_dim <= s.terminal.max_dim);
     }
 

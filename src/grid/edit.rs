@@ -2,7 +2,7 @@
 
 use crate::grid::unicode::{char_width, continues_cell, is_joining_modifier};
 
-use super::{Grid, RowWrap};
+use super::{Cursor, Grid, RowWrap};
 
 impl Grid {
     /// Previous cluster lead for a potential append at the cursor.
@@ -405,8 +405,7 @@ impl Grid {
     }
 
     pub fn set_cursor(&mut self, x: usize, y: usize) {
-        self.cursor.x = x.min(self.cols.saturating_sub(1));
-        self.cursor.y = y.min(self.rows.saturating_sub(1));
+        self.cursor = Cursor { x, y }.clamped(self.cols, self.rows);
         self.snap_cursor_to_lead();
         self.clamp_cursor_to_margins();
         self.bump();

@@ -75,7 +75,7 @@ run-release: ## Launch the optimized GUI (needs a display and GPU)
 	$(CARGO) run --release $(CARGO_FLAGS) -- $(RUN_ARGS)
 
 test: ## Run tests (FILTER=..., TEST_ARGS=...)
-	$(CARGO) test $(CARGO_FLAGS) $(FILTER) $(if $(strip $(TEST_ARGS)),-- $(TEST_ARGS))
+	$(CARGO) test --workspace $(CARGO_FLAGS) $(FILTER) $(if $(strip $(TEST_ARGS)),-- $(TEST_ARGS))
 
 test-release: ## Run tests in release mode (FILTER=..., TEST_ARGS=...)
 	$(CARGO) test --release $(CARGO_FLAGS) $(FILTER) $(if $(strip $(TEST_ARGS)),-- $(TEST_ARGS))
@@ -88,13 +88,13 @@ check: ## Type-check the crate
 	$(CARGO) check $(CARGO_FLAGS)
 
 clippy: ## Lint every target with warnings denied
-	$(CARGO) clippy --all-targets $(CARGO_FLAGS) -- -D warnings
+	$(CARGO) clippy --workspace --all-targets $(CARGO_FLAGS) -- -D warnings
 
 fmt: ## Rewrite formatting (not used by verify)
-	$(CARGO) fmt
+	$(CARGO) fmt --all
 
 fmt-check: ## Check formatting without rewriting
-	$(CARGO) fmt --check
+	$(CARGO) fmt --all --check
 
 diff-check: ## Reject whitespace errors and conflict markers in the diff
 	git diff --check

@@ -9,6 +9,7 @@
 
 pub(crate) mod bundle;
 pub(crate) mod checksum;
+pub(crate) mod error;
 pub(crate) mod fsops;
 pub(crate) mod http;
 pub(crate) mod limits;

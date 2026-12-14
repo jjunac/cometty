@@ -9,8 +9,8 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use super::error::Failure;
 use super::limits::{ARCHIVE_CAP, CHECKSUM_CAP};
-use super::state::Failure;
 use super::version::{self, Version};
 
 /// Schema version of the `latest.json` release manifest.

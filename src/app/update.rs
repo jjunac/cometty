@@ -20,7 +20,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::{App, UserEvent};
 use crate::app::settings::{CheckButtonState, SettingsSection, UpdateStatusView};
-use crate::links::OpenError;
+use crate::links::open::OpenError;
 use crate::renderer::update_ui::UpdateAction;
 use crate::update::fsops::{self, JOB_LOCK_PATIENCE};
 use crate::update::mode::{Mode, NotifyReason, resolve_mode};
@@ -610,7 +610,7 @@ impl App {
             }
             UpdateAction::Later => self.update.dismiss(),
             UpdateAction::OpenRelease(url) => {
-                match crate::links::open(&url) {
+                match crate::links::open::open(&url) {
                     Ok(pid) => {
                         log::info!(target: TARGET, "opened release page {url:?} (pid {pid})")
                     }
@@ -641,9 +641,8 @@ impl App {
             status_changed,
             self.settings.open,
             self.settings.section,
-        ) && let Some(w) = self.window.as_ref()
-        {
-            w.request_redraw();
+        ) {
+            self.request_redraw();
         }
     }
 

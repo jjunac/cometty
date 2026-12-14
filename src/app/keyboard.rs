@@ -106,102 +106,95 @@ impl App {
         if self.confirm_close.is_some() {
             return self.handle_confirm_key(&event.logical_key, event.state, event.repeat);
         }
-        // A strip drag owns Escape before panels/search/the PTY. `main` also
-        // withholds it from egui so a focused query is not closed as a side effect.
-        if event.state == ElementState::Pressed
-            && event.logical_key == Key::Named(NamedKey::Escape)
-            && self.cancel_tab_drag()
+        if self.handle_panel_key(event) || self.handle_chrome_or_search_key(event) || egui_consumed
         {
             return KeyOutcome::Continue;
+        }
+        if event.state == ElementState::Pressed {
+            if let Some(outcome) = self.handle_terminal_shortcut(event) {
+                return outcome;
+            }
+            if self.handle_shift_page_scroll(event) {
+                return KeyOutcome::Continue;
+            }
+            self.forward_key_to_pty(event);
+        }
+        KeyOutcome::Continue
+    }
+
+    fn handle_panel_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        let pressed = event.state == ElementState::Pressed;
+        // A strip drag owns Escape before panels/search/the PTY. `main` also
+        // withholds it from egui so a focused query is not closed as a side effect.
+        if pressed && event.logical_key == Key::Named(NamedKey::Escape) && self.cancel_tab_drag() {
+            return true;
         }
         // Settings toggle works whether or not the panel is open, and takes
         // precedence over egui + terminal so the combo never reaches the PTY.
-        if event.state == ElementState::Pressed
-            && crate::app::settings::is_settings_toggle(&event.logical_key, &self.modifiers)
+        if pressed && crate::app::settings::is_settings_toggle(&event.logical_key, &self.modifiers)
         {
-            self.cancel_tab_drag();
-            self.bg_popover_open = false;
-            self.tab_menu = None;
-            self.tab_hover.dismiss(false);
-            if !self.settings.open
-                && let Some(r) = self.renderer.as_mut()
-            {
-                r.surrender_egui_focus();
-            }
+            self.prepare_settings_open();
             self.settings.toggle();
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
-            return KeyOutcome::Continue;
+            self.request_redraw();
+            return true;
         }
         // Log panel toggle: same precedence as Settings, so the combo
         // works while the settings panel is open too.
-        if event.state == ElementState::Pressed
-            && crate::app::logs::is_logs_toggle(&event.logical_key, &self.modifiers)
-        {
-            self.cancel_tab_drag();
-            self.bg_popover_open = false;
-            self.tab_menu = None;
-            self.tab_hover.dismiss(false);
+        if pressed && crate::app::logs::is_logs_toggle(&event.logical_key, &self.modifiers) {
+            self.dismiss_transient_chrome();
             self.logs.toggle();
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
-            return KeyOutcome::Continue;
+            self.request_redraw();
+            return true;
         }
         // Panel-first: while open, everything except the toggle (above) and
         // Esc-to-close goes to the egui panel, never the shell. Esc closes.
         if self.settings.open {
-            if event.state == ElementState::Pressed
-                && event.logical_key == Key::Named(NamedKey::Escape)
-            {
+            if pressed && event.logical_key == Key::Named(NamedKey::Escape) {
                 self.settings.close();
-                if let Some(w) = self.window.as_ref() {
-                    w.request_redraw();
-                }
+                self.request_redraw();
             }
-            return KeyOutcome::Continue;
+            return true;
+        }
+        false
+    }
+
+    fn handle_chrome_or_search_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if event.state != ElementState::Pressed {
+            return false;
         }
         // Session-only font zoom (`Cmd`/`Ctrl` + `+`/`=`/`-`/`0`). Placed after
         // the settings guard and before egui consumption so zoom works even
         // while the find bar or logs filter has focus, matching macOS NSMenu.
-        if event.state == ElementState::Pressed
-            && let Some(action) = crate::input::zoom_shortcut(
-                &event.logical_key,
-                event.physical_key,
-                &self.modifiers,
-                &self.config.input,
-            )
-        {
+        if let Some(action) = crate::input::zoom_shortcut(
+            &event.logical_key,
+            event.physical_key,
+            &self.modifiers,
+            &self.config.input,
+        ) {
             self.apply_zoom(action);
-            return KeyOutcome::Continue;
+            return true;
         }
         // Find bar: the configured search shortcut (Cmd+F on macOS, Ctrl+F
         // elsewhere) opens it (or re-focuses an open bar). Placed
         // after the settings early-return so the dialog keeps the combo.
-        if event.state == ElementState::Pressed
-            && crate::app::search::is_search_toggle(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            )
-        {
+        if crate::app::search::is_search_toggle(
+            &event.logical_key,
+            &self.modifiers,
+            &self.config.input,
+        ) {
             self.focus_search();
-            return KeyOutcome::Continue;
+            return true;
         }
         // The tab context menu and background-tray popover are app chrome with
         // no text field: Escape closes them before search/PTY handling.
         if (self.tab_menu.is_some() || self.bg_popover_open)
-            && event.state == ElementState::Pressed
             && event.logical_key == Key::Named(NamedKey::Escape)
         {
             self.tab_menu = None;
             self.bg_popover_open = false;
             self.tab_hover.dismiss(false);
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
-            return KeyOutcome::Continue;
+            self.request_redraw();
+            return true;
         }
         // While the bar is open: Esc closes; Enter / Shift+Enter and
         // F3 / Shift+F3 walk the matches. All other keys go to the focused
@@ -209,15 +202,15 @@ impl App {
         // pointer moved back to the grid, matching the log panel. Text
         // typed before the field has focus (same frame as the open) is
         // swallowed, not sent to the shell.
-        if self.search_open() && event.state == ElementState::Pressed {
+        if self.search_open() {
             match &event.logical_key {
                 Key::Named(NamedKey::Escape) => {
                     self.close_search();
-                    return KeyOutcome::Continue;
+                    return true;
                 }
                 Key::Named(NamedKey::Enter) | Key::Named(NamedKey::F3) => {
                     self.step_search(!self.modifiers.shift_key());
-                    return KeyOutcome::Continue;
+                    return true;
                 }
                 Key::Character(s)
                     if s.eq_ignore_ascii_case("g")
@@ -234,244 +227,178 @@ impl App {
                     };
                     if owns {
                         self.step_search(forward);
-                        return KeyOutcome::Continue;
+                        return true;
                     }
                 }
                 Key::Character(_)
                 | Key::Named(NamedKey::Backspace | NamedKey::Delete | NamedKey::Space)
                     if self.search_focus_pending() =>
                 {
-                    return KeyOutcome::Continue;
+                    return true;
                 }
                 _ => {}
             }
         }
-        if egui_consumed {
-            return KeyOutcome::Continue;
-        }
-        // Explicit copy/paste never reaches the PTY.
-        if event.state == ElementState::Pressed {
-            // Pane commands never reach the PTY either. Splits, zoom, and
-            // equalize ignore key repeat so a held combo cannot cascade.
-            if let Some(command) =
-                crate::input::pane_shortcut(&event.logical_key, &self.modifiers, &self.config.input)
-                && (command.needs_split() || self.active_tab_is_split())
-            {
-                if !(event.repeat && command.ignores_repeat()) {
-                    self.run_pane_command(command);
-                }
-                return KeyOutcome::Continue;
-            }
-            if crate::input::is_background_tab_shortcut(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                self.toggle_background_tab();
-                return KeyOutcome::Continue;
-            }
-            if crate::input::is_peek_background_shortcut(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                self.toggle_peek_background();
-                return KeyOutcome::Continue;
-            }
-            if crate::input::is_copy_shortcut(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                self.copy_selection();
-                return KeyOutcome::Continue;
-            }
-            if crate::input::is_paste_shortcut(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                self.paste_from_clipboard();
-                return KeyOutcome::Continue;
-            }
-            // New tab never reaches the PTY either.
-            if crate::input::is_new_tab_shortcut(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                self.spawn_tab_for_window();
-                return KeyOutcome::Continue;
-            }
-            // Close current tab never reaches the PTY either. Ignore key repeat
-            // so holding the combo cannot cascade across multiple tabs.
-            if crate::input::is_close_tab_shortcut(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                if !event.repeat && self.request_close_active_pane() {
-                    return KeyOutcome::Exit;
-                }
-                return KeyOutcome::Continue;
-            }
-            // Tab switching never reaches the PTY: Ctrl/Super+Tab cycles
-            // (Shift = back), Super+1..9 jumps directly.
-            #[cfg(any(
-                target_os = "windows",
-                target_os = "macos",
-                target_os = "linux",
-                target_os = "freebsd",
-                target_os = "dragonfly",
-                target_os = "netbsd",
-                target_os = "openbsd"
-            ))]
-            let without = event.key_without_modifiers();
-            #[cfg(not(any(
-                target_os = "windows",
-                target_os = "macos",
-                target_os = "linux",
-                target_os = "freebsd",
-                target_os = "dragonfly",
-                target_os = "netbsd",
-                target_os = "openbsd"
-            )))]
-            let without = event.logical_key.clone();
-            if let Some(index) = crate::input::tab_direct_index(
-                &event.logical_key,
-                &without,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                self.switch_foreground_tab(index);
-                return KeyOutcome::Continue;
-            }
-            if crate::input::is_tab_switch_shortcut(
-                &event.logical_key,
-                &self.modifiers,
-                &self.config.input,
-            ) {
-                self.switch_relative(crate::input::tab_switch_delta(&self.modifiers));
-                return KeyOutcome::Continue;
-            }
-            // Prompt-to-prompt jumping (`OSC 133`, primary screen only; on alt
-            // screen `Ctrl+Shift+Up/Down` passes through to the TUI).
-            if !self
-                .active_tab()
-                .is_some_and(|t| t.terminal.grid().is_alt())
-                && let Some(dir) = crate::input::prompt_jump_shortcut(
-                    &event.logical_key,
-                    &self.modifiers,
-                    &self.config.input,
-                )
-            {
-                match dir {
-                    crate::input::PromptJump::Prev => {
-                        self.jump_prev_prompt();
-                    }
-                    crate::input::PromptJump::Next => {
-                        self.jump_next_prompt();
-                    }
-                }
-                return KeyOutcome::Continue;
-            }
-            // Secondary Super-only menu fallbacks (checked after `[input]` so
-            // user-configured shortcuts always win). `Ctrl+K` / `Ctrl+A` stay
-            // free for shell readline.
-            if self.modifiers.super_key()
-                && !self.modifiers.control_key()
-                && !self.modifiers.alt_key()
-                && !self.modifiers.shift_key()
-                && let Key::Character(s) = &event.logical_key
-            {
-                if s.eq_ignore_ascii_case("k") {
-                    self.clear_active_scrollback();
-                    return KeyOutcome::Continue;
-                }
-                if s.eq_ignore_ascii_case("a") {
-                    self.select_all();
-                    return KeyOutcome::Continue;
-                }
-            }
-            // Secondary Super+Shift menu fallbacks for OSC 133 command output
-            // (`Cmd+Shift+A` / `Cmd+Shift+C` on macOS, `Super+Shift+A/C` on
-            // Linux), yielding to any colliding user `[input]` shortcut.
-            if self.modifiers.super_key()
-                && self.modifiers.shift_key()
-                && !self.modifiers.control_key()
-                && !self.modifiers.alt_key()
-                && let Key::Character(s) = &event.logical_key
-            {
-                let shortcuts = super::menu::MenuShortcuts::from_input(&self.config.input);
-                if s.eq_ignore_ascii_case("a") && shortcuts.select_command_output.is_some() {
-                    self.select_command_output();
-                    return KeyOutcome::Continue;
-                }
-                if s.eq_ignore_ascii_case("c") && shortcuts.copy_command_output.is_some() {
-                    self.copy_command_output();
-                    return KeyOutcome::Continue;
-                }
-            }
-        }
-        // Shift+PgUp/PgDn/Home/End scrolls locally instead of sending to the PTY.
-        // Only plain Shift (no Ctrl/Alt/Super) scrolls; e.g. Ctrl+Shift+PgUp
-        // still goes to the PTY as `ESC[5;6~`.
-        if event.state == ElementState::Pressed
-            && self.config.input.shift_page_scroll
-            && self.modifiers.shift_key()
-            && !self.modifiers.control_key()
-            && !self.modifiers.alt_key()
-            && !self.modifiers.super_key()
-            && let Key::Named(named) = &event.logical_key
+        false
+    }
+
+    fn handle_terminal_shortcut(&mut self, event: &winit::event::KeyEvent) -> Option<KeyOutcome> {
+        let key = &event.logical_key;
+        let mods = &self.modifiers;
+        let cfg = &self.config.input;
+        // Pane commands never reach the PTY either. Splits, zoom, and
+        // equalize ignore key repeat so a held combo cannot cascade.
+        if let Some(command) = crate::input::pane_shortcut(key, mods, cfg)
+            && (command.needs_split() || self.active_tab_is_split())
         {
-            let handled = match named {
-                NamedKey::PageUp => {
-                    let page = self
-                        .active_tab()
-                        .map(|t| t.terminal.rows().saturating_sub(1).max(1) as isize)
-                        .unwrap_or(1);
-                    self.scroll_terminal(page);
-                    true
-                }
-                NamedKey::PageDown => {
-                    let page = self
-                        .active_tab()
-                        .map(|t| t.terminal.rows().saturating_sub(1).max(1) as isize)
-                        .unwrap_or(1);
-                    self.scroll_terminal(-page);
-                    true
-                }
-                NamedKey::Home => {
-                    self.scroll_active_to_top();
-                    true
-                }
-                NamedKey::End => {
-                    self.scroll_active_to_bottom();
-                    true
-                }
-                _ => false,
-            };
-            if handled {
-                return KeyOutcome::Continue;
+            if !(event.repeat && command.ignores_repeat()) {
+                self.run_pane_command(command);
             }
+            return Some(KeyOutcome::Continue);
         }
-        // Regular keys go to the active tab's PTY.
-        let wrote_to_pty = if event.state == ElementState::Pressed
-            && let Some(tab) = self.active_tab()
+        if crate::input::is_background_tab_shortcut(key, mods, cfg) {
+            self.toggle_background_tab();
+            return Some(KeyOutcome::Continue);
+        }
+        if crate::input::is_peek_background_shortcut(key, mods, cfg) {
+            self.toggle_peek_background();
+            return Some(KeyOutcome::Continue);
+        }
+        if crate::input::is_copy_shortcut(key, mods, cfg) {
+            self.copy_selection();
+            return Some(KeyOutcome::Continue);
+        }
+        if crate::input::is_paste_shortcut(key, mods, cfg) {
+            self.paste_from_clipboard();
+            return Some(KeyOutcome::Continue);
+        }
+        // New tab never reaches the PTY either.
+        if crate::input::is_new_tab_shortcut(key, mods, cfg) {
+            self.spawn_tab_for_window();
+            return Some(KeyOutcome::Continue);
+        }
+        // Close current tab never reaches the PTY either. Ignore key repeat
+        // so holding the combo cannot cascade across multiple tabs.
+        if crate::input::is_close_tab_shortcut(key, mods, cfg) {
+            if !event.repeat && self.request_close_active_pane() {
+                return Some(KeyOutcome::Exit);
+            }
+            return Some(KeyOutcome::Continue);
+        }
+        // Tab switching never reaches the PTY: Ctrl/Super+Tab cycles
+        // (Shift = back), Super+1..9 jumps directly.
+        let without = key_without_modifiers_portable(event);
+        if let Some(index) = crate::input::tab_direct_index(key, &without, mods, cfg) {
+            self.switch_foreground_tab(index);
+            return Some(KeyOutcome::Continue);
+        }
+        if crate::input::is_tab_switch_shortcut(key, mods, cfg) {
+            self.switch_relative(crate::input::tab_switch_delta(mods));
+            return Some(KeyOutcome::Continue);
+        }
+        // Prompt-to-prompt jumping (`OSC 133`, primary screen only; on alt
+        // screen `Ctrl+Shift+Up/Down` passes through to the TUI).
+        if !self
+            .active_tab()
+            .is_some_and(|t| t.terminal.grid().is_alt())
+            && let Some(dir) = crate::input::prompt_jump_shortcut(key, mods, cfg)
         {
+            match dir {
+                crate::input::PromptJump::Prev => {
+                    self.jump_prev_prompt();
+                }
+                crate::input::PromptJump::Next => {
+                    self.jump_next_prompt();
+                }
+            }
+            return Some(KeyOutcome::Continue);
+        }
+        self.handle_super_menu_fallbacks(key)
+    }
+
+    fn handle_super_menu_fallbacks(&mut self, key: &Key) -> Option<KeyOutcome> {
+        let Key::Character(s) = key else {
+            return None;
+        };
+        if !self.modifiers.super_key() || self.modifiers.control_key() || self.modifiers.alt_key() {
+            return None;
+        }
+        // Secondary Super-only menu fallbacks (checked after `[input]` so
+        // user-configured shortcuts always win). `Ctrl+K` / `Ctrl+A` stay
+        // free for shell readline.
+        if !self.modifiers.shift_key() {
+            if s.eq_ignore_ascii_case("k") {
+                self.clear_active_scrollback();
+                return Some(KeyOutcome::Continue);
+            }
+            if s.eq_ignore_ascii_case("a") {
+                self.select_all();
+                return Some(KeyOutcome::Continue);
+            }
+            return None;
+        }
+        // Secondary Super+Shift menu fallbacks for OSC 133 command output
+        // (`Cmd+Shift+A` / `Cmd+Shift+C` on macOS, `Super+Shift+A/C` on
+        // Linux), yielding to any colliding user `[input]` shortcut.
+        let shortcuts = super::menu::MenuShortcuts::from_input(&self.config.input);
+        if s.eq_ignore_ascii_case("a") && shortcuts.select_command_output.is_some() {
+            self.select_command_output();
+            return Some(KeyOutcome::Continue);
+        }
+        if s.eq_ignore_ascii_case("c") && shortcuts.copy_command_output.is_some() {
+            self.copy_command_output();
+            return Some(KeyOutcome::Continue);
+        }
+        None
+    }
+
+    /// Shift+PgUp/PgDn/Home/End scrolls locally instead of sending to the PTY.
+    /// Only plain Shift (no Ctrl/Alt/Super) scrolls; e.g. Ctrl+Shift+PgUp
+    /// still goes to the PTY as `ESC[5;6~`.
+    fn handle_shift_page_scroll(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if !self.config.input.shift_page_scroll
+            || !self.modifiers.shift_key()
+            || self.modifiers.control_key()
+            || self.modifiers.alt_key()
+            || self.modifiers.super_key()
+        {
+            return false;
+        }
+        let Key::Named(named) = &event.logical_key else {
+            return false;
+        };
+        let page = || {
+            self.active_tab()
+                .map(|t| t.terminal.rows().saturating_sub(1).max(1) as isize)
+                .unwrap_or(1)
+        };
+        match named {
+            NamedKey::PageUp => self.scroll_terminal(page()),
+            NamedKey::PageDown => self.scroll_terminal(-page()),
+            NamedKey::Home => {
+                self.scroll_active_to_top();
+            }
+            NamedKey::End => {
+                self.scroll_active_to_bottom();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Regular keys go to the active tab's PTY.
+    fn forward_key_to_pty(&mut self, event: &winit::event::KeyEvent) {
+        let wrote_to_pty = if let Some(tab) = self.active_tab() {
             let cursor_app = tab.terminal.cursor_app_mode();
             let keypad_app = tab.terminal.keypad_app_mode();
-            if let Some(bytes) = crate::input::key_to_bytes(
+            crate::input::key_to_bytes(
                 event,
                 &self.modifiers,
                 cursor_app,
                 keypad_app,
                 &self.config.input,
-            ) {
-                tab.pty.write(bytes)
-            } else {
-                false
-            }
+            )
+            .is_some_and(|bytes| tab.pty.write(bytes))
         } else {
             false
         };
@@ -480,7 +407,33 @@ impl App {
             // arbitrary shell output is an echo of this particular key.
             self.accept_input_feedback(true);
         }
-        KeyOutcome::Continue
+    }
+}
+
+fn key_without_modifiers_portable(event: &winit::event::KeyEvent) -> Key {
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    {
+        event.key_without_modifiers()
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )))]
+    {
+        event.logical_key.clone()
     }
 }
 

@@ -36,16 +36,16 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 | --- | --- |
 | [`main.rs`](../src/main.rs) | CLI, startup, winit `ApplicationHandler`, event-loop deadlines, final shutdown |
 | [`app/mod.rs`](../src/app/mod.rs) | App state, cross-subsystem settings application, save/result servicing |
-| [`app/tab.rs`](../src/app/tab.rs), [`app/tab_hover.rs`](../src/app/tab_hover.rs), [`app/confirm.rs`](../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, hover-card state & process sampling, close-confirmation policy/reconciliation, title facts, selection rebasing |
+| [`app/tab/`](../src/app/tab), [`app/tab_hover.rs`](../src/app/tab_hover.rs), [`app/confirm.rs`](../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, hover-card state & process sampling, close-confirmation policy/reconciliation, title facts, selection rebasing |
 | [`session.rs`](../src/session.rs), [`app/session.rs`](../src/app/session.rs) | Session snapshot format/validation; snapshot, restore, and exit decision |
 | [`panes.rs`](../src/panes.rs), [`app/panes.rs`](../src/app/panes.rs) | Split tree, layout, navigation, resize, zoom (pure); pane geometry, commands, hit-testing, divider drag; see [interaction](interaction.md#split-panes) |
-| [`app/keyboard.rs`](../src/app/keyboard.rs), [`app/mouse.rs`](../src/app/mouse.rs) | Input dispatch, local shortcuts/selection, terminal reporting |
+| [`app/keyboard.rs`](../src/app/keyboard.rs), [`app/mouse/`](../src/app/mouse/) | Input dispatch, local shortcuts/selection, terminal reporting; mouse handling splits into hover, press routing, reporting, selection and wheel modules |
 | [`app/pty_io.rs`](../src/app/pty_io.rs), [`app/scheduling.rs`](../src/app/scheduling.rs) | Output drain, fair shared budget, resize, visual wake decisions |
 | [`app/redraw.rs`](../src/app/redraw.rs) | Snapshot/highlight gathering, render call, returned UI actions |
 | [`term.rs`](../src/term.rs), [`grid/`](../src/grid), [`progstatus.rs`](../src/progstatus.rs) | Escape interpretation, terminal storage, and OSC 7501 program status; see [terminal model](terminal.md) |
 | [`pty.rs`](../src/pty.rs), [`pty/`](../src/pty) | Transport and child/worker lifecycle; see [PTY design](pty.md) |
 | [`renderer/`](../src/renderer) | wgpu submission, glyphon/cosmic-text, egui chrome; see [rendering](rendering.md) |
-| [`input.rs`](../src/input.rs), [`search.rs`](../src/search.rs), [`selection.rs`](../src/selection.rs), [`links.rs`](../src/links.rs) | Key/mouse encoding, matching, coordinate mapping, selection extraction, URI validation |
+| [`input.rs`](../src/input.rs), [`search.rs`](../src/search.rs), [`selection.rs`](../src/selection.rs), [`links/`](../src/links) | Key/mouse encoding, matching, coordinate mapping, selection extraction, URI validation |
 | [`config.rs`](../src/config.rs), [`theme.rs`](../src/theme.rs) | Typed settings/defaults and resolved colors |
 | [`update.rs`](../src/update.rs), [`update/`](../src/update), [`app/update.rs`](../src/app/update.rs), [`renderer/update_ui.rs`](../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
 | [`whatsnew.rs`](../src/whatsnew.rs), [`app/whatsnew.rs`](../src/app/whatsnew.rs), [`renderer/whatsnew_ui.rs`](../src/renderer/whatsnew_ui.rs) | Embedded `CHANGELOG.md`, the show/record rule and last-seen marker, and the post-upgrade window; see [What's new](#whats-new-after-an-upgrade) |
@@ -180,6 +180,40 @@ Sources: [`config.rs`](../src/config.rs),
 Do not move filesystem writes back into the render path or enqueue a save for
 every slider frame. The atomic replacement path is not a claim of crash-durable
 `fsync` semantics.
+
+### Settings metadata
+
+Sources: [`settings_meta.rs`](../src/settings_meta.rs),
+[`libs/cometty-macros/`](../libs/cometty-macros),
+[`renderer/settings_ui.rs`](../src/renderer/settings_ui.rs).
+
+Each `[section]` struct in `config.rs` derives `Settings`, and every field
+carries a `#[setting(...)]` attribute: its default, label, hint, group, numeric
+`range`, `choice` options (`free` allows custom values), and text rules
+(`non_empty`, `trim`, `key`), or `skip` for fields without a row. The
+`cometty-macros` proc-macro generates the struct's `Default` and a static
+`ROWS` table whose entries reach fields through typed `fn(&mut S) -> &mut T`
+accessors, so renaming or retyping a field is a compile error rather than a
+silent string-key mismatch. There is no runtime reflection.
+
+Choice options may be inline arrays (`choice = ["a", "b"]`) or constant
+paths when the options are shared with other runtime logic.
+
+`Config` derives `SettingsSections`: its field order is the sidebar order, and
+the macro generates the `SettingsSection` enum (`ALL`, `title`) plus
+`visit_section`/`visit_sections`, which hand each typed section struct to a
+`SectionVisitor`. Three consumers share those rows:
+
+- the panel renders rows generically (`ShowSection`); only `Custom` rows
+  (theme picker, word regex, min/max dims) and section footers (theme preview,
+  update status) have bespoke widget code;
+- `Config::sanitized` repairs loaded files (`Phase::Load`);
+- the panel repairs a just-edited value (`Phase::Edit`). Text trimming and
+  invalid word-regex replacement only run on load so typing is never undone,
+  and shortcut keys are normalized only on edit.
+
+To add a setting, add the annotated field; the row, default, reset, and repair
+follow. A missing or invalid attribute is a compile error with the field's span.
 
 ## Session persistence
 

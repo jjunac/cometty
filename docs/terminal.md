@@ -1,7 +1,10 @@
 # Terminal model
 
-Sources: [`term.rs`](../src/term.rs), [`term/parser.rs`](../src/term/parser.rs),
-and [`grid/`](../src/grid).
+Sources: [`term.rs`](../src/term.rs), [`term/control.rs`](../src/term/control.rs),
+[`term/osc.rs`](../src/term/osc.rs), [`term/parser.rs`](../src/term/parser.rs),
+and [`grid/`](../src/grid). `term.rs` owns terminal state and its application
+API; control interpretation and OSC handling live in their respective modules,
+with focused tests alongside them.
 
 ## Parser ownership and interpretation
 
@@ -292,7 +295,7 @@ margin breaks when a width-2 cluster hits `cols - 1`, and visual width-1
 degradation at `cols == 1` while keeping stored wide pairs intact).
 
 On `Grid::resize` / `Terminal::resize` (both window resize and `Cmd++`/`Cmd+-`/
-`Cmd+0` zoom):
+`Cmd+0` zoom), orchestrated by [`grid/resize.rs`](../src/grid/resize.rs):
 
 - **History rewrap:** `History::rewrap(new_cols)` updates per-chunk `visual_first`
   and `visual_len` with zero heap allocations and zero sealed-payload rewrites

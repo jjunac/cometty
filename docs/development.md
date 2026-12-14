@@ -4,6 +4,11 @@ cometty is an edition-2024 Rust binary. Use a current stable toolchain with
 Clippy and rustfmt. Dependencies/features are declared in
 [`Cargo.toml`](../Cargo.toml) and resolved in [`Cargo.lock`](../Cargo.lock).
 
+The executable is the default Cargo workspace member at the repository root.
+First-party support crates live in [`libs/`](../libs), currently
+[`cometty-macros`](../libs/cometty-macros). Third-party patches live in
+[`vendor/`](../vendor) and are not workspace members.
+
 Start with the [architecture](architecture.md); consult
 [AGENTS.md](../AGENTS.md) for the short repository working rules.
 
@@ -206,12 +211,12 @@ unbundled runs. Packaging uses these checked-in assets. Keep
 `make verify` runs the local gate in order:
 
 ```sh
-cargo test --locked
+cargo test --locked --workspace
 sh -n install.sh
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 cargo check --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo fmt --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 git diff --check
 ```
 
@@ -230,10 +235,10 @@ and `.gitignore`, and skipping `chore: release v*` pushes,
 which [`release.yml`](../.github/workflows/release.yml) verifies itself).
 Both workflows invoke the shared
 [`verify`](../.github/actions/verify/action.yml) composite action
-(`cargo fmt --check`, `sh -n install.sh`,
+(`cargo fmt --all --check`, `sh -n install.sh`,
 `python3 -B -m unittest discover -s scripts -p 'test_*.py'`,
-`cargo clippy --locked --all-targets -- -D warnings`, and
-`cargo test --locked`, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only` shared
+`cargo clippy --locked --workspace --all-targets -- -D warnings`, and
+`cargo test --locked --workspace`, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only` shared
 across Clippy and tests) and a single `macos-verify` Cargo cache (`save-if:
 false` on release tags so tag runs restore `main`'s cache without uploading
 dead tag-scoped entries). Linux/Windows/backend branches exist,

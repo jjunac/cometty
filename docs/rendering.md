@@ -5,7 +5,7 @@ Sources: [`renderer/mod.rs`](../src/renderer/mod.rs),
 [`background.rs`](../src/renderer/background.rs),
 [`blocks.rs`](../src/renderer/blocks.rs),
 [`overlay.rs`](../src/renderer/overlay.rs),
-[`tabbar_ui.rs`](../src/renderer/tabbar_ui.rs),
+[`tabbar_ui/`](../src/renderer/tabbar_ui),
 [`frame.rs`](../src/renderer/frame.rs), and the panel/notice widgets
 (`search_ui.rs`, `settings_ui.rs`, `theme_preview.rs`, `log_ui.rs`,
 `update_ui.rs`).

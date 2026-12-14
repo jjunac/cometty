@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::App;
-use super::tab::Pane;
 use crate::config::InputConfig;
 use crate::grid::Grid;
 use crate::search::{self, Match, SearchView};
@@ -319,34 +318,27 @@ impl App {
         {
             log::debug!("search opened");
         }
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
     }
 
     pub(crate) fn close_search(&mut self) {
         if let Some(tab) = self.active_tab_mut() {
             tab.search.close();
         }
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        self.request_redraw();
     }
 
     /// Next/previous match, scrolling it on screen.
     pub(crate) fn step_search(&mut self, forward: bool) {
-        {
-            let Some(tab) = self.active_tab_mut() else {
-                return;
-            };
-            if !tab.search.step(forward) {
-                return;
-            }
-            reveal_search_match(tab);
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let pane = tab.focused_mut();
+        if !pane.search.step(forward) {
+            return;
         }
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
-        }
+        reveal_search_match(&mut pane.terminal, &pane.search);
+        self.request_redraw();
     }
 
     /// Recompute the active tab's matches when stale; a re-picked match is
@@ -362,7 +354,7 @@ impl App {
         let pane = tab.focused_mut();
         let grid = pane.terminal.grid();
         if pane.search.refresh(grid) {
-            reveal_search_match(pane);
+            reveal_search_match(&mut pane.terminal, &pane.search);
         }
     }
 
@@ -384,9 +376,9 @@ impl App {
 }
 
 /// Scroll the current match on screen with the least movement.
-fn reveal_search_match(tab: &mut Pane) -> bool {
-    let grid = tab.terminal.grid();
-    let Some(m) = tab.search.current_match_in(grid) else {
+fn reveal_search_match(terminal: &mut crate::term::Terminal, search: &SearchPanel) -> bool {
+    let grid = terminal.grid();
+    let Some(m) = search.current_match_in(grid) else {
         return false;
     };
     let Some(offset) = search::reveal_offset(
@@ -397,7 +389,7 @@ fn reveal_search_match(tab: &mut Pane) -> bool {
     ) else {
         return false;
     };
-    tab.terminal.scroll_to_offset(offset)
+    terminal.scroll_to_offset(offset)
 }
 
 #[cfg(test)]

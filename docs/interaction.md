@@ -1,10 +1,13 @@
 # Interaction and view state
 
 The pure models in [`search.rs`](../src/search.rs),
-[`selection.rs`](../src/selection.rs), [`links.rs`](../src/links.rs), and
+[`selection.rs`](../src/selection.rs), [`links/`](../src/links), and
 [`input.rs`](../src/input.rs) are separate from app dispatch and egui widgets.
-Per-tab state belongs to `Tab`; system clipboard access and window focus are
-shared app concerns.
+The input facade re-exports keyboard encoding, shortcut recognition, and mouse
+encoding from [`input/`](../src/input/). App-side mouse dispatch lives in
+[`app/mouse/`](../src/app/mouse/): hover/repaint policy, press routing, PTY
+reporting, local selection, and wheel handling. Per-tab state belongs to `Tab`; system
+clipboard access and window focus are shared app concerns.
 
 ## Keyboard and IME ownership
 
@@ -420,7 +423,7 @@ The app's explicit window-drag/zoom path accepts only empty chrome; painted
 tab/close/park/plus hit rects take precedence over geometric fallback, and a
 latched tab press cannot fall through to a native window move before its threshold.
 
-[`renderer/tabbar_ui.rs`](../src/renderer/tabbar_ui.rs) owns the widgets, clipped
+[`renderer/tabbar_ui/`](../src/renderer/tabbar_ui) owns the widgets, clipped
 hit rectangles, horizontal scroll position, and title-width cache. Tab, close,
 and park-widget IDs use the stable `Tab::id`, not an index or title. The grabbed
 tab follows the pointer horizontally and paints above neighbours, which shift to
@@ -446,7 +449,7 @@ scroll limit stops that source of wakeups. Pending strip presses also repaint on
 motion before egui has processed the press, so threshold crossing cannot be
 stranded by hover-motion coalescing.
 
-The returned drop action carries a stable source ID. [`app/tab.rs`](../src/app/tab.rs)
+The returned drop action carries a stable source ID. [`app/tab/`](../src/app/tab)
 moves the entire existing `Tab`, remaps the active index and PTY round-robin cursor,
 and marks the session dirty. It does not respawn/resize terminals, invalidate
 search or shaping caches, reset the shared drain allowance, or change the active
@@ -656,7 +659,7 @@ repaint. They do not measure GPU or idle cost; see [idle](idle.md).
 
 ## Tab-label source policy
 
-[`app/tab.rs`](../src/app/tab.rs) formats `$title`, `$command`, `$cwd`, and `$tab`
+[`app/tab/`](../src/app/tab) formats `$title`, `$command`, `$cwd`, and `$tab`
 with braced variables, literal `$$`, and single-pass substitution. Missing values
 expand empty; never strip literal separators to make a partial label look nicer.
 An empty render or no filled referenced variable falls back to `Tab N`.

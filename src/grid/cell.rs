@@ -289,6 +289,16 @@ pub struct Cursor {
     pub y: usize,
 }
 
+impl Cursor {
+    /// This position clamped inside a `cols` × `rows` grid.
+    pub(crate) fn clamped(self, cols: usize, rows: usize) -> Self {
+        Self {
+            x: self.x.min(cols.saturating_sub(1)),
+            y: self.y.min(rows.saturating_sub(1)),
+        }
+    }
+}
+
 /// DECSCUSR cursor shape (`CSI Ps SP q`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CursorShape {

@@ -423,10 +423,8 @@ impl App {
     /// Service due hover-delay / 1 Hz refresh deadlines from `about_to_wait`.
     pub(crate) fn service_tab_hover(&mut self, now: Instant) {
         if !self.tab_hover_allowed() {
-            if self.tab_hover.dismiss(false)
-                && let Some(w) = self.window.as_ref()
-            {
-                w.request_redraw();
+            if self.tab_hover.dismiss(false) {
+                self.request_redraw();
             }
             return;
         }
@@ -438,17 +436,15 @@ impl App {
             |anchor, sample, cpu| self.build_hover_card_view(anchor, sample, cpu),
         );
         self.tab_hover = hover;
-        if repaint && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if repaint {
+            self.request_redraw();
         }
     }
 
     /// Dismiss the hover card and request a redraw if it was visible.
     pub(crate) fn dismiss_tab_hover(&mut self, suppress_current: bool) {
-        if self.tab_hover.dismiss(suppress_current)
-            && let Some(w) = self.window.as_ref()
-        {
-            w.request_redraw();
+        if self.tab_hover.dismiss(suppress_current) {
+            self.request_redraw();
         }
     }
 
@@ -457,8 +453,8 @@ impl App {
         let mut hover = std::mem::take(&mut self.tab_hover);
         let repaint = hover.reconcile(|anchor| self.tab_hover_anchor_valid(anchor));
         self.tab_hover = hover;
-        if repaint && let Some(w) = self.window.as_ref() {
-            w.request_redraw();
+        if repaint {
+            self.request_redraw();
         }
     }
 

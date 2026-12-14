@@ -1,7 +1,7 @@
 //! Correctness and allocation bounds for the throughput paths, not timer gates.
 use super::*;
 use crate::perf_bench::allocation_counts;
-use vte::Perform;
+use vte::{Params, Perform};
 
 struct Scalar<'a>(&'a mut Terminal);
 impl Perform for Scalar<'_> {
