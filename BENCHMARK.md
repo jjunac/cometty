@@ -4,7 +4,7 @@ Measured 2026-12-14T18:05:30Z on Apple M3 Pro, macOS 26.7.3, AC Power; cometty r
 
 Display 120 Hz (max 120 fps), backing scale 2; font Menlo 14; window {'x': 80, 'y': 80, 'w': 1000, 'h': 700}; runs 1.
 
-Host-specific measurements; see docs/performance.md for what each number does and does not include. Medians; ranges are min-max across runs.
+Host-specific measurements; see docs/dev/performance.md for what each number does and does not include. Medians; ranges are min-max across runs.
 
 | Terminal | Version |
 |---|---|

@@ -8,7 +8,7 @@
 //! `ditto` and `open` exist only on macOS. Elsewhere those helpers return
 //! [`io::ErrorKind::Unsupported`]; they are never reached there, because
 //! `mode::resolve_mode` always yields notify-only. See
-//! `docs/update.md#jobs-and-the-staging-lock` and `#install-job`.
+//! `docs/dev/update.md#jobs-and-the-staging-lock` and `#install-job`.
 
 use std::fmt;
 use std::fs::{self, File, TryLockError};

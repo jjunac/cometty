@@ -1,5 +1,5 @@
 //! "What's new" after an upgrade: the embedded changelog, the rule for when
-//! to show it, and the last-seen version marker (`docs/usage.md#whats-new`).
+//! to show it, and the last-seen version marker (`docs/guide/sessions-and-updates.md#whats-new`).
 //!
 //! Everything except the marker I/O is pure. The changelog is
 //! `CHANGELOG.md`, compiled in, so the popup works offline and for every way

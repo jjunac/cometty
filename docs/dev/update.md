@@ -1,12 +1,12 @@
 # Updates
 
-Sources: [`update.rs`](../src/update.rs) and [`update/`](../src/update) (pure
+Sources: [`update.rs`](../../src/update.rs) and [`update/`](../../src/update) (pure
 helpers: `version`, `release`, `checksum`, `bundle`, `staging`, `mode`, `state`,
 `schedule`, `limits`; I/O: `http`, `worker`, `fsops`, `procs`),
-[`app/update.rs`](../src/app/update.rs), and
-[`renderer/update_ui.rs`](../src/renderer/update_ui.rs). Event-loop wiring is in
+[`app/update.rs`](../../src/app/update.rs), and
+[`renderer/update_ui.rs`](../../src/renderer/update_ui.rs). Event-loop wiring is in
 [architecture](architecture.md#update-workers); the setting is in
-[configuration](configuration.md#updates); release naming and the manual
+[configuration](../guide/configuration.md#updates); release naming and the manual
 checklist are in [development](development.md#reaching-the-updater-and-installer).
 
 Every launch with `[update] enabled` checks GitHub's latest published release.
@@ -114,7 +114,7 @@ jobs within one process and across instances. On a busy lock:
 
 ### Check job
 
-Generic over `F: Fetch` ([`worker.rs`](../src/update/worker.rs)). `RemoveOnDrop`
+Generic over `F: Fetch` ([`worker.rs`](../../src/update/worker.rs)). `RemoveOnDrop`
 guards make every failure or cancellation remove what the step created before
 `Failed` is emitted. A cancelled job emits nothing further.
 
@@ -195,10 +195,11 @@ to `Installing` and keeps the schedule suspended.
    its own pid. If there are any, it emits `InstallBlocked { others }` with
    nothing copied. The state returns to `Staged` with the blocked issue.
 3. Probes writability; a read-only folder is a failure with that reason.
-4. Removes a stale incoming sibling, runs `/usr/bin/ditto <staged>/Cometty.app
-   <parent>/.<name>.cometty-new`, and revalidates the copy without following
-   symlinks. `ditto` preserves the signature, modes, and xattrs, and works
-   across volumes, so the swap below is a rename on one volume.
+4. Removes a stale incoming sibling, runs
+   `/usr/bin/ditto <staged>/Cometty.app <parent>/.<name>.cometty-new`, and
+   revalidates the copy without following symlinks. `ditto` preserves the
+   signature, modes, and xattrs, and works across volumes, so the swap below is
+   a rename on one volume.
 5. Swaps the copy into place with `fsops::replace_bundle`:
    - `renamex_np(incoming, installed, RENAME_SWAP)`. The installed path never
      disappears, and the old bundle ends up at the incoming name.
@@ -230,7 +231,7 @@ The new version's housekeeping then deletes the previous bundle.
 
 ## State machine
 
-[`state.rs`](../src/update/state.rs) `transition`. Every pair not listed returns
+[`state.rs`](../../src/update/state.rs) `transition`. Every pair not listed returns
 `Err(Invalid)`, is logged at `debug`, and leaves the state unchanged.
 
 | From | Event | To |
@@ -263,7 +264,7 @@ Every failure is logged at `warn` and shown in the Updates settings status line.
 A failure after a newer release was found keeps that release, so the notice
 still announces it.
 
-Controller rules ([`app/update.rs`](../src/app/update.rs)):
+Controller rules ([`app/update.rs`](../../src/app/update.rs)):
 
 - **Stale messages.** Every message carries a job ID. Messages from a superseded
   or abandoned job are dropped.
@@ -395,8 +396,8 @@ Limits:
 
 ## HTTP limits
 
-[`limits.rs`](../src/update/limits.rs) holds the table, which a unit test
-asserts. [`http.rs`](../src/update/http.rs) turns it into one `ureq` agent per
+[`limits.rs`](../../src/update/limits.rs) holds the table, which a unit test
+asserts. [`http.rs`](../../src/update/http.rs) turns it into one `ureq` agent per
 kind. Dependencies are `ureq =3.5.2` (`default-features = false`, `rustls`
 feature: ring + webpki-roots), `serde_json =1.0.154`, and `sha2 =0.11.1`, all
 recorded in `Cargo.lock`.

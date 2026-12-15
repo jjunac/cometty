@@ -7,3 +7,6 @@ audit-report.html
 .kiro
 __pycache__/
 codiris-report.html
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

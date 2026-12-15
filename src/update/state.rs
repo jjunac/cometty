@@ -1,5 +1,5 @@
 //! The update state machine, its transitions, and the derived notice
-//! (`docs/update.md#state-machine`).
+//! (`docs/dev/update.md#state-machine`).
 
 pub(crate) use super::error::Failure;
 
@@ -132,7 +132,7 @@ impl Event {
 }
 
 /// Applies `e` to `s` following the transition table in
-/// `docs/update.md#state-machine`. Every pair not in the table returns
+/// `docs/dev/update.md#state-machine`. Every pair not in the table returns
 /// `Err(Invalid)`.
 pub(crate) fn transition(s: &UpdateState, e: &Event) -> Result<UpdateState, Invalid> {
     use Event as E;
@@ -182,7 +182,7 @@ pub(crate) fn transition(s: &UpdateState, e: &Event) -> Result<UpdateState, Inva
 // ---------------------------------------------------------------------------
 
 /// Shown with every staged update: replacing the bundle can reset the TCC
-/// grants macOS keyed to the old one (`docs/update.md#trust-model`).
+/// grants macOS keyed to the old one (`docs/dev/update.md#trust-model`).
 pub(crate) const PRIVACY_LINE: &str =
     "macOS may ask again for permissions you granted Cometty (for example Full Disk Access).";
 

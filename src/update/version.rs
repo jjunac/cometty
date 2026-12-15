@@ -1,5 +1,5 @@
 //! Release version parsing (plain `X.Y.Z`) and numeric ordering
-//! (`docs/update.md#check-job`).
+//! (`docs/dev/update.md#check-job`).
 
 use std::fmt;
 

@@ -1,5 +1,5 @@
 //! Updater mode resolution, the bundle's sibling names, and instance counting
-//! (`docs/update.md#mode-selection`, `#multiple-instances`).
+//! (`docs/dev/update.md#mode-selection`, `#multiple-instances`).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -34,7 +34,7 @@ pub(crate) enum Mode {
 
 /// Resolves the launch mode from path and environment facts only, checking
 /// `NotBundled`, `Translocated`, then `NoStagingDir`. Writability is probed
-/// later by the workers (see `docs/update.md#mode-selection`).
+/// later by the workers (see `docs/dev/update.md#mode-selection`).
 ///
 /// `bundled` is `platform::launched_from_app_bundle()`, so the updater and
 /// the login-shell default agree on what a bundle launch is. Non-macOS

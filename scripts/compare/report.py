@@ -98,7 +98,7 @@ def main(out):
     md.append("Display %s Hz (max %s fps), backing scale %s; font %s; window %s; runs %s.\n" % (
         d.get("mode_refresh_hz"), d.get("max_fps"), d.get("backing_scale"), meta.get("font"),
         meta.get("geometry"), meta.get("args", {}).get("runs")))
-    md.append("Host-specific measurements; see docs/performance.md for what each number does and "
+    md.append("Host-specific measurements; see docs/dev/performance.md for what each number does and "
               "does not include. Medians; ranges are min-max across runs.\n")
     md.append(table(["Terminal", "Version"], [[t, meta.get("versions", {}).get(t, "?")] for t in terms]))
 

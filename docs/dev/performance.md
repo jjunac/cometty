@@ -16,7 +16,7 @@ record font/host information when comparing layout results.
 bash scripts/bench-headless.sh
 ```
 
-[`scripts/bench-headless.sh`](../scripts/bench-headless.sh) runs default and quiet
+[`scripts/bench-headless.sh`](../../scripts/bench-headless.sh) runs default and quiet
 in-app logging in **separate processes**, with stderr logging and phase counters
 off. It creates `target/perf/<UTC timestamp>/` (or the directory passed as its
 first argument), refuses to overwrite an existing run, and saves:
@@ -107,7 +107,7 @@ For a display-backed run:
 COMETTY_PERF=1 cargo run --release --locked
 ```
 
-[`src/perf.rs`](../src/perf.rs) reports to stderr every ten seconds from a
+[`src/perf.rs`](../../src/perf.rs) reports to stderr every ten seconds from a
 dedicated `perf-report` thread, and once more at exit. The thread costs one
 process wakeup per report and never wakes the event loop, so a sleeping loop is
 observable too. Counters add no event-loop timer or log-ring feedback and are
@@ -196,7 +196,7 @@ Headless fake-backend frame tests cannot substitute for native verification.
 
 ## Display-backed profiling
 
-[`scripts/profile-macos.sh`](../scripts/profile-macos.sh) needs full Xcode, not
+[`scripts/profile-macos.sh`](../../scripts/profile-macos.sh) needs full Xcode, not
 only Command Line Tools, and must be run from the repository root on a machine
 with a display/GPU. Use separate traces and unique output paths:
 
@@ -229,7 +229,7 @@ for unbounded queues, forced polling, key-batching sleeps, or unexplained cache 
 
 ## Cross-terminal comparison (macOS)
 
-[`scripts/compare/`](../scripts/compare/) benchmarks the real GUI against
+[`scripts/compare/`](../../scripts/compare/) benchmarks the real GUI against
 Terminal.app, iTerm2, Ghostty, and kitty on one Mac. The procedure is fully scripted:
 
 ```sh
@@ -286,7 +286,7 @@ Results go to `target/compare/<UTC>/`:
 - `config/`: the exact configs used.
 - `meta.json`, `environment.txt`, `source.patch`, and copies of the scripts.
 
-The summary is also copied to [`BENCHMARK.md`](../BENCHMARK.md) at the repository root.
+The summary is also copied to [`BENCHMARK.md`](../../BENCHMARK.md) at the repository root.
 Its header records the date, host, power source and cometty revision. A run on
 battery power gets a warning. `--no-publish` leaves the copy untouched, so use it
 for smoke or partial runs.
@@ -295,7 +295,7 @@ These are host-specific measurements. They are not CI thresholds. Re-run on the 
 host when you compare revisions.
 
 Validation status: a single-run comparison across all five terminals and suites
-is recorded in [`BENCHMARK.md`](../BENCHMARK.md). A full multi-run comparison
+is recorded in [`BENCHMARK.md`](../../BENCHMARK.md). A full multi-run comparison
 has not been recorded yet.
 
 ### Diagnosing throughput, rather than ranking terminals
@@ -370,7 +370,7 @@ publishes or overwrites `BENCHMARK.md`.
 
 ### Idle probe (macOS)
 
-[`scripts/compare/idle-probe.py`](../scripts/compare/idle-probe.py) measures what
+[`scripts/compare/idle-probe.py`](../../scripts/compare/idle-probe.py) measures what
 an idle, or nearly idle, window costs:
 
 ```sh

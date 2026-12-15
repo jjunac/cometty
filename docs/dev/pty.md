@@ -1,9 +1,9 @@
 # PTY transport and lifecycle
 
-Sources: [`pty.rs`](../src/pty.rs), [`pty/input.rs`](../src/pty/input.rs),
-[`pty/unix.rs`](../src/pty/unix.rs),
-[`pty/lifecycle.rs`](../src/pty/lifecycle.rs), and
-[`app/pty_io.rs`](../src/app/pty_io.rs).
+Sources: [`pty.rs`](../../src/pty.rs), [`pty/input.rs`](../../src/pty/input.rs),
+[`pty/unix.rs`](../../src/pty/unix.rs),
+[`pty/lifecycle.rs`](../../src/pty/lifecycle.rs), and
+[`app/pty_io.rs`](../../src/app/pty_io.rs).
 
 ## Session ownership
 
@@ -27,7 +27,7 @@ same clamp as the terminal.
 Children get `TERM_PROGRAM=cometty` and `TERM_PROGRAM_VERSION=<crate version>`
 and never inherit the identity of the
 terminal that launched cometty (`TERM_SESSION_ID`, iTerm/kitty/WezTerm/tmux
-variables, …; see `INHERITED_TERMINAL_ENV` in [`pty.rs`](../src/pty.rs)).
+variables, …; see `INHERITED_TERMINAL_ENV` in [`pty.rs`](../../src/pty.rs)).
 Inherited, macOS zsh would run `/etc/zshrc_Apple_Terminal` and every tab would
 share the parent Terminal.app tab's session and history files.
 
@@ -51,7 +51,7 @@ remaps active/fair-order indices. Stable session IDs survive index shifts.
 
 ## Fair draining
 
-[`app/scheduling.rs`](../src/app/scheduling.rs) alternates active-tab service with
+[`app/scheduling.rs`](../../src/app/scheduling.rs) alternates active-tab service with
 a persistent round-robin cursor. One visit consumes at most one output chunk.
 The order survives deadline exhaustion, tab switches, and removals; restarting
 at tab zero or always at the active tab would allow starvation.
@@ -103,7 +103,7 @@ is equally unsafe. Admission in `pty/input.rs` is synchronous but nonblocking:
   clipboard-read replies instead go through ordinary non-bulk `write` and show
   an input notice if full rather than pausing output drain.)
 
-[`app/clipboard.rs`](../src/app/clipboard.rs) preflights source size plus framing,
+[`app/clipboard.rs`](../../src/app/clipboard.rs) preflights source size plus framing,
 then normalizes CR/LF and adds bracketed-paste markers in one byte-building pass.
 A paste is **one FIFO transaction**, written in 8 KiB chunks. Keys and replies
 may follow it, never interleave inside its bracket markers. Preflight cannot stop

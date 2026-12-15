@@ -1,12 +1,12 @@
 # Rendering
 
-Sources: [`renderer/mod.rs`](../src/renderer/mod.rs),
-[`text.rs`](../src/renderer/text.rs),
-[`background.rs`](../src/renderer/background.rs),
-[`blocks.rs`](../src/renderer/blocks.rs),
-[`overlay.rs`](../src/renderer/overlay.rs),
-[`tabbar_ui/`](../src/renderer/tabbar_ui),
-[`frame.rs`](../src/renderer/frame.rs), and the panel/notice widgets
+Sources: [`renderer/mod.rs`](../../src/renderer/mod.rs),
+[`text.rs`](../../src/renderer/text.rs),
+[`background.rs`](../../src/renderer/background.rs),
+[`blocks.rs`](../../src/renderer/blocks.rs),
+[`overlay.rs`](../../src/renderer/overlay.rs),
+[`tabbar_ui/`](../../src/renderer/tabbar_ui),
+[`frame.rs`](../../src/renderer/frame.rs), and the panel/notice widgets
 (`search_ui.rs`, `settings_ui.rs`, `theme_preview.rs`, `log_ui.rs`,
 `update_ui.rs`).
 
@@ -122,7 +122,7 @@ These limits do **not** bound live cell tails or final complex-text layout cost.
 
 Final shaping uses a small, documented local cosmic-text 0.19 patch (shared with
 glyphon), not a modified Cargo registry: see
-[`vendor/cosmic-text/PATCHES.md`](../vendor/cosmic-text/PATCHES.md). Repeated runs
+[`vendor/cosmic-text/PATCHES.md`](../../vendor/cosmic-text/PATCHES.md). Repeated runs
 reuse the advanced result, avoiding both fallback work and thrashing of the
 upstream six-entry harfrust plan cache. That opaque plan cache is not enlarged.
 The run cache has explicit **512-entry / 2 MiB** admission, charging vector

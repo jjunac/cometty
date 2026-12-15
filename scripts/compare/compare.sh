@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Benchmark cometty against other macOS terminals (see docs/performance.md).
+# Benchmark cometty against other macOS terminals (see docs/dev/performance.md).
 #
 # Usage:
 #   scripts/compare/compare.sh [--out DIR] [--no-build] [--cometty-app PATH] [compare.py options...]

@@ -1,6 +1,6 @@
 # Changelog
 
-Release notes for every Cometty version, newest first. `scripts/release.py` adds each entry in the release commit, and the app embeds this file to show what changed after an upgrade (`docs/usage.md#whats-new`).
+Release notes for every Cometty version, newest first. `scripts/release.py` adds each entry in the release commit, and the app embeds this file to show what changed after an upgrade (`docs/guide/sessions-and-updates.md#whats-new`).
 
 ## 0.4.0 - 2026-12-02
 

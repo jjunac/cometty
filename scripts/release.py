@@ -1414,7 +1414,7 @@ CHANGELOG_HEADER = (
     "Release notes for every Cometty version, newest first. "
     "`scripts/release.py` adds each entry in the release commit, and the app "
     "embeds this file to show what changed after an upgrade "
-    "(`docs/usage.md#whats-new`).\n"
+    "(`docs/guide/sessions-and-updates.md#whats-new`).\n"
 )
 CHANGELOG_ENTRY_RE = re.compile(
     r"^## (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) - (\d{4}-\d{2}-\d{2})[ \t]*$",

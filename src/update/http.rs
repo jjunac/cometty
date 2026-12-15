@@ -5,7 +5,7 @@
 //! is the real implementation: it translates the [`limits`] table into one
 //! `ureq::Agent` per request kind, built on first use and dropped with the
 //! fetcher when the job ends, so no pooled connection outlives a job. See
-//! `docs/update.md#http-limits`.
+//! `docs/dev/update.md#http-limits`.
 use std::cell::OnceCell;
 use std::io::{self, Read};
 

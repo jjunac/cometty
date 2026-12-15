@@ -7,7 +7,7 @@
 //!   enum (`ALL`, `title`) plus typed `visit_section`/`visit_sections`.
 //!
 //! The generated code names `crate::settings_meta`, so these derives are
-//! only meant for the `cometty` crate. See `docs/architecture.md`.
+//! only meant for the `cometty` crate. See `docs/dev/architecture.md`.
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};

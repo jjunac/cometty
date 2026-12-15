@@ -29,12 +29,12 @@ from a single host.
 | Config saver, shared | One write + one replaceable pending snapshot + one result | User-configured string sizes, shutdown filesystem wait |
 | Session saver, shared | One write/removal + one replaceable pending action; quit dumps capped at 64 MiB/tab and streamed in 64 KiB chunks on replay | Transient quit-time dump encoding on UI thread |
 
-Sources: [`grid/history.rs`](../src/grid/history.rs),
-[`grid/history/storage.rs`](../src/grid/history/storage.rs),
-[`grid/link.rs`](../src/grid/link.rs),
-[`term/parser.rs`](../src/term/parser.rs), [`pty/input.rs`](../src/pty/input.rs),
-[`logbuf.rs`](../src/logbuf.rs), and
-[`renderer/text.rs`](../src/renderer/text.rs).
+Sources: [`grid/history.rs`](../../src/grid/history.rs),
+[`grid/history/storage.rs`](../../src/grid/history/storage.rs),
+[`grid/link.rs`](../../src/grid/link.rs),
+[`term/parser.rs`](../../src/term/parser.rs), [`pty/input.rs`](../../src/pty/input.rs),
+[`logbuf.rs`](../../src/logbuf.rs), and
+[`renderer/text.rs`](../../src/renderer/text.rs).
 
 History accounting uses retained **capacities**, not just populated lengths.
 Partially expired/popped compact chunks stay fully charged; reusable pools also

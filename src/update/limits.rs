@@ -1,6 +1,6 @@
 //! Request kinds, size/time limits, and the capped body copy loop.
 //!
-//! The limits table is the HTTP contract (`docs/update.md#http-limits`);
+//! The limits table is the HTTP contract (`docs/dev/update.md#http-limits`);
 //! `http.rs` only translates it into agent configuration, so it stays pure
 //! and testable.
 
@@ -46,7 +46,7 @@ pub(crate) struct Limits {
     pub body_cap: u64,
 }
 
-/// The `docs/update.md#http-limits` table (asserted by a unit test).
+/// The `docs/dev/update.md#http-limits` table (asserted by a unit test).
 pub(crate) const fn limits(kind: RequestKind) -> Limits {
     match kind {
         RequestKind::Feed => Limits {

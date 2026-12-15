@@ -3,7 +3,7 @@
 //! Jobs mirror `Startup::spawn_worker`: a named thread with a drop guard armed
 //! inside it that announces return or panic. Unlike PTY workers they have no
 //! supervisor and are never joined; the `JoinHandle` is dropped so the process
-//! can exit while a job is still running (`docs/update.md#jobs-and-the-staging-lock`).
+//! can exit while a job is still running (`docs/dev/update.md#jobs-and-the-staging-lock`).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -180,7 +180,7 @@ fn cancel_point(ctx: &JobCtx) -> Result<(), Stop> {
     }
 }
 
-/// Runs the check job (`docs/update.md#check-job`) and reports its outcome
+/// Runs the check job (`docs/dev/update.md#check-job`) and reports its outcome
 /// through `ctx`. Every step that fails or is cancelled has removed the files
 /// it created by the time `Failed` is emitted; a cancelled job emits nothing
 /// further.
@@ -641,7 +641,7 @@ pub(crate) fn spawn_housekeeping(params: HousekeepingParams) -> io::Result<()> {
     Ok(())
 }
 
-/// Runs the housekeeping job (`docs/update.md#housekeeping-job`): prune the
+/// Runs the housekeeping job (`docs/dev/update.md#housekeeping-job`): prune the
 /// staging directory and remove the previous install's sibling bundles. A
 /// missing staging directory or a busy lock skips the whole job, and nothing
 /// is created.
@@ -738,7 +738,7 @@ enum Installed {
     Blocked { others: usize },
 }
 
-/// Runs the install job (`docs/update.md#install-job`): revalidate the staged
+/// Runs the install job (`docs/dev/update.md#install-job`): revalidate the staged
 /// bundle, count other instances, copy it next to the installed bundle, and
 /// swap the two. `list_processes` returns every readable `(pid, executable)`
 /// pair ([`procs::executables`] outside tests).

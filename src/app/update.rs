@@ -7,7 +7,7 @@
 //! [`WorkerMsg`]s tagged with a job id. The pure methods here
 //! ([`UpdateController::apply_event`], [`UpdateController::accept`],
 //! [`UpdateController::deadline`]) are testable without a window or event
-//! loop. See `docs/update.md#state-machine`.
+//! loop. See `docs/dev/update.md#state-machine`.
 
 use std::io;
 use std::path::{Path, PathBuf};

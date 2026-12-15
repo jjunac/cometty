@@ -1,5 +1,5 @@
 //! Check scheduling: launch delay, daily interval, and sleep-aware due checks
-//! (`docs/update.md#state-machine`).
+//! (`docs/dev/update.md#state-machine`).
 //!
 //! The [`Scheduler`] is pure: every operation takes the current `Instant` and
 //! `SystemTime` from its caller, so it reads no clock and is testable offline.

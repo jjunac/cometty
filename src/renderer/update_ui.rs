@@ -5,7 +5,7 @@
 //! click back to the app, plus the painted rects for pointer routing.
 //! Every control uses the non-focusable `Sense::CLICK`, and the labels are
 //! not selectable, so the notice never takes egui keyboard focus or IME
-//! from the terminal. The notice table is in `docs/update.md#state-machine`.
+//! from the terminal. The notice table is in `docs/dev/update.md#state-machine`.
 
 use crate::config::ScrollbarConfig;
 use crate::theme::Theme;

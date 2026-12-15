@@ -14,7 +14,7 @@ use crate::selection::{CellPos, SelectMode, Selection};
 
 use super::App;
 
-pub(crate) const DOCS_URL: &str = "https://github.com/jjunac/cometty/blob/main/docs/usage.md";
+pub(crate) const DOCS_URL: &str = "https://github.com/jjunac/cometty/blob/main/docs/guide/index.md";
 pub(crate) const RELEASES_URL: &str = "https://github.com/jjunac/cometty/releases";
 pub(crate) const ISSUES_URL: &str = "https://github.com/jjunac/cometty/issues/new";
 

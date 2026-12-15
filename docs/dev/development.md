@@ -2,15 +2,15 @@
 
 cometty is an edition-2024 Rust binary. Use a current stable toolchain with
 Clippy and rustfmt. Dependencies/features are declared in
-[`Cargo.toml`](../Cargo.toml) and resolved in [`Cargo.lock`](../Cargo.lock).
+[`Cargo.toml`](../../Cargo.toml) and resolved in [`Cargo.lock`](../../Cargo.lock).
 
 The executable is the default Cargo workspace member at the repository root.
-First-party support crates live in [`libs/`](../libs), currently
-[`cometty-macros`](../libs/cometty-macros). Third-party patches live in
-[`vendor/`](../vendor) and are not workspace members.
+First-party support crates live in [`libs/`](../../libs), currently
+[`cometty-macros`](../../libs/cometty-macros). Third-party patches live in
+[`vendor/`](../../vendor) and are not workspace members.
 
 Start with the [architecture](architecture.md); consult
-[AGENTS.md](../AGENTS.md) for the short repository working rules.
+[AGENTS.md](../../AGENTS.md) for the short repository working rules.
 
 ## Build requirements
 
@@ -35,7 +35,7 @@ For automated headless verification prefer the commands below.
 
 ## Releasing
 
-`make release` runs [`scripts/release.py`](../scripts/release.py) and turns the
+`make release` runs [`scripts/release.py`](../../scripts/release.py) and turns the
 current branch into a published release, in numbered steps:
 
 - checks that HEAD is on the default branch (`main`, unless
@@ -70,9 +70,9 @@ current branch into a published release, in numbered steps:
 - writes the version to `Cargo.toml` and refreshes `Cargo.lock` offline via
   `cargo update --workspace --offline`,
 - adds the finalized notes (including any `e` edit) to the top of
-  [`CHANGELOG.md`](../CHANGELOG.md) as `## X.Y.Z - YYYY-MM-DD`, refusing a
+  [`CHANGELOG.md`](../../CHANGELOG.md) as `## X.Y.Z - YYYY-MM-DD`, refusing a
   version that already has an entry. The app embeds this file at compile time
-  for its [What's new](usage.md#whats-new) window, so the entry must be part of
+  for its [What's new](../guide/sessions-and-updates.md#whats-new) window, so the entry must be part of
   the release commit, which the tagged CI build compiles. A failed release
   restores the file (or removes it if the release created it),
 - runs `make verify` (`RELEASE_SKIP_VERIFY=1` skips it),
@@ -94,9 +94,9 @@ rebuilds the whole file from the canonical `vX.Y.Z` tags (annotated tag notes,
 else notes generated offline from the commits since the previous tag). It was
 used once to backfill the file; rerun it only to repair history, and review the
 diff, because it overwrites hand edits.
-Pushing the tag triggers [`release.yml`](../.github/workflows/release.yml),
+Pushing the tag triggers [`release.yml`](../../.github/workflows/release.yml),
 which runs on a single `macos-latest` runner: it checks the tag against
-`Cargo.toml`, runs the shared [`verify`](../.github/actions/verify/action.yml)
+`Cargo.toml`, runs the shared [`verify`](../../.github/actions/verify/action.yml)
 composite action (avoiding a duplicate `ci.yml` run for `chore: release v*`
 commits), builds both `aarch64` and `x86_64` release binaries in one
 multi-target `cargo build` invocation, packages and verifies the universal
@@ -107,7 +107,7 @@ colored on a terminal unless `NO_COLOR` is set.
 
 ### Reaching the updater and installer
 
-Both the in-app [updater](update.md) and [`install.sh`](../install.sh) read only
+Both the in-app [updater](update.md) and [`install.sh`](../../install.sh) read only
 GitHub's latest published release, and skip drafts and prereleases. Because
 `release.yml` publishes directly once all assets are uploaded (`gh release
 create` uploads into a temporary draft before publishing), every installed copy
@@ -179,14 +179,14 @@ release; macOS only):
 
 ## Packaging a macOS release
 
-[`scripts/bundle-macos.sh`](../scripts/bundle-macos.sh) builds a universal
+[`scripts/bundle-macos.sh`](../../scripts/bundle-macos.sh) builds a universal
 (Apple Silicon + Intel) binary in a single multi-target `cargo build`
 invocation (or `--arch arm64|x86_64`, via `BUNDLE_ARCH`), assembles
 `dist/Cometty.app` from
-[`packaging/macos/Info.plist`](../packaging/macos/Info.plist), signs it ad-hoc
+[`packaging/macos/Info.plist`](../../packaging/macos/Info.plist), signs it ad-hoc
 by default, and writes `Cometty-<version>-macos-<arch>.zip` plus a SHA-256
 file. Pass `--no-build` to package already-compiled binaries under
-`CARGO_TARGET_DIR` (used by [`release.yml`](../.github/workflows/release.yml)
+`CARGO_TARGET_DIR` (used by [`release.yml`](../../.github/workflows/release.yml)
 after building `aarch64` and `x86_64` in one multi-target Cargo call). Pass
 `--identity "Developer ID Application: ..."` and `--notary-profile NAME` (or
 `CODESIGN_IDENTITY` / `NOTARY_PROFILE`, plus `BUNDLE_VERSION` for
@@ -194,17 +194,52 @@ after building `aarch64` and `x86_64` in one multi-target Cargo call). Pass
 once with
 `xcrun notarytool store-credentials NAME --apple-id ... --team-id ...`. The
 script reads the version from `Cargo.toml`, so run `make release` before
-building a bundle for a tag. [`release.yml`](../.github/workflows/release.yml)
+building a bundle for a tag. [`release.yml`](../../.github/workflows/release.yml)
 runs the same script on `v*` tags and publishes the GitHub release directly.
 
-The bundle ships a layered [`Assets.car`](../assets/Assets.car) for the native
-macOS 26+ icon and [`AppIcon.icns`](../assets/AppIcon.icns) for earlier releases.
-To update the artwork, open [`assets/AppIcon.icon`](../assets/AppIcon.icon) in
+The bundle ships a layered [`Assets.car`](../../assets/Assets.car) for the native
+macOS 26+ icon and [`AppIcon.icns`](../../assets/AppIcon.icns) for earlier releases.
+To update the artwork, open [`assets/AppIcon.icon`](../../assets/AppIcon.icon) in
 Icon Composer, then run `./scripts/build-icons.sh` with Xcode selected (the
 current assets were generated with Xcode 27.2). Commit both generated bundle
 resources and `assets/icon-128.png`, the fallback rendition embedded for
 unbundled runs. Packaging uses these checked-in assets. Keep
 `LSMinimumSystemVersion` in the plist and the macOS floor in the README in sync.
+
+## Recording the landing-page demo
+
+[`scripts/capture_demo.py`](../../scripts/capture_demo.py) (`make capture-demo`)
+records a deterministic tour of the real cometty window and encodes
+`docs/public/demo/cometty-demo.gif`, which the VitePress home page renders on
+the right side of the hero through the custom theme's `home-hero-image` slot
+(`docs/.vitepress/theme/DemoFigure.vue`). The default `hero.image` is sized for
+a logo, so the demo uses the slot with custom sizing instead.
+
+The capture launches the release binary (`target/release/cometty`; `--no-build`
+skips the build) with a throwaway `HOME`, config, and XDG state directory. Its
+confined config fixes Tokyo Night, 15 pt monospace, a 960x640 window, no cursor
+blink, no session restore, no updates, no tab tooltips and `confirm_close =
+"never"`. Every pane or tab runs [`scripts/demo/session.sh`](../../scripts/demo/session.sh),
+which claims the next scene from a lock-protected counter in that state directory
+and paints that scene after emitting OSC 2 titles and OSC 133 marks. The script
+then waits for readiness markers while driving a fixed keystroke timeline:
+split right (`Cmd+D`), new tab (`Cmd+T`), search (`Cmd+F`), type `cometty`,
+Enter, Esc, and back to tab 1 (`Cmd+1`). It records the placed window region
+with `screencapture -v -V ... -R`, trims the raw movie to the measured end of
+the interaction, and converts it at 12 fps / 1100 px wide with ffmpeg's
+difference-aware palettegen/paletteuse to keep the GIF small. The raw movie
+stays under `target/demo/` only with `--keep-raw`; the temporary home and
+cometty process are cleaned up on exit.
+
+Requirements: macOS with a live display/GPU, `ffmpeg`, `swiftc` (the script
+compiles the existing `scripts/compare/termlat.swift` helper for window lookup,
+placement, activation, and permission checks), and **Accessibility + Screen
+Recording** permission for the host terminal (System Settings > Privacy &
+Security; restart the terminal after granting). This is a manual,
+display-backed capture aid like the GUI checks above — it cannot run in CI or
+headless tests. Regenerate and commit the GIF after user-visible UI changes.
+`scripts/test_capture_demo.py` covers the script's pure helpers, shell syntax,
+and that the three scenes stay narrow enough for the split-pane layout.
 
 ## Routine checks
 
@@ -228,13 +263,13 @@ cross-terminal comparison, the idle probe, opt-in probes, profiling, bundling,
 and locked dependency inventories. Those preserve
 the commands and limitations documented here and in [performance](performance.md).
 
-[CI](../.github/workflows/ci.yml) runs a single `verify` job on `macos-latest`
+[CI](../../.github/workflows/ci.yml) runs a single `verify` job on `macos-latest`
 for `main` pushes and pull requests (cancelling superseded PR runs, skipping
 docs/asset-only commits via `paths-ignore` for `**/*.md`, `docs/**`, `logo.svg`,
 and `.gitignore`, and skipping `chore: release v*` pushes,
-which [`release.yml`](../.github/workflows/release.yml) verifies itself).
+which [`release.yml`](../../.github/workflows/release.yml) verifies itself).
 Both workflows invoke the shared
-[`verify`](../.github/actions/verify/action.yml) composite action
+[`verify`](../../.github/actions/verify/action.yml) composite action
 (`cargo fmt --all --check`, `sh -n install.sh`,
 `python3 -B -m unittest discover -s scripts -p 'test_*.py'`,
 `cargo clippy --locked --workspace --all-targets -- -D warnings`, and
@@ -341,16 +376,19 @@ cargo tree --locked -e features -i cosmic-text
 
 In this configuration vte's `std` raw-OSC vector needs the application guard,
 cosmic-text's `shape-run-cache` feature is enabled through the local patch in
-[`vendor/cosmic-text`](../vendor/cosmic-text/PATCHES.md) (with explicit
+[`vendor/cosmic-text`](../../vendor/cosmic-text/PATCHES.md) (with explicit
 512-entry / 2 MiB admission), and glyphon preparation
 uses uncached Swash rasterization with its own atlas. Do not diagnose unbounded
 caches merely from a dependency type that the actual call path does not populate.
 Revalidate these assumptions on upgrades, especially atlas `trim`/pinning,
 wgpu staging submission, and egui texture destruction semantics.
 
-Keep documentation by subsystem: update the relevant reference when behavior or
-limits change. Keep the root README concise for installation and everyday use,
-put detailed user workflows in [usage](usage.md) and config keys in
-[configuration](configuration.md), and put build/contributor guidance, source
-maps, sequence internals, profiling, tests, and agent rules in
-[CONTRIBUTING.md](../CONTRIBUTING.md), here, or in `AGENTS.md`.
+Keep documentation by subsystem: update the relevant reference in `docs/dev/`
+when technical architecture or limits change, and update the user documentation
+in `docs/guide/` whenever user-visible behavior, workflows, shortcuts, or
+config keys change. Keep the root README concise for installation and everyday
+use, put detailed user workflows in the [User Guide](../guide/index.md) and
+config keys in [Configuration](../guide/configuration.md), and put
+build/contributor guidance, source maps, sequence internals, profiling, tests,
+and agent rules in [CONTRIBUTING.md](../../CONTRIBUTING.md), here, or in
+`AGENTS.md`.

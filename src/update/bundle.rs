@@ -3,7 +3,7 @@
 //! [`BundleFacts`] is a pure description of an extraction directory, gathered
 //! by `fsops::gather_facts` without following symlinks. [`validate_bundle`]
 //! only inspects those facts, so it never touches the filesystem. The rules
-//! are listed in `docs/update.md#check-job`.
+//! are listed in `docs/dev/update.md#check-job`.
 
 use crate::update::version::{Version, parse_plain};
 
@@ -61,7 +61,7 @@ pub(crate) enum BundleError {
     Version { found: Option<String> },
 }
 
-/// Checks the `docs/update.md#check-job` bundle rules against `f` for the
+/// Checks the `docs/dev/update.md#check-job` bundle rules against `f` for the
 /// release `expected`.
 ///
 /// Checks run in a fixed order (layout, executable, plist), so the error

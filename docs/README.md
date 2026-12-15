@@ -1,46 +1,38 @@
 # Documentation
 
-The root [README](../README.md) is the quick overview for people installing and
-using cometty. This directory contains the user guide, the configuration
-reference, and the technical documentation for maintaining it.
+The root [README](../README.md) is the quick overview for installing and using **cometty**. This directory powers the VitePress documentation site and is split into two sections:
 
-## Using cometty
+- **[User Documentation (`docs/guide/`)](guide/index.md)** — installation, everyday workflows, tabs & split panes, shell integration, shortcuts, full configuration reference, and troubleshooting.
+- **[Developer Documentation (`docs/dev/`)](dev/index.md)** — architecture, subsystem invariants, verification gates, memory budgets, and performance diagnostics.
 
-- [User Guide](usage.md) — installation options, tabs and background sessions,
-  search, links, session restore, automatic updates and the post-upgrade
-  What's new window, safety defaults, and known limitations.
-- [Configuration](configuration.md) — file location, defaults, shortcuts, themes,
-  tab labels, clipboard permissions, and logging options.
+## User Documentation (`docs/guide/`)
 
-## Developing cometty
+- [Welcome & Overview](guide/index.md)
+- [Installation & Launching](guide/installation.md)
+- [Tabs, Background Tabs & Split Panes](guide/tabs-and-panes.md)
+- [Scrollback, Search & Clickable Links](guide/search-and-links.md)
+- [Shell Integration (`OSC 133`, `OSC 7`, `OSC 7501`)](guide/shell-integration.md)
+- [Themes, Fonts & Appearance](guide/themes-and-appearance.md)
+- [Sessions, Updates & What's New](guide/sessions-and-updates.md)
+- [Keyboard & Mouse Shortcuts](guide/shortcuts.md)
+- [Configuration Reference](guide/configuration.md)
+- [Logs, Safety & Troubleshooting](guide/troubleshooting.md)
 
-Start with [CONTRIBUTING.md](../CONTRIBUTING.md) for build setup and check
-commands.
+## Developer Documentation (`docs/dev/`)
+
+Start with [CONTRIBUTING.md](../CONTRIBUTING.md) for build setup and check commands, and [docs/dev/index.md](dev/index.md) for the full developer overview.
 
 | Document | Read it when working on… |
 | --- | --- |
-| [Development](development.md) | Building, CI checks, test coverage, or manual verification |
-| [Architecture](architecture.md) | Ownership, event flow, scheduling, settings persistence, or logging |
-| [Terminal model](terminal.md) | Parsing, Unicode cells, row identity, scrollback, or resize semantics |
-| [PTY transport and lifecycle](pty.md) | Backpressure, input admission, fair draining, or process shutdown |
-| [Rendering](rendering.md) | Shaping, cache invalidation, pixel geometry, or GPU resource lifetimes |
-| [Interaction](interaction.md) | Keyboard/IME focus, search, selection, links, or tab labels |
-| [Memory](memory.md) | Storage budgets, retained capacity, known gaps, or memory diagnostics |
-| [Performance](performance.md) | Release benchmarks, phase counters, profiling, or interpreting results |
-| [Idle CPU and energy](idle.md) | Idle wakeups, frame sources, per-frame costs, the reduction plan, and shipped fixes |
-| [Updates](update.md) | Release checks, download verification, staging, the in-place install, or the trust model |
-| [Throughput fixes and diagnosis](throughput.md) | Shipped fixes, same-host validation, remaining limits, and the preserved investigation baseline |
+| [Development](dev/development.md) | Building, CI checks, test coverage, manual verification, or releasing |
+| [Architecture](dev/architecture.md) | Ownership, event flow, scheduling, settings persistence, session restore, or logging |
+| [Terminal model](dev/terminal.md) | Parsing, Unicode cells, row identity, scrollback, resize reflow, `OSC 133`, or `OSC 7501` |
+| [PTY transport and lifecycle](dev/pty.md) | Backpressure, input admission, fair draining, or process shutdown |
+| [Rendering](dev/rendering.md) | Shaping, cache invalidation, pixel geometry, split panes, or GPU resource lifetimes |
+| [Interaction](dev/interaction.md) | Keyboard/IME focus, search, selection, links, tab labels, or close confirmation |
+| [Updates](dev/update.md) | Release checks, download verification, staging, the in-place install, or the trust model |
+| [Memory](dev/memory.md) | Storage budgets, retained capacity, known gaps, or memory diagnostics |
+| [Performance](dev/performance.md) | Release benchmarks, phase counters, profiling, or interpreting results |
+| [Idle CPU and energy](dev/idle.md) | Idle wakeups, frame sources, per-frame costs, the reduction plan, and shipped fixes |
+| [Throughput fixes and diagnosis](dev/throughput.md) | Shipped fixes, same-host validation, remaining limits, and the preserved investigation baseline |
 | [Roadmap](../ROADMAP.md) | Planned features and proposed designs (not yet implemented) |
-
-## Keeping these documents useful
-
-These pages describe the current implementation, its rationale, and its
-invariants—not a chronological optimization diary. Source files and tests are
-linked by path rather than changeable line numbers. Update the relevant page
-when a decision, limit, cache key, or lifecycle changes; keep proposed work
-explicitly separate from implemented behavior.
-
-Historical studies and before/after timing tables are not current guarantees.
-Use Git history for that investigation record and the committed harness for new
-measurements. Benchmark artifacts under `target/` are disposable, not prerequisites
-for understanding or validating the design.

@@ -100,8 +100,8 @@ command -v ditto >/dev/null 2>&1 || die "ditto not found"
 command -v codesign >/dev/null 2>&1 || die "codesign not found"
 
 [[ -f "$PLIST_TEMPLATE" ]] || die "missing $PLIST_TEMPLATE"
-[[ -f "$ICON" ]] || die "missing $ICON (see docs/development.md#packaging-a-macos-release)"
-[[ -f "$ICON_CATALOG" ]] || die "missing $ICON_CATALOG (see docs/development.md#packaging-a-macos-release)"
+[[ -f "$ICON" ]] || die "missing $ICON (see docs/dev/development.md#packaging-a-macos-release)"
+[[ -f "$ICON_CATALOG" ]] || die "missing $ICON_CATALOG (see docs/dev/development.md#packaging-a-macos-release)"
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
 [[ -n "$VERSION" ]] || die "could not read the package version from Cargo.toml"

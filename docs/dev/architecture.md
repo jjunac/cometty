@@ -34,24 +34,24 @@ This distinction matters when diagnosing memory or invalidating shared caches.
 
 | Source | Responsibility |
 | --- | --- |
-| [`main.rs`](../src/main.rs) | CLI, startup, winit `ApplicationHandler`, event-loop deadlines, final shutdown |
-| [`app/mod.rs`](../src/app/mod.rs) | App state, cross-subsystem settings application, save/result servicing |
-| [`app/tab/`](../src/app/tab), [`app/tab_hover.rs`](../src/app/tab_hover.rs), [`app/confirm.rs`](../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, hover-card state & process sampling, close-confirmation policy/reconciliation, title facts, selection rebasing |
-| [`session.rs`](../src/session.rs), [`app/session.rs`](../src/app/session.rs) | Session snapshot format/validation; snapshot, restore, and exit decision |
-| [`panes.rs`](../src/panes.rs), [`app/panes.rs`](../src/app/panes.rs) | Split tree, layout, navigation, resize, zoom (pure); pane geometry, commands, hit-testing, divider drag; see [interaction](interaction.md#split-panes) |
-| [`app/keyboard.rs`](../src/app/keyboard.rs), [`app/mouse/`](../src/app/mouse/) | Input dispatch, local shortcuts/selection, terminal reporting; mouse handling splits into hover, press routing, reporting, selection and wheel modules |
-| [`app/pty_io.rs`](../src/app/pty_io.rs), [`app/scheduling.rs`](../src/app/scheduling.rs) | Output drain, fair shared budget, resize, visual wake decisions |
-| [`app/redraw.rs`](../src/app/redraw.rs) | Snapshot/highlight gathering, render call, returned UI actions |
-| [`term.rs`](../src/term.rs), [`grid/`](../src/grid), [`progstatus.rs`](../src/progstatus.rs) | Escape interpretation, terminal storage, and OSC 7501 program status; see [terminal model](terminal.md) |
-| [`pty.rs`](../src/pty.rs), [`pty/`](../src/pty) | Transport and child/worker lifecycle; see [PTY design](pty.md) |
-| [`renderer/`](../src/renderer) | wgpu submission, glyphon/cosmic-text, egui chrome; see [rendering](rendering.md) |
-| [`input.rs`](../src/input.rs), [`search.rs`](../src/search.rs), [`selection.rs`](../src/selection.rs), [`links/`](../src/links) | Key/mouse encoding, matching, coordinate mapping, selection extraction, URI validation |
-| [`config.rs`](../src/config.rs), [`theme.rs`](../src/theme.rs) | Typed settings/defaults and resolved colors |
-| [`update.rs`](../src/update.rs), [`update/`](../src/update), [`app/update.rs`](../src/app/update.rs), [`renderer/update_ui.rs`](../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
-| [`whatsnew.rs`](../src/whatsnew.rs), [`app/whatsnew.rs`](../src/app/whatsnew.rs), [`renderer/whatsnew_ui.rs`](../src/renderer/whatsnew_ui.rs) | Embedded `CHANGELOG.md`, the show/record rule and last-seen marker, and the post-upgrade window; see [What's new](#whats-new-after-an-upgrade) |
-| [`logbuf.rs`](../src/logbuf.rs), [`logging.rs`](../src/logging.rs), [`perf.rs`](../src/perf.rs) | Bounded logs and opt-in aggregate diagnostics |
-| [`tabbar.rs`](../src/tabbar.rs), [`scrollbar.rs`](../src/scrollbar.rs), [`pane_icon.rs`](../src/pane_icon.rs) | Testable chrome geometry and animation decisions; shared pane-layout menu glyphs |
-| [`procinfo.rs`](../src/procinfo.rs), [`app/menu.rs`](../src/app/menu.rs), [`menu.rs`](../src/menu.rs), [`icon.rs`](../src/icon.rs), [`platform.rs`](../src/platform.rs), [`platform/titlebar.rs`](../src/platform/titlebar.rs), [`platform/terminate.rs`](../src/platform/terminate.rs) | Best-effort OS integration, macOS menu bar model/adapter, launch-context detection, app-owned macOS titlebar gestures, and Dock/Cmd+Tab termination guard |
+| [`main.rs`](../../src/main.rs) | CLI, startup, winit `ApplicationHandler`, event-loop deadlines, final shutdown |
+| [`app/mod.rs`](../../src/app/mod.rs) | App state, cross-subsystem settings application, save/result servicing |
+| [`app/tab/`](../../src/app/tab), [`app/tab_hover.rs`](../../src/app/tab_hover.rs), [`app/confirm.rs`](../../src/app/confirm.rs) | Tab ownership, spawn/switch/close/reorder, hover-card state & process sampling, close-confirmation policy/reconciliation, title facts, selection rebasing |
+| [`session.rs`](../../src/session.rs), [`app/session.rs`](../../src/app/session.rs) | Session snapshot format/validation; snapshot, restore, and exit decision |
+| [`panes.rs`](../../src/panes.rs), [`app/panes.rs`](../../src/app/panes.rs) | Split tree, layout, navigation, resize, zoom (pure); pane geometry, commands, hit-testing, divider drag; see [interaction](interaction.md#split-panes) |
+| [`app/keyboard.rs`](../../src/app/keyboard.rs), [`app/mouse/`](../../src/app/mouse/) | Input dispatch, local shortcuts/selection, terminal reporting; mouse handling splits into hover, press routing, reporting, selection and wheel modules |
+| [`app/pty_io.rs`](../../src/app/pty_io.rs), [`app/scheduling.rs`](../../src/app/scheduling.rs) | Output drain, fair shared budget, resize, visual wake decisions |
+| [`app/redraw.rs`](../../src/app/redraw.rs) | Snapshot/highlight gathering, render call, returned UI actions |
+| [`term.rs`](../../src/term.rs), [`grid/`](../../src/grid), [`progstatus.rs`](../../src/progstatus.rs) | Escape interpretation, terminal storage, and OSC 7501 program status; see [terminal model](terminal.md) |
+| [`pty.rs`](../../src/pty.rs), [`pty/`](../../src/pty) | Transport and child/worker lifecycle; see [PTY design](pty.md) |
+| [`renderer/`](../../src/renderer) | wgpu submission, glyphon/cosmic-text, egui chrome; see [rendering](rendering.md) |
+| [`input.rs`](../../src/input.rs), [`search.rs`](../../src/search.rs), [`selection.rs`](../../src/selection.rs), [`links/`](../../src/links) | Key/mouse encoding, matching, coordinate mapping, selection extraction, URI validation |
+| [`config.rs`](../../src/config.rs), [`theme.rs`](../../src/theme.rs) | Typed settings/defaults and resolved colors |
+| [`update.rs`](../../src/update.rs), [`update/`](../../src/update), [`app/update.rs`](../../src/app/update.rs), [`renderer/update_ui.rs`](../../src/renderer/update_ui.rs) | Release checks, staging, the in-place install, and the update notice; see [updates](update.md) |
+| [`whatsnew.rs`](../../src/whatsnew.rs), [`app/whatsnew.rs`](../../src/app/whatsnew.rs), [`renderer/whatsnew_ui.rs`](../../src/renderer/whatsnew_ui.rs) | Embedded `CHANGELOG.md`, the show/record rule and last-seen marker, and the post-upgrade window; see [What's new](#whats-new-after-an-upgrade) |
+| [`logbuf.rs`](../../src/logbuf.rs), [`logging.rs`](../../src/logging.rs), [`perf.rs`](../../src/perf.rs) | Bounded logs and opt-in aggregate diagnostics |
+| [`tabbar.rs`](../../src/tabbar.rs), [`scrollbar.rs`](../../src/scrollbar.rs), [`pane_icon.rs`](../../src/pane_icon.rs) | Testable chrome geometry and animation decisions; shared pane-layout menu glyphs |
+| [`procinfo.rs`](../../src/procinfo.rs), [`app/menu.rs`](../../src/app/menu.rs), [`menu.rs`](../../src/menu.rs), [`icon.rs`](../../src/icon.rs), [`platform.rs`](../../src/platform.rs), [`platform/titlebar.rs`](../../src/platform/titlebar.rs), [`platform/terminate.rs`](../../src/platform/terminate.rs) | Best-effort OS integration, macOS menu bar model/adapter, launch-context detection, app-owned macOS titlebar gestures, and Dock/Cmd+Tab termination guard |
 
 Panel state belongs in `app/`; egui widgets belong in `renderer/`. Platform
 clipboard access stays in the app, not in the terminal parser.
@@ -154,9 +154,9 @@ replies, and input continue. See [PTY scheduling](pty.md#fair-draining).
 
 ## Configuration application and persistence
 
-Sources: [`config.rs`](../src/config.rs),
-[`app/settings.rs`](../src/app/settings.rs),
-[`app/persistence.rs`](../src/app/persistence.rs).
+Sources: [`config.rs`](../../src/config.rs),
+[`app/settings.rs`](../../src/app/settings.rs),
+[`app/persistence.rs`](../../src/app/persistence.rs).
 
 1. Startup loads defaults, then the selected TOML file. `--config` selects the
    read/save path; `--theme` owns the session theme over the file value.
@@ -183,9 +183,9 @@ every slider frame. The atomic replacement path is not a claim of crash-durable
 
 ### Settings metadata
 
-Sources: [`settings_meta.rs`](../src/settings_meta.rs),
-[`libs/cometty-macros/`](../libs/cometty-macros),
-[`renderer/settings_ui.rs`](../src/renderer/settings_ui.rs).
+Sources: [`settings_meta.rs`](../../src/settings_meta.rs),
+[`libs/cometty-macros/`](../../libs/cometty-macros),
+[`renderer/settings_ui.rs`](../../src/renderer/settings_ui.rs).
 
 Each `[section]` struct in `config.rs` derives `Settings`, and every field
 carries a `#[setting(...)]` attribute: its default, label, hint, group, numeric
@@ -217,9 +217,9 @@ follow. A missing or invalid attribute is a compile error with the field's span.
 
 ## Session persistence
 
-Sources: [`session.rs`](../src/session.rs),
-[`app/session.rs`](../src/app/session.rs),
-[`app/persistence.rs`](../src/app/persistence.rs).
+Sources: [`session.rs`](../../src/session.rs),
+[`app/session.rs`](../../src/app/session.rs),
+[`app/persistence.rs`](../../src/app/persistence.rs).
 
 The snapshot is `${XDG_STATE_HOME:-$HOME/.local/state}/cometty/session.toml`
 (owner-only, versioned TOML), independent of `--config`. It records tab order,
@@ -302,8 +302,8 @@ idempotently. Fullscreen state and running programs are not restored.
 
 ## Update workers
 
-Sources: [`app/update.rs`](../src/app/update.rs),
-[`update/worker.rs`](../src/update/worker.rs). The pipelines, state table,
+Sources: [`app/update.rs`](../../src/app/update.rs),
+[`update/worker.rs`](../../src/update/worker.rs). The pipelines, state table,
 staging layout, and trust model are in [updates](update.md).
 
 `UpdateController` does no I/O on the UI thread; construction reads only paths
@@ -345,9 +345,9 @@ dropped, and a `Finished` without a result in a working state becomes a failure.
 
 ## What's new after an upgrade
 
-Sources: [`whatsnew.rs`](../src/whatsnew.rs) (pure rule, Markdown subset,
-marker I/O), [`app/whatsnew.rs`](../src/app/whatsnew.rs) (window state and
-wiring), and [`renderer/whatsnew_ui.rs`](../src/renderer/whatsnew_ui.rs). It is
+Sources: [`whatsnew.rs`](../../src/whatsnew.rs) (pure rule, Markdown subset,
+marker I/O), [`app/whatsnew.rs`](../../src/app/whatsnew.rs) (window state and
+wiring), and [`renderer/whatsnew_ui.rs`](../../src/renderer/whatsnew_ui.rs). It is
 independent of the updater: it keys off the running version, not off how the
 version arrived, so `install.sh` and manual replacement count too.
 

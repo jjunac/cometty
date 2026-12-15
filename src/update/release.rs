@@ -1,5 +1,5 @@
 //! Release manifest parsing, status/release classification, and asset
-//! selection (`docs/update.md#check-job`).
+//! selection (`docs/dev/update.md#check-job`).
 //!
 //! Everything here is pure: the check job fetches the static `latest.json`
 //! release manifest (capped at `limits::FEED_CAP`) and hands the bytes and

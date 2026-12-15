@@ -41,7 +41,7 @@ or try opening Cometty once, then click **Open Anyway** in **System Settings →
 Privacy & Security**.
 
 For installer flags (`--version`, `--dir`, `--force`), see the
-[User Guide](docs/usage.md#installing-and-launching).
+[User Guide](docs/guide/installation.md).
 
 </details>
 
@@ -131,7 +131,7 @@ package prerequisites and build instructions.
 - **Tabs:** Click `+` for a new tab, `×` to close, `↓` to park, or drag tabs to
   reorder. On macOS, drag the empty space around the tabs to move the window.
 
-See the [User Guide](docs/usage.md) for search keys, parked-tab workflows,
+See the [User Guide](docs/guide/index.md) for search keys, parked-tab workflows,
 status badges, and cursor/session behavior.
 
 ## Configuration
@@ -154,7 +154,7 @@ file_opener = "code -g {path}:{line}:{col}"  # optional editor command
 ```
 
 Pass `--theme NAME`, `--config PATH`, or `--list-themes` on the command line for
-one-off overrides. See the [Configuration Reference](docs/configuration.md) for
+one-off overrides. See the [Configuration Reference](docs/guide/configuration.md) for
 every option, custom shortcuts, tab-label templates, and logging filters.
 
 ## Good to know
@@ -173,12 +173,12 @@ every option, custom shortcuts, tab-label templates, and logging filters.
 - **Current limitations:** No audible/visual bell (unseen tabs glow instead), and
   prebuilt releases are currently macOS-only (ad-hoc signed, not notarized).
 
-See the [User Guide](docs/usage.md#safety-and-privacy) for full details on
+See the [User Guide](docs/guide/troubleshooting.md#safety-and-privacy-defaults) for full details on
 updates, privacy, and known limitations.
 
 ## Documentation & Contributing
 
-- **For users:** [User Guide](docs/usage.md) ·
-  [Configuration Reference](docs/configuration.md) · [Roadmap](ROADMAP.md)
+- **For users:** [User Guide](docs/guide/index.md) ·
+  [Configuration Reference](docs/guide/configuration.md) · [Roadmap](ROADMAP.md)
 - **For contributors:** [Contributing Guide](CONTRIBUTING.md) ·
-  [Architecture & Technical Docs](docs/README.md)
+  [Architecture & Technical Docs](docs/dev/index.md)

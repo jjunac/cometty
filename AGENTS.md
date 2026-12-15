@@ -24,7 +24,7 @@ profiling, packaging, and dependency targets.
 CI runs Rust tests, script tests, Clippy (`-D warnings`), and rustfmt on macOS. Ordinary tests
 are headless-safe; Unix PTY lifecycle tests spawn and clean up local children.
 Six ignored probes need explicit opt-in; two require a working GPU. See
-[development](docs/development.md) and [performance](docs/performance.md).
+[development](docs/dev/development.md) and [performance](docs/dev/performance.md).
 
 `cargo run` launches the GUI and requires a display/GPU—do not run it headless.
 `cargo build`/`check`/ordinary tests do not require a live graphics device, though
@@ -35,18 +35,18 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 
 | Area | Entry points | Design reference |
 | --- | --- | --- |
-| Event loop / settings / logging / session | `src/main.rs`, `src/app/{mod,scheduling,persistence,session}.rs`, `src/{logbuf,logging,session}.rs` | [Architecture](docs/architecture.md) |
-| Config model / Settings panel | `src/config.rs` (`#[setting]`-annotated sections), `src/settings_meta.rs`, `libs/cometty-macros/`, `src/renderer/settings_ui.rs` | [Settings metadata](docs/architecture.md#settings-metadata) |
-| Parser / grid / history | `src/term.rs`, `src/term/parser.rs`, `src/grid/`, `src/progstatus.rs` (OSC 7501), `src/prompt.rs` (OSC 133) | [Terminal model](docs/terminal.md) |
-| Transport / shutdown | `src/pty.rs`, `src/pty/`, `src/app/pty_io.rs` | [PTY lifecycle](docs/pty.md) |
-| Text / GPU / chrome | `src/renderer/`, `src/theme.rs`, `src/scrollbar.rs`, `src/tabbar.rs` | [Rendering](docs/rendering.md) |
-| Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml`, `CHANGELOG.md` (written by `release.py`, embedded in the binary) | [Development](docs/development.md#releasing) |
-| What's new after an upgrade | `src/whatsnew.rs`, `src/app/whatsnew.rs`, `src/renderer/whatsnew_ui.rs` | [Architecture](docs/architecture.md#whats-new-after-an-upgrade) |
-| Input / search / links / titles | `src/app/{keyboard,search,links,confirm}.rs`, `src/app/{mouse,tab}/`, pure `src/{input,search,selection,procinfo}.rs`, `src/links/` | [Interaction](docs/interaction.md) |
-| Split panes | pure `src/panes.rs`, `src/app/panes.rs`, `src/renderer/pane_slot.rs` | [Split panes](docs/interaction.md#split-panes), [rendering](docs/rendering.md#split-panes) |
-| Storage limits / diagnostics | History, input, parser, search and renderer ownership | [Memory](docs/memory.md), [profiling](docs/performance.md) |
-| Idle CPU / wakeups / energy | `src/perf.rs` counters, `scripts/compare/idle-probe.py` (`make bench-idle`) | [Idle CPU and energy](docs/idle.md) |
-| Auto-update / install | `src/update/`, `src/app/update.rs`, `src/renderer/update_ui.rs` | [Updates](docs/update.md) |
+| Event loop / settings / logging / session | `src/main.rs`, `src/app/{mod,scheduling,persistence,session}.rs`, `src/{logbuf,logging,session}.rs` | [Architecture](docs/dev/architecture.md) |
+| Config model / Settings panel | `src/config.rs` (`#[setting]`-annotated sections), `src/settings_meta.rs`, `libs/cometty-macros/`, `src/renderer/settings_ui.rs` | [Settings metadata](docs/dev/architecture.md#settings-metadata) |
+| Parser / grid / history | `src/term.rs`, `src/term/parser.rs`, `src/grid/`, `src/progstatus.rs` (OSC 7501), `src/prompt.rs` (OSC 133) | [Terminal model](docs/dev/terminal.md) |
+| Transport / shutdown | `src/pty.rs`, `src/pty/`, `src/app/pty_io.rs` | [PTY lifecycle](docs/dev/pty.md) |
+| Text / GPU / chrome | `src/renderer/`, `src/theme.rs`, `src/scrollbar.rs`, `src/tabbar.rs` | [Rendering](docs/dev/rendering.md) |
+| Release / macOS bundle | `install.sh`, `scripts/release.py`, `scripts/bundle-macos.sh`, `packaging/macos/`, `.github/workflows/release.yml`, `CHANGELOG.md` (written by `release.py`, embedded in the binary) | [Development](docs/dev/development.md#releasing) |
+| What's new after an upgrade | `src/whatsnew.rs`, `src/app/whatsnew.rs`, `src/renderer/whatsnew_ui.rs` | [Architecture](docs/dev/architecture.md#whats-new-after-an-upgrade) |
+| Input / search / links / titles | `src/app/{keyboard,search,links,confirm}.rs`, `src/app/{mouse,tab}/`, pure `src/{input,search,selection,procinfo}.rs`, `src/links/` | [Interaction](docs/dev/interaction.md) |
+| Split panes | pure `src/panes.rs`, `src/app/panes.rs`, `src/renderer/pane_slot.rs` | [Split panes](docs/dev/interaction.md#split-panes), [rendering](docs/dev/rendering.md#split-panes) |
+| Storage limits / diagnostics | History, input, parser, search and renderer ownership | [Memory](docs/dev/memory.md), [profiling](docs/dev/performance.md) |
+| Idle CPU / wakeups / energy | `src/perf.rs` counters, `scripts/compare/idle-probe.py` (`make bench-idle`) | [Idle CPU and energy](docs/dev/idle.md) |
+| Auto-update / install | `src/update/`, `src/app/update.rs`, `src/renderer/update_ui.rs` | [Updates](docs/dev/update.md) |
 
 ## Critical invariants
 
@@ -155,14 +155,19 @@ tests or headless timings with native-memory, GUI-latency, or energy verificatio
 
 - `README.md` is **for users only**: concise overview, quick install, highlights,
   shortcuts, basic configuration, and key safety/limitation notes. Put detailed
-  user workflows in `docs/usage.md`, all config keys in `docs/configuration.md`,
+  user workflows in `docs/guide/` (all config keys in `docs/guide/configuration.md`),
   and source-build/contributor onboarding in `CONTRIBUTING.md`. No source maps,
   dependency-stack explanations, internal algorithms, test commands, or
   contributor/agent guidance in `README.md`.
-- Maintain architecture rationale and implementation details in `docs/`; keep
+- **Keep user docs and dev docs in sync:** Any user-visible behavior, workflow,
+  keyboard/mouse shortcut, CLI flag, UI control, or configuration change must be
+  reflected in the user documentation (`docs/guide/`), just as any technical,
+  architectural, limit, cache-key, or ownership change must be reflected in the
+  developer documentation (`docs/dev/`).
+- Maintain architecture rationale and implementation details in `docs/dev/`; keep
   AGENTS.md a short working map plus high-risk rules, not a duplicate manual.
-- Update the relevant document when limits/cache keys/ownership change. Explicitly
-  distinguish implemented behavior, open work, modeled tests, and measured results.
-  Do not bring back chronological studies or stale before/after tables as current
-  guarantees. [Memory](docs/memory.md) lists unresolved bounds; compact history is
-  not an application RAM limit, and full-history search is still synchronous.
+- Explicitly distinguish implemented behavior, open work, modeled tests, and
+  measured results. Do not bring back chronological studies or stale before/after
+  tables as current guarantees. [Memory](docs/dev/memory.md) lists unresolved
+  bounds; compact history is not an application RAM limit, and full-history
+  search is still synchronous.

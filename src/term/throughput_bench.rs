@@ -1,5 +1,5 @@
 //! Exact comparison-corpus replay, without PTY/window/rendering. Deliberately
-//! separate from the older 200x60 microbenchmarks; see docs/performance.md.
+//! separate from the older 200x60 microbenchmarks; see docs/dev/performance.md.
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};

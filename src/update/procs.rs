@@ -4,7 +4,7 @@
 //! another Cometty instance is running from the bundle the install job is about
 //! to replace. Detection is best effort: processes whose path cannot be read
 //! (exited, zombies, or other users' processes when `proc_pidpath` is denied)
-//! are skipped rather than counted (`docs/update.md#multiple-instances`).
+//! are skipped rather than counted (`docs/dev/update.md#multiple-instances`).
 
 use std::path::PathBuf;
 

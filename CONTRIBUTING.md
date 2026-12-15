@@ -56,7 +56,7 @@ profiling, macOS bundling, and releasing):
 
 Do not run all `--ignored` tests indiscriminately without a display/GPU—some
 opt-in probes require a live graphics device. See
-[docs/development.md](docs/development.md) for test filters by subsystem and
+[docs/dev/development.md](docs/dev/development.md) for test filters by subsystem and
 display-backed manual verification checklists.
 
 ## Pull requests and commits
@@ -67,20 +67,20 @@ display-backed manual verification checklists.
   `scripts/release.py`.
 - **Keep docs in sync:**
   - Keep [`README.md`](README.md) concise and strictly for end users.
-  - Put detailed user workflows in [`docs/usage.md`](docs/usage.md) and config
-    options in [`docs/configuration.md`](docs/configuration.md).
-  - Update the relevant subsystem document under [`docs/`](docs/README.md) when
+  - Put detailed user workflows in [`docs/guide/`](docs/guide/index.md) and config
+    options in [`docs/guide/configuration.md`](docs/guide/configuration.md).
+  - Update the relevant subsystem document under [`docs/dev/`](docs/dev/index.md) when
     behavior, limits, cache keys, or lifecycle invariants change.
 - **Coding style & architecture:** Keep model state in `src/app/` and pure
   helpers, and keep widgets/GPU work in `src/renderer/`. Match the patterns and
-  invariants documented in [`docs/`](docs/README.md).
+  invariants documented in [`docs/dev/`](docs/dev/index.md).
 
 ## Where to go next
 
-- [Documentation index](docs/README.md) — subsystem guides for architecture,
+- [Developer documentation index](docs/dev/index.md) — subsystem guides for architecture,
   terminal model, PTY lifecycle, rendering, interaction, memory, performance,
   idle CPU/energy, and updates.
-- [Development & verification](docs/development.md) — build details, test
+- [Development & verification](docs/dev/development.md) — build details, test
   filters, manual verification checklists, macOS packaging, and the release
   process.
 - [AGENTS.md](AGENTS.md) — concise repository map and high-risk invariants.

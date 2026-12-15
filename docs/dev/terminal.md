@@ -1,8 +1,8 @@
 # Terminal model
 
-Sources: [`term.rs`](../src/term.rs), [`term/control.rs`](../src/term/control.rs),
-[`term/osc.rs`](../src/term/osc.rs), [`term/parser.rs`](../src/term/parser.rs),
-and [`grid/`](../src/grid). `term.rs` owns terminal state and its application
+Sources: [`term.rs`](../../src/term.rs), [`term/control.rs`](../../src/term/control.rs),
+[`term/osc.rs`](../../src/term/osc.rs), [`term/parser.rs`](../../src/term/parser.rs),
+and [`grid/`](../../src/grid). `term.rs` owns terminal state and its application
 API; control interpretation and OSC handling live in their respective modules,
 with focused tests alongside them.
 
@@ -46,7 +46,7 @@ stored value is insufficient.
 
 ## Program status (OSC 7501)
 
-[`progstatus.rs`](../src/progstatus.rs) implements revision 0.4 of the
+[`progstatus.rs`](../../src/progstatus.rs) implements revision 0.4 of the
 [Program Status Protocol](https://control-codes.page/proposals/osc-7501/).
 `parse` validates a whole report before `ProgramStatus::apply` touches a
 record: payloads over 4087 bytes (4096 with framing) are dropped by length
@@ -96,7 +96,7 @@ working → clear lifecycle.
 
 ## Shell integration (OSC 133)
 
-[`prompt.rs`](../src/prompt.rs) interprets FinalTerm / `OSC 133` semantic prompt
+[`prompt.rs`](../../src/prompt.rs) interprets FinalTerm / `OSC 133` semantic prompt
 marks (`A` prompt start, `B` prompt end / input start, `C` command executed /
 output start, `D[;code]` command finished) without allocating or copying
 payloads: optional parameters after `A`/`D` are scanned within bounded field
@@ -159,14 +159,14 @@ guard with substring filtering or feed normal output byte-by-byte.
 
 ## Cells, Unicode, and erase semantics
 
-[`grid/cell.rs`](../src/grid/cell.rs) stores a lead scalar, optional owned cluster
+[`grid/cell.rs`](../../src/grid/cell.rs) stores a lead scalar, optional owned cluster
 tail, width, semantic colors (`Color::Default`, `Color::Indexed(u8)`, or truecolor
 `Color::Rgb`), attributes, and optional hyperlink ID. Width 1 is narrow, width 2
 is a wide lead, and width 0 is its continuation placeholder. Continuation cells
 carry no independent searchable/rendered text.
 
-[`grid/unicode.rs`](../src/grid/unicode.rs) and
-[`grid/edit.rs`](../src/grid/edit.rs) handle combining marks, ZWJ, regional
+[`grid/unicode.rs`](../../src/grid/unicode.rs) and
+[`grid/edit.rs`](../../src/grid/edit.rs) handle combining marks, ZWJ, regional
 indicators, variation selectors, and skin tones. Ordinary nonjoining ASCII pairs
 avoid allocation; non-ASCII boundary cases keep full grapheme logic. Boundary
 inspection uses `GraphemeCursor` over stack-encoded scalars and a borrowed tail,
@@ -237,7 +237,7 @@ immutable chunks and computes visual-row wrapping lazily for the active width.
 
 ### Bounded storage batches
 
-[`grid/history/storage.rs`](../src/grid/history/storage.rs) accumulates a dense
+[`grid/history/storage.rs`](../../src/grid/history/storage.rs) accumulates a dense
 tail of at most **32 logical lines or 256 KiB** of source cell capacities/cluster
 tails per ordinary batch. Soft-wrapped rows scrolling off `live[0]` append onto
 an unsealed open tail line (`open_wrap`) until their hard break arrives (or the
@@ -247,7 +247,7 @@ lines compact while only the single open line remains dense. A stopped output
 stream retains only an accounted bounded tail. An individually oversized line
 stays dense without copying it into a packer.
 
-[`grid/history/packed.rs`](../src/grid/history/packed.rs) preflights bounded
+[`grid/history/packed.rs`](../../src/grid/history/packed.rs) preflights bounded
 batches and packs only when savings reach **one eighth** of dense storage.
 Otherwise it keeps the original lines. Packed chunks store variable-length
 logical lines (trimmed of trailing default blanks, preserving styled blank
@@ -289,13 +289,13 @@ charged until its last line leaves.
 
 ### Non-destructive reflow and lazy visual wrapping
 
-[`grid/reflow.rs`](../src/grid/reflow.rs) is the single source of truth for
+[`grid/reflow.rs`](../../src/grid/reflow.rs) is the single source of truth for
 wrapping a logical line to `cols` (handling unit-width O(1) slicing, `WidePad`
 margin breaks when a width-2 cluster hits `cols - 1`, and visual width-1
 degradation at `cols == 1` while keeping stored wide pairs intact).
 
 On `Grid::resize` / `Terminal::resize` (both window resize and `Cmd++`/`Cmd+-`/
-`Cmd+0` zoom), orchestrated by [`grid/resize.rs`](../src/grid/resize.rs):
+`Cmd+0` zoom), orchestrated by [`grid/resize.rs`](../../src/grid/resize.rs):
 
 - **History rewrap:** `History::rewrap(new_cols)` updates per-chunk `visual_first`
   and `visual_len` with zero heap allocations and zero sealed-payload rewrites

@@ -265,7 +265,7 @@ That is an approximate split, not an exact one.
 
 ### 1. The PTY supervisor's fixed poll
 
-[`pty/lifecycle.rs`](../src/pty/lifecycle.rs) sleeps without a timer only when
+[`pty/lifecycle.rs`](../../src/pty/lifecycle.rs) sleeps without a timer only when
 it owns no job. While any shell exists, it waits on its condition variable with
 a **25 ms timeout**. Each tick it takes the queue lock, calls `waitpid(WNOHANG)`
 for every child, and checks every worker's `is_finished()`. That is 40 ticks/s
@@ -377,7 +377,7 @@ needs its own investigation.
 ## Plan
 
 The steps are ordered by impact per unit of risk. Each preserves the
-[critical invariants](../AGENTS.md#critical-invariants). Verify each one with
+[critical invariants](../../AGENTS.md#critical-invariants). Verify each one with
 unit tests and an idle-probe A/B on instructions, wakeups, and frames, run on
 the same host. Shipped steps are marked; their results are in
 [shipped fixes](#shipped-fixes-2026-10-29).

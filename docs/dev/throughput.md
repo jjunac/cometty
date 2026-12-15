@@ -13,7 +13,7 @@ description of current hot paths. Implemented fixes, in priority order:
    invalidates on font/database/metrics changes. Repeated runs avoid fallback and
    the six-plan cache's thrashing together; the opaque plan cache itself is not
    enlarged. See [rendering](rendering.md) and
-   [patch maintenance](../vendor/cosmic-text/PATCHES.md).
+   [patch maintenance](../../vendor/cosmic-text/PATCHES.md).
 2. **Presentation pacing:** coalesce output-only frames at at most 60 Hz and
    leave measured presentation-cost headroom for parsing. Input urgency and
    explicit UI redraws bypass pacing; a frame's own drain requests no redundant

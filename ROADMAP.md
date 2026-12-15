@@ -3,7 +3,7 @@
 Planned and proposed work. **Nothing on this page is implemented** unless it says
 so; when an item ships, move its design to the relevant subsystem page and its
 user-facing behavior to the [README](README.md), then delete it here. Known
-storage/latency gaps live in [memory](docs/memory.md#remaining-limits-and-follow-up-work).
+storage/latency gaps live in [memory](docs/dev/memory.md#remaining-limits-and-follow-up-work).
 
 ## Top priorities (ranked by user value)
 

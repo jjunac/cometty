@@ -3,7 +3,7 @@
 //! The accepted body is exactly one text-mode `shasum` line:
 //! `^[0-9A-Fa-f]{64}  <name>\n?$`. Digits decode to bytes, so digest
 //! comparison is case-insensitive by construction. The digest's role is in
-//! `docs/update.md#trust-model`.
+//! `docs/dev/update.md#trust-model`.
 
 use std::io::{self, Write};
 

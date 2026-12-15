@@ -1,6 +1,6 @@
 # Developer entry points for cometty. Run `make help` for the target index.
 #
-# The recipes wrap the commands documented in AGENTS.md and docs/development.md;
+# The recipes wrap the commands documented in AGENTS.md and docs/dev/development.md;
 # keep those references authoritative when commands change. Stay compatible with
 # GNU Make 3.81 (the macOS system make): no .SHELLFLAGS or newer features.
 SHELL := /bin/bash
@@ -31,6 +31,7 @@ PROFILE_TEMPLATE ?= Allocations
 PROFILE_TIME ?= 60s
 PROFILE_OUT ?= target/profile/allocations.trace
 PROFILE_ARGS ?=
+CAPTURE_ARGS ?=
 
 BUNDLE_ARCH ?= universal
 BUNDLE_IDENTITY ?=
@@ -49,7 +50,7 @@ RELEASE_FLAGS = $(if $(strip $(RELEASE_VERSION)),--version '$(RELEASE_VERSION)',
 # Every target is a command rather than an artifact name.
 .PHONY: help build release changelog run run-release test test-release test-scripts check clippy fmt \
 	fmt-check diff-check verify bench bench-compare bench-idle probe-scheduling probe-retained-glyphs \
-	probe-uploads profile bundle deps clean
+	probe-uploads profile bundle capture-demo deps clean docs-install docs-dev docs-build docs-preview
 
 help: ## Show this target index
 	@printf 'Usage: make <target> [VAR=value]\n\nTargets:\n'
@@ -80,8 +81,9 @@ test: ## Run tests (FILTER=..., TEST_ARGS=...)
 test-release: ## Run tests in release mode (FILTER=..., TEST_ARGS=...)
 	$(CARGO) test --release $(CARGO_FLAGS) $(FILTER) $(if $(strip $(TEST_ARGS)),-- $(TEST_ARGS))
 
-test-scripts: ## Run syntax and offline unit tests for install.sh and release scripts
+test-scripts: ## Run syntax and offline unit tests for scripts
 	sh -n install.sh
+	sh -n scripts/demo/session.sh
 	python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
 check: ## Type-check the crate
@@ -101,7 +103,7 @@ diff-check: ## Reject whitespace errors and conflict markers in the diff
 
 verify: test test-scripts check clippy fmt-check diff-check ## Local gate: the AGENTS.md routine
 
-bench: ## Headless release benchmark; BENCH_OUT=dir (see docs/performance.md)
+bench: ## Headless release benchmark; BENCH_OUT=dir (see docs/dev/performance.md)
 	bash scripts/bench-headless.sh $(BENCH_OUT)
 
 bench-compare: ## macOS GUI comparison vs other terminals; COMPARE_TERMINALS=, COMPARE_SUITES=, COMPARE_RUNS=, COMPARE_OUT=, COMPARE_ARGS=
@@ -132,9 +134,24 @@ changelog: ## Preview Conventional Commits release notes since the last tag
 bundle: ## Build macOS .app + zip; BUNDLE_ARCH=, BUNDLE_IDENTITY=, BUNDLE_NOTARY=
 	bash scripts/bundle-macos.sh --arch $(BUNDLE_ARCH) $(if $(BUNDLE_IDENTITY),--identity '$(BUNDLE_IDENTITY)') $(if $(BUNDLE_NOTARY),--notary-profile '$(BUNDLE_NOTARY)')
 
+capture-demo: ## Record docs landing-page demo GIF (macOS; needs display, ffmpeg, Accessibility, Screen Recording)
+	python3 -B scripts/capture_demo.py $(CAPTURE_ARGS)
+
 deps: ## Inspect locked feature resolution for parser/GPU dependencies
 	$(CARGO) tree $(CARGO_FLAGS) -e features -i vte
 	$(CARGO) tree $(CARGO_FLAGS) -e features -i cosmic-text
 
 clean: ## Remove Cargo build artifacts (including target/perf and traces)
 	$(CARGO) clean
+
+docs-install: ## Install documentation site dependencies (docs/)
+	npm --prefix docs install
+
+docs-dev: ## Run documentation site dev server (docs/)
+	npm --prefix docs run docs:dev
+
+docs-build: ## Build static documentation site into docs/.vitepress/dist
+	npm --prefix docs run docs:build
+
+docs-preview: ## Preview built documentation site (docs/)
+	npm --prefix docs run docs:preview

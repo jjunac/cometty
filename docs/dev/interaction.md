@@ -1,17 +1,17 @@
 # Interaction and view state
 
-The pure models in [`search.rs`](../src/search.rs),
-[`selection.rs`](../src/selection.rs), [`links/`](../src/links), and
-[`input.rs`](../src/input.rs) are separate from app dispatch and egui widgets.
+The pure models in [`search.rs`](../../src/search.rs),
+[`selection.rs`](../../src/selection.rs), [`links/`](../../src/links), and
+[`input.rs`](../../src/input.rs) are separate from app dispatch and egui widgets.
 The input facade re-exports keyboard encoding, shortcut recognition, and mouse
-encoding from [`input/`](../src/input/). App-side mouse dispatch lives in
-[`app/mouse/`](../src/app/mouse/): hover/repaint policy, press routing, PTY
+encoding from [`input/`](../../src/input/). App-side mouse dispatch lives in
+[`app/mouse/`](../../src/app/mouse/): hover/repaint policy, press routing, PTY
 reporting, local selection, and wheel handling. Per-tab state belongs to `Tab`; system
 clipboard access and window focus are shared app concerns.
 
 ## Keyboard and IME ownership
 
-In [`app/keyboard.rs`](../src/app/keyboard.rs), an open close-confirmation modal
+In [`app/keyboard.rs`](../../src/app/keyboard.rs), an open close-confirmation modal
 takes precedence over everything else (non-repeat `Enter` confirms, `Escape`
 cancels only the modal, all other keys are swallowed and withheld from egui).
 Otherwise a captured tab-strip gesture gets Escape first (cancelling only that
@@ -60,15 +60,15 @@ winit's privately populated `KeyEvent`. Releases do not produce PTY bytes.
 
 ## macOS menu bar
 
-[`app/menu.rs`](../src/app/menu.rs) owns the platform-independent menu action
+[`app/menu.rs`](../../src/app/menu.rs) owns the platform-independent menu action
 table, `[input]`-derived accelerator resolution (`MenuShortcuts`), dynamic
-enablement/label snapshot (`MenuState`), and action dispatch; [`menu.rs`](../src/menu.rs)
+enablement/label snapshot (`MenuState`), and action dispatch; [`menu.rs`](../../src/menu.rs)
 is the thin macOS `muda` adapter building **Cometty**, **Shell**, **Edit**,
 **View**, **Window** (`set_as_windows_menu_for_nsapp`), and **Help**
 (`set_as_help_menu_for_nsapp`).
 
 The Shell menu's pane items (Split Pane Right/Down, Zoom Pane, Equalize Panes)
-are `muda::IconMenuItem`s. [`pane_icon.rs`](../src/pane_icon.rs) is the single
+are `muda::IconMenuItem`s. [`pane_icon.rs`](../../src/pane_icon.rs) is the single
 glyph definition: egui paints its rectangles directly in the tab context menu,
 and the native menu rasterizes them to alpha-only RGBA. `muda` does not mark
 images as templates, so `NativeMenu::install` flags every menu item image as a
@@ -96,7 +96,7 @@ needs a manual check on a real display.
   `PredefinedMenuItem::close_window` or `PredefinedMenuItem::quit`), so both
   route through the close-confirmation guard and key-repeat check. External
   `-[NSApplication terminate:]` requests (Dock Quit, `Cmd+Tab → Q`) are
-  intercepted by [`platform/terminate.rs`](../src/platform/terminate.rs).
+  intercepted by [`platform/terminate.rs`](../../src/platform/terminate.rs).
 - **Configurable shortcuts and `muda` 0.19 quirks:** `MenuShortcuts::from_input`
   gives user-configured `[input]` shortcuts priority over secondary menu
   defaults (`⇧⌘W`, `⌘X`, `⌘A`, `⇧⌘A`, `⇧⌘C`, `⌘G`, `⇧⌘G`, `⌘K`, `⌘0`, `⌘↑`,
@@ -130,9 +130,9 @@ manual macOS GUI pass; see [manual verification](development.md#manual-verificat
 
 ## Close confirmation for running jobs
 
-Sources: [`app/confirm.rs`](../src/app/confirm.rs),
-[`renderer/confirm_ui.rs`](../src/renderer/confirm_ui.rs), and
-[`platform/terminate.rs`](../src/platform/terminate.rs).
+Sources: [`app/confirm.rs`](../../src/app/confirm.rs),
+[`renderer/confirm_ui.rs`](../../src/renderer/confirm_ui.rs), and
+[`platform/terminate.rs`](../../src/platform/terminate.rs).
 
 `[window] confirm_close` (`"running"` default, `"always"`, or `"never"`) guards
 every user-initiated close or quit: `Cmd+W` / `Ctrl+Shift+W`, strip/popover
@@ -170,7 +170,7 @@ prompt.
   underlying chrome or the PTY, while focus loss keeps the modal open.
   `Cmd+Q` / `CloseWindow` escalates a tab-close prompt to a quit/window-close
   prompt, and repeating `Cmd+W` / `Cmd+Q` while open never auto-confirms.
-- **macOS AppKit termination hook:** [`platform/terminate.rs`](../src/platform/terminate.rs)
+- **macOS AppKit termination hook:** [`platform/terminate.rs`](../../src/platform/terminate.rs)
   installs an ivar-free subclass on winit's `NSApplicationDelegate` implementing
   `applicationShouldTerminate:`. When `confirm_close` is `"never"`, `exiting()`
   has started, or `NSAppleEventManager`'s `kAEQuitReason` indicates macOS
@@ -191,8 +191,8 @@ pass.
 
 ## Search: separate matches, projection, and navigation
 
-[`app/search.rs`](../src/app/search.rs) owns `SearchPanel`; the renderer paints a
-[`SearchView`](../src/search.rs), not the full result list.
+[`app/search.rs`](../../src/app/search.rs) owns `SearchPanel`; the renderer paints a
+[`SearchView`](../../src/search.rs), not the full result list.
 
 - A query with any uppercase scalar is case-sensitive. Otherwise query and row
   text use the same per-character lowercase mapping; ASCII gets a cheaper path.
@@ -343,9 +343,9 @@ requesting tab. Log sizes/policy decisions, never clipboard payload contents.
 
 ## Split panes
 
-Sources: [`panes.rs`](../src/panes.rs) (pure tree and geometry),
-[`app/panes.rs`](../src/app/panes.rs) (commands, hit-testing, drag),
-[`input.rs`](../src/input.rs) (`pane_shortcut`).
+Sources: [`panes.rs`](../../src/panes.rs) (pure tree and geometry),
+[`app/panes.rs`](../../src/app/panes.rs) (commands, hit-testing, drag),
+[`input.rs`](../../src/input.rs) (`pane_shortcut`).
 
 A tab owns a binary split tree of pane IDs plus its `Pane` payloads. Pane IDs
 share the tab-ID counter, so they are session-unique, and a tab's first pane
@@ -399,7 +399,7 @@ a split, closing the zoomed pane, or the toggle ends it. Equalize also leaves zo
 ## Tab ordering and pointer ownership
 
 Tab bodies support primary-button drag-to-reorder within the existing window.
-The app owns the toolkit-free [`TabDrag`](../src/tabbar.rs) gesture; native
+The app owns the toolkit-free [`TabDrag`](../../src/tabbar.rs) gesture; native
 press/motion/release events advance it even between painted frames. A horizontal
 move of **6 logical points** starts the drag and activates its source. A click
 below that threshold keeps the normal tab-switch behavior. Close `×`, park `↓`,
@@ -412,7 +412,7 @@ Painting and window-drag hit testing share the same inset geometry.
 
 On macOS, transparency and a full-size content view alone do **not** disable
 AppKit's implicit titlebar window drag: it can steal a tab's press before winit
-dispatches it. [`platform/titlebar.rs`](../src/platform/titlebar.rs) installs an
+dispatches it. [`platform/titlebar.rs`](../../src/platform/titlebar.rs) installs an
 ivar-free subclass on this window's content view before renderer/IME setup. Its
 `_opaqueRectForWindowMoveWhenInTitlebar` override returns the current view bounds,
 marking the titlebar content as app-owned. This is an isolated, undocumented
@@ -423,7 +423,7 @@ The app's explicit window-drag/zoom path accepts only empty chrome; painted
 tab/close/park/plus hit rects take precedence over geometric fallback, and a
 latched tab press cannot fall through to a native window move before its threshold.
 
-[`renderer/tabbar_ui/`](../src/renderer/tabbar_ui) owns the widgets, clipped
+[`renderer/tabbar_ui/`](../../src/renderer/tabbar_ui) owns the widgets, clipped
 hit rectangles, horizontal scroll position, and title-width cache. Tab, close,
 and park-widget IDs use the stable `Tab::id`, not an index or title. The grabbed
 tab follows the pointer horizontally and paints above neighbours, which shift to
@@ -449,7 +449,7 @@ scroll limit stops that source of wakeups. Pending strip presses also repaint on
 motion before egui has processed the press, so threshold crossing cannot be
 stranded by hover-motion coalescing.
 
-The returned drop action carries a stable source ID. [`app/tab/`](../src/app/tab)
+The returned drop action carries a stable source ID. [`app/tab/`](../../src/app/tab)
 moves the entire existing `Tab`, remaps the active index and PTY round-robin cursor,
 and marks the session dirty. It does not respawn/resize terminals, invalidate
 search or shaping caches, reset the shared drain allowance, or change the active
@@ -659,7 +659,7 @@ repaint. They do not measure GPU or idle cost; see [idle](idle.md).
 
 ## Tab-label source policy
 
-[`app/tab/`](../src/app/tab) formats `$title`, `$command`, `$cwd`, and `$tab`
+[`app/tab/`](../../src/app/tab) formats `$title`, `$command`, `$cwd`, and `$tab`
 with braced variables, literal `$$`, and single-pass substitution. Missing values
 expand empty; never strip literal separators to make a partial label look nicer.
 An empty render or no filled referenced variable falls back to `Tab N`.
@@ -685,7 +685,7 @@ An empty render or no filled referenced variable falls back to `Tab N`.
   process syscalls off paint. Do not query immediately at spawn: before exec,
   the child can still look like cometty itself.
 
-[`procinfo.rs`](../src/procinfo.rs) uses macOS process APIs or Linux `/proc`, with
+[`procinfo.rs`](../../src/procinfo.rs) uses macOS process APIs or Linux `/proc`, with
 best-effort empty/OSC fallbacks elsewhere. The OS window title follows the active
 OSC title or configured app name, separately from the tab-label template. The
 tab strip is always present on macOS to reserve traffic-light/titlebar space;

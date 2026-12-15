@@ -1,7 +1,7 @@
 //! Staging directory names, the staged record, and cleanup planning.
 //!
 //! Layout of `${XDG_STATE_HOME:-$HOME/.local/state}/cometty/updates/`
-//! (see `docs/update.md#staging-directory-layout`):
+//! (see `docs/dev/update.md#staging-directory-layout`):
 //!
 //! ```text
 //! lock                         flock held by every update job

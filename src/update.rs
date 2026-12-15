@@ -5,7 +5,7 @@
 //! (`http`, `worker`, `fsops`, `procs`) run only on detached update worker
 //! threads, apart from the relaunch `exiting()` starts. The trust model,
 //! state machine, staging layout, and HTTP limits are documented in
-//! [`docs/update.md`](../docs/update.md).
+//! [`docs/dev/update.md`](../docs/dev/update.md).
 
 pub(crate) mod bundle;
 pub(crate) mod checksum;
