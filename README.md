@@ -15,7 +15,7 @@ smart tabs, background sessions, clickable links, and automatic session restore.
 ### macOS (recommended)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jjunac/cometty/main/install.sh | sh
+curl -fsSL https://cometty.jjunac.com/install.sh | sh
 ```
 
 This downloads the latest release from GitHub, verifies its SHA-256 checksum,

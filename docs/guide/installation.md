@@ -9,7 +9,7 @@ Cometty ships as a prebuilt universal application bundle (`Cometty.app`) for **m
 Run the official install script in your terminal:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jjunac/cometty/main/install.sh | sh
+curl -fsSL https://cometty.jjunac.com/install.sh | sh
 ```
 
 This downloads the latest release archive from GitHub Releases, verifies its SHA-256 checksum against the published digest, and installs `Cometty.app` into `/Applications` (or `~/Applications` if `/Applications` is not writable). Because the archive is downloaded and verified directly rather than quarantined by a browser, Cometty opens immediately without a Gatekeeper prompt.
@@ -19,7 +19,7 @@ This downloads the latest release archive from GitHub Releases, verifies its SHA
 You can pass flags to `install.sh` via `sh -s --`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jjunac/cometty/main/install.sh | sh -s -- --version 0.3.0 --dir ~/Applications
+curl -fsSL https://cometty.jjunac.com/install.sh | sh -s -- --version 0.3.0 --dir ~/Applications
 ```
 
 | Flag / Environment Variable | Description |

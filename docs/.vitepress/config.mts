@@ -3,6 +3,10 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   title: 'cometty',
   description: 'A fast, GPU-accelerated terminal emulator built for everyday workflows',
+  head: [
+    ['link', { rel: 'icon', type: 'image/png', href: '/favicon.png' }],
+    ['link', { rel: 'apple-touch-icon', href: '/favicon.png' }],
+  ],
   ignoreDeadLinks: [
     // Links relative to repository files outside docs/ (source, configs, root markdowns, etc.)
     (link) =>

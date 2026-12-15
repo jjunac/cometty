@@ -2,8 +2,8 @@
 # Install or update Cometty.app on macOS from published GitHub releases.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/jjunac/cometty/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/jjunac/cometty/main/install.sh | sh -s -- [OPTIONS]
+#   curl -fsSL https://cometty.jjunac.com/install.sh | sh
+#   curl -fsSL https://cometty.jjunac.com/install.sh | sh -s -- [OPTIONS]
 #
 # Options:
 #   --version X.Y.Z   Install a specific release (default: latest published)
@@ -44,8 +44,8 @@ usage() {
 Install or update Cometty.app on macOS from published GitHub releases.
 
 Usage:
-  curl -fsSL https://raw.githubusercontent.com/jjunac/cometty/main/install.sh | sh
-  curl -fsSL https://raw.githubusercontent.com/jjunac/cometty/main/install.sh | sh -s -- [OPTIONS]
+  curl -fsSL https://cometty.jjunac.com/install.sh | sh
+  curl -fsSL https://cometty.jjunac.com/install.sh | sh -s -- [OPTIONS]
 
 Options:
   --version X.Y.Z   Install a specific release (default: latest published)

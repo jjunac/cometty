@@ -245,28 +245,37 @@ and that the three scenes stay narrow enough for the split-pane layout.
 
 The VitePress site in `docs/` builds with `make docs-build` (or
 `npm --prefix docs run docs:build`) into `docs/.vitepress/dist`, while
-`make docs-dev` runs the local dev server. `make docs-check` builds the site
-and runs `wrangler deploy --dry-run` to validate the deployment config.
+`make docs-dev` runs the local dev server. After VitePress finishes, the build
+runs [`docs/scripts/stage-install.mjs`](../../docs/scripts/stage-install.mjs) to
+copy the repository-root [`install.sh`](../../install.sh) to
+`.vitepress/dist/install.sh`, so the deployed site serves the current installer
+without a duplicate copy in `docs/`. `make docs-check` builds the site and runs
+`wrangler deploy --dry-run` to validate the deployment config.
 
 Deployment uses Cloudflare Workers Static Assets configured in
 [`docs/wrangler.jsonc`](../../docs/wrangler.jsonc): Worker name `cometty`, asset
-directory `.vitepress/dist`, `auto-trailing-slash` HTML handling, and the
-VitePress `404.html` for unknown paths. No Worker script or `base` path is
-needed because the site is served from the domain root. `docs/.node-version`
-pins Node 24 for Workers Builds.
+directory `.vitepress/dist`, `auto-trailing-slash` HTML handling, the VitePress
+`404.html` for unknown paths, and a Worker Custom Domain for
+`cometty.jjunac.com`, which serves both the docs and the installer at
+`/install.sh`. No Worker script or `base` path is needed because the site is
+served from the domain root. `docs/.node-version` pins Node 24 for Workers
+Builds. A Custom Domain makes Cloudflare create the proxied DNS record and
+certificate for the hostname.
 
 One-time Cloudflare setup: connect `jjunac/cometty` to a Workers Builds project
 with root directory `docs`, build command `npm ci && npm run docs:build`, and
-deploy command `npx wrangler deploy`. Optionally watch only `docs/**` and enable
-non-production branch builds for preview URLs. The site is served at
-`cometty.<account-subdomain>.workers.dev`; attach a custom domain in the
-dashboard under Domains & Routes. For a local deploy, authenticate Wrangler
-(`wrangler login`) and run `make docs-deploy`.
+deploy command `npx wrangler deploy`. If branch builds filter watched paths,
+include both `docs/**` and `install.sh`, and optionally enable non-production
+branch builds for preview URLs. The site is served at
+`cometty.<account-subdomain>.workers.dev`; the checked-in `routes` entries
+attach the custom domains on deploy (the dashboard's Domains & Routes section
+shows them). For a local deploy, authenticate Wrangler (`wrangler login`) and
+run `make docs-deploy`.
 
 [`docs.yml`](../../.github/workflows/docs.yml) verifies pull requests and `main`
-pushes that touch `docs/`: it installs the locked dependencies, builds the
-site, and runs the Wrangler dry-run. It is separate from `ci.yml`, which skips
-docs-only changes.
+pushes that touch `docs/`, `install.sh`, or the workflow: it installs the locked
+dependencies, builds the site, and runs the Wrangler dry-run. It is separate
+from `ci.yml`, which skips docs-only changes.
 
 ## Routine checks
 
