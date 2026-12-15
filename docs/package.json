@@ -5,9 +5,16 @@
   "scripts": {
     "docs:dev": "vitepress dev .",
     "docs:build": "vitepress build .",
-    "docs:preview": "vitepress preview ."
+    "docs:preview": "vitepress preview .",
+    "docs:deploy": "wrangler deploy",
+    "docs:deploy:dry-run": "wrangler deploy --dry-run"
   },
   "devDependencies": {
-    "vitepress": "^1.6.4"
-  }
+    "vitepress": "^1.6.4",
+    "wrangler": "^4.173.1"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "npm@11.6.2"
 }

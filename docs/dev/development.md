@@ -241,6 +241,33 @@ headless tests. Regenerate and commit the GIF after user-visible UI changes.
 `scripts/test_capture_demo.py` covers the script's pure helpers, shell syntax,
 and that the three scenes stay narrow enough for the split-pane layout.
 
+## Documentation site
+
+The VitePress site in `docs/` builds with `make docs-build` (or
+`npm --prefix docs run docs:build`) into `docs/.vitepress/dist`, while
+`make docs-dev` runs the local dev server. `make docs-check` builds the site
+and runs `wrangler deploy --dry-run` to validate the deployment config.
+
+Deployment uses Cloudflare Workers Static Assets configured in
+[`docs/wrangler.jsonc`](../../docs/wrangler.jsonc): Worker name `cometty`, asset
+directory `.vitepress/dist`, `auto-trailing-slash` HTML handling, and the
+VitePress `404.html` for unknown paths. No Worker script or `base` path is
+needed because the site is served from the domain root. `docs/.node-version`
+pins Node 24 for Workers Builds.
+
+One-time Cloudflare setup: connect `jjunac/cometty` to a Workers Builds project
+with root directory `docs`, build command `npm ci && npm run docs:build`, and
+deploy command `npx wrangler deploy`. Optionally watch only `docs/**` and enable
+non-production branch builds for preview URLs. The site is served at
+`cometty.<account-subdomain>.workers.dev`; attach a custom domain in the
+dashboard under Domains & Routes. For a local deploy, authenticate Wrangler
+(`wrangler login`) and run `make docs-deploy`.
+
+[`docs.yml`](../../.github/workflows/docs.yml) verifies pull requests and `main`
+pushes that touch `docs/`: it installs the locked dependencies, builds the
+site, and runs the Wrangler dry-run. It is separate from `ci.yml`, which skips
+docs-only changes.
+
 ## Routine checks
 
 `make verify` runs the local gate in order:

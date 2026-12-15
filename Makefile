@@ -50,7 +50,8 @@ RELEASE_FLAGS = $(if $(strip $(RELEASE_VERSION)),--version '$(RELEASE_VERSION)',
 # Every target is a command rather than an artifact name.
 .PHONY: help build release changelog run run-release test test-release test-scripts check clippy fmt \
 	fmt-check diff-check verify bench bench-compare bench-idle probe-scheduling probe-retained-glyphs \
-	probe-uploads profile bundle capture-demo deps clean docs-install docs-dev docs-build docs-preview
+	probe-uploads profile bundle capture-demo deps clean docs-install docs-dev docs-build docs-preview \
+	docs-check docs-deploy
 
 help: ## Show this target index
 	@printf 'Usage: make <target> [VAR=value]\n\nTargets:\n'
@@ -155,3 +156,10 @@ docs-build: ## Build static documentation site into docs/.vitepress/dist
 
 docs-preview: ## Preview built documentation site (docs/)
 	npm --prefix docs run docs:preview
+
+docs-check: ## Build docs and validate Cloudflare Workers config (dry run)
+	npm --prefix docs run docs:build
+	npm --prefix docs run docs:deploy:dry-run
+
+docs-deploy: docs-build ## Build and deploy documentation site to Cloudflare Workers
+	npm --prefix docs run docs:deploy
