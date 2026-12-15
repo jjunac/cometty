@@ -14,6 +14,7 @@ The root [README](../README.md) is the quick overview for installing and using *
 - [Shell Integration (`OSC 133`, `OSC 7`, `OSC 7501`)](guide/shell-integration.md)
 - [Themes, Fonts & Appearance](guide/themes-and-appearance.md)
 - [Sessions, Updates & What's New](guide/sessions-and-updates.md)
+- [Performance Benchmarks](guide/performance.md)
 - [Keyboard & Mouse Shortcuts](guide/shortcuts.md)
 - [Configuration Reference](guide/configuration.md)
 - [Logs, Safety & Troubleshooting](guide/troubleshooting.md)

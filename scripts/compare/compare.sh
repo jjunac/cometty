@@ -3,10 +3,10 @@
 #
 # Usage:
 #   scripts/compare/compare.sh [--out DIR] [--no-build] [--cometty-app PATH] [compare.py options...]
-#   scripts/compare/compare.sh --report DIR        re-render DIR/summary.md (and publish to BENCHMARK.md unless --no-publish)
+#   scripts/compare/compare.sh --report DIR        re-render DIR/summary.md and DIR/guide.md (and publish to docs/guide/performance.md unless --no-publish)
 #
-# The summary is also copied to BENCHMARK.md at the repository root; pass
-# --no-publish (e.g. for smoke runs) to leave BENCHMARK.md untouched.
+# The guide page is published to docs/guide/performance.md; pass --no-publish
+# (e.g. for smoke runs) to leave the published page untouched.
 #
 # compare.py options (defaults in brackets):
 #   --terminals cometty,terminal,iterm2,ghostty,kitty
@@ -33,10 +33,10 @@ PUBLISH=1
 publish() {
   /usr/bin/python3 -I scripts/compare/report.py "$1"
   if [[ "$PUBLISH" == 1 ]]; then
-    cp "$1/summary.md" BENCHMARK.md
-    printf 'Results: %s/summary.md (copied to BENCHMARK.md)\n' "$1"
+    cp "$1/guide.md" docs/guide/performance.md
+    printf 'Results: %s/summary.md (guide page published to docs/guide/performance.md)\n' "$1"
   else
-    printf 'Results: %s/summary.md\n' "$1"
+    printf 'Results: %s/summary.md (guide page not published)\n' "$1"
   fi
 }
 while [[ $# -gt 0 ]]; do
@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
     --cometty-app) APP="${2:?}"; shift 2 ;;
     --report) REPORT="${2:?}"; shift 2 ;;
     --no-publish) PUBLISH=0; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) PASS+=("$1"); shift ;;
   esac
 done

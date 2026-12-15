@@ -30,6 +30,7 @@
 
 ### Reference & troubleshooting
 
+- **[Performance Benchmarks](performance.md)** — Cross-terminal macOS results against Terminal.app, iTerm2, Ghostty, and kitty: startup, idle CPU and energy, throughput, memory, and key-to-pixel latency.
 - **[Keyboard & Mouse Shortcuts](shortcuts.md)** — Complete shortcut tables for macOS and Linux, mouse modifiers, customizing keybindings, and the macOS menu bar.
 - **[Configuration Reference](configuration.md)** — Every `config.toml` section, key, default value, and live Settings UI behavior.
 - **[Logs, Safety & Troubleshooting](troubleshooting.md)** — Using the in-app Logs viewer, clipboard and local-link safety defaults, and known limitations.

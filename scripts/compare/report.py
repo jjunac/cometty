@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render OUT/summary.md (and summary.csv) from OUT/raw/*.jsonl.
+"""Render OUT/summary.md, OUT/guide.md (and summary.csv) from OUT/raw/*.jsonl.
 
 Medians across runs/samples; spreads are min-max. Usage: report.py OUT
 """
@@ -10,6 +10,19 @@ import math
 import os
 import statistics
 import sys
+
+DISPLAY_NAMES = {
+    "cometty": "Cometty",
+    "terminal": "Terminal.app",
+    "iterm2": "iTerm2",
+    "ghostty": "Ghostty",
+    "kitty": "kitty",
+}
+
+GUIDE_DESCRIPTION = (
+    "Cross-terminal macOS benchmark results comparing Cometty with "
+    "Terminal.app, iTerm2, Ghostty, and kitty."
+)
 
 
 def med(xs):
@@ -68,9 +81,19 @@ def ok(recs, term, suite):
 
 
 def table(head, rows):
-    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out = ["| " + " | ".join(head) + " |", "| " + " | ".join(["---"] * len(head)) + " |"]
     out += ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
     return "\n".join(out) + "\n"
+
+
+def label(term):
+    return DISPLAY_NAMES.get(term, term)
+
+
+def window_text(geometry):
+    if isinstance(geometry, dict) and geometry.get("w") and geometry.get("h"):
+        return "%s×%s" % (geometry["w"], geometry["h"])
+    return str(geometry)
 
 
 def main(out):
@@ -80,27 +103,62 @@ def main(out):
         with open(os.path.join(out, "meta.json")) as f:
             meta = json.load(f)
     terms = [t for t in meta.get("args", {}).get("terminals", "").split(",") if t in recs] or sorted(recs)
-    md, flat = [], []
+    md, gmd, flat = [], [], []
 
     def add(term, suite, metric, value):
         if value is not None:
             flat.append({"terminal": term, "suite": suite, "metric": metric, "value": value})
 
+    def add_table(head, rows, guide_label=True):
+        md.append(table(head, rows))
+        grows = [[label(r[0])] + list(r[1:]) for r in rows] if guide_label else rows
+        gmd.append(table(head, grows))
+
+    def add_body(text):
+        md.append(text)
+        gmd.append(text)
+
     md.append("# Terminal comparison\n")
+    gmd.extend([
+        "---",
+        "title: Performance",
+        "description: %s" % GUIDE_DESCRIPTION,
+        "---",
+        "",
+        "# Performance",
+        "",
+    ])
     env = environment(out)
     if env:
         md.append("Measured %s on %s, macOS %s, %s; cometty revision `%s`. Raw data: `%s`.\n" % (
             env.get("utc", "?"), env.get("cpu", "?"), env.get("macos", "?"), env.get("power", "?"),
             env.get("revision", "?")[:7], os.path.relpath(out)))
+        gmd.append("Measured %s on %s, macOS %s, %s; Cometty revision `%s`.\n" % (
+            env.get("utc", "?"), env.get("cpu", "?"), env.get("macos", "?"), env.get("power", "?"),
+            env.get("revision", "?")[:7]))
         if "Battery" in env.get("power", ""):
-            md.append("> **Warning:** measured on battery power; CPU and GPU may have been throttled.\n")
+            warning = "> **Warning:** measured on battery power; CPU and GPU may have been throttled.\n"
+            md.append(warning)
+            gmd.append(warning)
     d = meta.get("display", {})
     md.append("Display %s Hz (max %s fps), backing scale %s; font %s; window %s; runs %s.\n" % (
         d.get("mode_refresh_hz"), d.get("max_fps"), d.get("backing_scale"), meta.get("font"),
         meta.get("geometry"), meta.get("args", {}).get("runs")))
+    gmd.append("Display %s Hz (max %s fps), backing scale %s; font %s; window %s; runs %s.\n" % (
+        d.get("mode_refresh_hz"), d.get("max_fps"), d.get("backing_scale"), meta.get("font"),
+        window_text(meta.get("geometry")), meta.get("args", {}).get("runs")))
     md.append("Host-specific measurements; see docs/dev/performance.md for what each number does and "
               "does not include. Medians; ranges are min-max across runs.\n")
-    md.append(table(["Terminal", "Version"], [[t, meta.get("versions", {}).get(t, "?")] for t in terms]))
+    gmd.append(
+        "These benchmarks compare the real macOS applications under matched window, font, history, "
+        "and configuration settings. Measurements are host-specific—CPU, GPU, display refresh rate, "
+        "and power source all affect the numbers—so treat them as a snapshot of one Mac rather than "
+        "a universal ranking. See [Performance measurement](../dev/performance.md) for the "
+        "methodology, what each suite does and does not include, and how to reproduce a run.\n")
+    gmd.append("Medians are shown; ranges are min–max across runs.\n")
+    gmd.append("## Terminals\n")
+    md.append("## Terminals\n")
+    add_table(["Terminal", "Version"], [[t, meta.get("versions", {}).get(t, "?")] for t in terms])
 
     # Geometry actually obtained.
     geo = []
@@ -112,9 +170,9 @@ def main(out):
                 if tty:
                     sizes.add("%dx%d" % (tty["cols"], tty["rows"]))
         geo.append([t, ", ".join(sorted(sizes)) or "-"])
-    md.append("## Grid size\n\nThroughput, latency and memory depend on cols×rows; differences "
-              "come from each terminal's cell metrics, padding and chrome at the same window size.\n")
-    md.append(table(["Terminal", "cols×rows"], geo))
+    add_body("## Grid size\n\nThroughput, latency and memory depend on cols×rows; differences "
+             "come from each terminal's cell metrics, padding and chrome at the same window size.\n")
+    add_table(["Terminal", "cols×rows"], geo)
 
     rows = []
     for t in terms:
@@ -126,8 +184,8 @@ def main(out):
         add(t, "startup", "window_ms", med(w))
         add(t, "startup", "agent_ms", med(ag))
     if rows:
-        md.append("## Startup\n\nLaunch command → first on-screen window / → agent process start.\n")
-        md.append(table(["Terminal", "window ms", "child ms", "window range"], rows))
+        add_body("## Startup\n\nLaunch command → first on-screen window / → agent process start.\n")
+        add_table(["Terminal", "window ms", "child ms", "window range"], rows)
 
     rows = []
     for t in terms:
@@ -141,8 +199,8 @@ def main(out):
         add(t, "idle", "wakeups_s", med(wk))
         add(t, "idle", "energy_mw", med(en))
     if rows:
-        md.append("## Idle (one window, cursor blink off)\n")
-        md.append(table(["Terminal", "CPU %", "CPU range", "wakeups/s", "energy mW"], rows))
+        add_body("## Idle (one window, cursor blink off)\n")
+        add_table(["Terminal", "CPU %", "CPU range", "wakeups/s", "energy mW"], rows)
 
     wls = []
     for t in terms:
@@ -151,9 +209,9 @@ def main(out):
                 if w not in wls:
                     wls.append(w)
     if wls:
-        md.append("## Throughput (DA1-synchronized; parse, not presentation)\n")
-        md.append("MiB/s, median of all samples (higher is better); terminal CPU seconds per MiB in "
-                  "parentheses.\n")
+        add_body("## Throughput (DA1-synchronized; parse, not presentation)\n")
+        add_body("MiB/s, median of all samples (higher is better); terminal CPU seconds per MiB in "
+                 "parentheses.\n")
         rows = []
         for t in terms:
             row = [t]
@@ -166,7 +224,7 @@ def main(out):
                 add(t, "throughput", w + "_mib_s", rate)
                 add(t, "throughput", w + "_cpu_s_per_mib", cpu)
             rows.append(row)
-        md.append(table(["Terminal"] + wls, rows))
+        add_table(["Terminal"] + wls, rows)
 
     labels = []
     for t in terms:
@@ -175,9 +233,10 @@ def main(out):
                 if p["label"] not in labels:
                     labels.append(p["label"])
     if labels:
-        md.append("## Memory (phys_footprint, MiB, all terminal-owned processes)\n")
+        add_body("## Memory (phys_footprint, MiB, all terminal-owned processes)\n")
         md.append("Includes GPU/IOSurface memory attributed to the process. `footprint/` has the "
                   "per-category breakdown for every checkpoint.\n")
+        gmd.append("Includes GPU/IOSurface memory attributed to the process.\n")
         rows = []
         for t in terms:
             row = [t]
@@ -189,7 +248,7 @@ def main(out):
             row.append(fmt(peak))
             add(t, "memory", "peak_mib", peak)
             rows.append(row)
-        md.append(table(["Terminal"] + labels + ["peak"], rows))
+        add_table(["Terminal"] + labels + ["peak"], rows)
 
     rows = []
     for t in terms:
@@ -205,20 +264,22 @@ def main(out):
             for p in (50, 95, 99):
                 add(t, "latency_" + mode, "p%d_ms" % p, pct(ms, p))
     if rows:
-        md.append("## Key → pixel latency (ms)\n")
-        md.append("Post of a synthetic key event → display time of the first captured frame showing "
-                  "the change. Includes capture quantization at the display rate (common to all). "
-                  "`loaded`: another tab floods ASCII output meanwhile. `input` is key post → bytes "
-                  "read by the child.\n")
-        md.append(table(["Terminal", "mode", "p50", "p95", "p99", "max", "input p50", "misses", "n"], rows))
+        add_body("## Key → pixel latency (ms)\n")
+        add_body("Post of a synthetic key event → display time of the first captured frame showing "
+                 "the change. Includes capture quantization at the display rate (common to all). "
+                 "`loaded`: another tab floods ASCII output meanwhile. `input` is key post → bytes "
+                 "read by the child.\n")
+        add_table(["Terminal", "mode", "p50", "p95", "p99", "max", "input p50", "misses", "n"], rows)
 
     fails = [(t, r["run"], r["suite"], r["error"]) for t in terms for r in recs[t] if not r["ok"]]
     if fails:
-        md.append("## Failures\n")
-        md.append(table(["Terminal", "run", "suite", "error"], [list(f) for f in fails]))
+        add_body("## Failures\n")
+        add_table(["Terminal", "run", "suite", "error"], [list(f) for f in fails])
 
     with open(os.path.join(out, "summary.md"), "w") as f:
         f.write("\n".join(md))
+    with open(os.path.join(out, "guide.md"), "w") as f:
+        f.write("\n".join(gmd))
     with open(os.path.join(out, "summary.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["terminal", "suite", "metric", "value"])
         w.writeheader()

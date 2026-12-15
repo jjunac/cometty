@@ -236,8 +236,8 @@ Terminal.app, iTerm2, Ghostty, and kitty on one Mac. The procedure is fully scri
 make bench-compare                                   # all terminals and suites, 3 runs
 make bench-compare COMPARE_TERMINALS=cometty,kitty COMPARE_SUITES=throughput COMPARE_RUNS=1
 bash scripts/compare/compare.sh --help               # every option
-bash scripts/compare/compare.sh --report DIR         # re-render (and publish) a summary
-make bench-compare COMPARE_RUNS=1 COMPARE_ARGS=--no-publish   # smoke run, keep BENCHMARK.md
+bash scripts/compare/compare.sh --report DIR         # re-render (and publish) the summary and guide page
+make bench-compare COMPARE_RUNS=1 COMPARE_ARGS=--no-publish   # smoke run, keep docs/guide/performance.md
 ```
 
 Run it from a terminal that is **not** being measured. A separate cometty works,
@@ -280,23 +280,24 @@ Dynamic Profile is removed too.
 
 Results go to `target/compare/<UTC>/`:
 
-- `summary.md` and `summary.csv`: medians and min–max ranges.
+- `summary.md` and `summary.csv`: medians and min–max ranges, plus the raw output path.
+- `guide.md`: the user-facing page copied to [`docs/guide/performance.md`](../guide/performance.md).
 - `raw/*.jsonl`: every sample.
 - `footprint/`: per-checkpoint breakdowns.
 - `config/`: the exact configs used.
 - `meta.json`, `environment.txt`, `source.patch`, and copies of the scripts.
 
-The summary is also copied to [`BENCHMARK.md`](../../BENCHMARK.md) at the repository root.
-Its header records the date, host, power source and cometty revision. A run on
-battery power gets a warning. `--no-publish` leaves the copy untouched, so use it
-for smoke or partial runs.
+`guide.md` is copied to [`docs/guide/performance.md`](../guide/performance.md) unless
+`--no-publish` is passed. Its header records the date, host, power source and Cometty
+revision. A run on battery power gets a warning. `--no-publish` leaves the published
+page untouched, so use it for smoke or partial runs.
 
 These are host-specific measurements. They are not CI thresholds. Re-run on the same
 host when you compare revisions.
 
 Validation status: a single-run comparison across all five terminals and suites
-is recorded in [`BENCHMARK.md`](../../BENCHMARK.md). A full multi-run comparison
-has not been recorded yet.
+is recorded in the [Performance guide page](../guide/performance.md). A full
+multi-run comparison has not been recorded yet.
 
 ### Diagnosing throughput, rather than ranking terminals
 
@@ -366,7 +367,7 @@ Artifacts include exact source/config/ops (including local dependency patches),
 binary/lockfile hashes, per-sample
 process CPU, DA1 success, and optional stderr/native samples. Instrumented runs
 are diagnostic evidence, not headline comparison scores. None of these commands
-publishes or overwrites `BENCHMARK.md`.
+publishes or overwrites `docs/guide/performance.md`.
 
 ### Idle probe (macOS)
 

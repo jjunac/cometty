@@ -46,6 +46,7 @@ export default defineConfig({
         {
           text: 'Reference & Troubleshooting',
           items: [
+            { text: 'Performance Benchmarks', link: '/guide/performance' },
             { text: 'Keyboard & Mouse Shortcuts', link: '/guide/shortcuts' },
             { text: 'Configuration Reference', link: '/guide/configuration' },
             { text: 'Logs, Safety & Troubleshooting', link: '/guide/troubleshooting' },

@@ -179,6 +179,7 @@ updates, privacy, and known limitations.
 ## Documentation & Contributing
 
 - **For users:** [User Guide](docs/guide/index.md) ·
-  [Configuration Reference](docs/guide/configuration.md) · [Roadmap](ROADMAP.md)
+  [Configuration Reference](docs/guide/configuration.md) ·
+  [Performance Benchmarks](docs/guide/performance.md) · [Roadmap](ROADMAP.md)
 - **For contributors:** [Contributing Guide](CONTRIBUTING.md) ·
   [Architecture & Technical Docs](docs/dev/index.md)

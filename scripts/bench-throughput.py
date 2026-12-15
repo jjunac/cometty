@@ -4,7 +4,7 @@
 Usage: python3 scripts/bench-throughput.py [NEW_OUTPUT_DIRECTORY]
 Environment: COMETTY_BENCH_{COLS,ROWS,CHUNK,SAMPLES,CASE,LANE,FONT_SIZE,FONT,PROFILE_SECONDS}.
 CASE/LANE accept comma-separated filters. Outputs and source snapshots are kept
-under target/perf by default; BENCHMARK.md is never modified.
+under target/perf by default; docs/guide/performance.md is never modified.
 """
 import argparse
 import datetime

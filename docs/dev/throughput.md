@@ -37,8 +37,9 @@ description of current hot paths. Implemented fixes, in priority order:
 New baselines and A/Bs use the **same Intel i5 / Iris Plus Mac**, AC power,
 release/locked Rust 1.96.1, 118×37 cells, 14-point font at 2×, 1000×700-point
 window, 10k history and quiet logging. They are not comparisons to the M3 Pro
-rates in `BENCHMARK.md` (which was unchanged at the time of this 2026-10-28
-write-up and later refreshed on 2026-10-29 to revision `a6db46e`). Unique artifact directories
+rates in the then-root `BENCHMARK.md` (which was unchanged at the time of this
+2026-10-28 write-up and later refreshed on 2026-10-29 to revision `a6db46e`; it
+has since been replaced by the [Performance guide page](../guide/performance.md)). Unique artifact directories
 under `target/perf/fixes-*` preserve dirty source, local dependency, lockfile,
 payloads and binary hashes. Headline GUI runs have profiling/counters **off**.
 
@@ -170,8 +171,8 @@ search. There is still no application-wide RAM or GUI-latency guarantee.
 
 ## Investigation baseline (before fixes)
 
-Investigation of `BENCHMARK.md` at `a6d04f7` (terminal code unchanged from the
-reported `40cac47`). **These are measurements on 2026-10-27, not performance
+Investigation of the then-root `BENCHMARK.md` at `a6d04f7` (terminal code
+unchanged from the reported `40cac47`). **These are measurements on 2026-10-27, not performance
 guarantees. The investigation itself installed diagnostics only; the fixes above
 were implemented afterwards. Code-path descriptions below refer to that baseline.**
 
@@ -414,8 +415,9 @@ approach the fastest terminals.
 No other terminals were re-ranked on this Intel host, no GPU execution trace was
 collected, and no fixes were validated on the original M3 Pro. Font-selection
 ablations are headless layout experiments, not screenshot correctness checks.
-The original `BENCHMARK.md` was unchanged at this baseline (later refreshed to
-`a6db46e` on 2026-10-29).
+The original root `BENCHMARK.md` was unchanged at this baseline (later
+refreshed to `a6db46e` on 2026-10-29; now superseded by the
+[Performance guide page](../guide/performance.md)).
 
 ## Reproduction and artifacts
 
