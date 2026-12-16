@@ -25,12 +25,7 @@ pub(super) fn is_titlebar_double_click(
 }
 
 impl App {
-    pub(crate) fn on_mouse_input(
-        &mut self,
-        button: MouseButton,
-        state: ElementState,
-        egui_consumed: bool,
-    ) {
+    pub(crate) fn on_mouse_input(&mut self, button: MouseButton, state: ElementState) {
         // A divider press starts a drag and its release ends it; neither
         // reaches the panes underneath.
         if button == MouseButton::Left {
@@ -68,7 +63,7 @@ impl App {
                 .or_else(|| self.clamped_cell_under_cursor()),
             gutter_row: self.prompt_gutter_row_under_cursor(),
         };
-        self.route_mouse_input(button, state, egui_consumed, hit);
+        self.route_mouse_input(button, state, hit);
     }
 
     /// Open the tab context menu for foreground `tab_id` at logical `pos`.
@@ -119,7 +114,6 @@ impl App {
         &mut self,
         button: MouseButton,
         state: ElementState,
-        egui_consumed: bool,
         notice: Option<crate::renderer::update_ui::NoticeTarget>,
         cell: Option<(usize, usize)>,
         clamped_cell: Option<(usize, usize)>,
@@ -127,7 +121,6 @@ impl App {
         self.route_mouse_input(
             button,
             state,
-            egui_consumed,
             PointerHit {
                 notice,
                 cell,
@@ -141,7 +134,6 @@ impl App {
         &mut self,
         button: MouseButton,
         state: ElementState,
-        egui_consumed: bool,
         hit: PointerHit,
     ) {
         if state == ElementState::Pressed {
@@ -161,19 +153,9 @@ impl App {
         if self.handle_tab_drag_mouse(button, state) {
             return;
         }
-        // While the close-confirmation modal is open, all pointer presses belong
-        // to the modal (handled by egui) and never reach selection, links,
-        // chrome, or terminal mouse reporting. Releases still flow through so a
-        // drag started beforehand cannot stick.
-        if self.confirm_close.is_some() && state == ElementState::Pressed {
-            self.last_mouse_report = None;
-            return;
-        }
-        // While the settings panel is open, presses over egui chrome belong
-        // to the panel (window drag, widget clicks), not to
-        // terminal selection. Releases always flow through so a drag started
-        // before the panel opened can't stick.
-        if self.settings.open && egui_consumed && state == ElementState::Pressed {
+        // Settings and confirmation block new terminal gestures even when
+        // egui doesn't claim the press. Existing gestures can still release.
+        if (self.confirm_close.is_some() || self.settings.open) && state == ElementState::Pressed {
             self.last_mouse_report = None;
             return;
         }

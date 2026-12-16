@@ -42,7 +42,7 @@ fn tab_drag_activates_once_and_captures_motion_wheel_other_presses_and_release()
     assert_eq!(app.active, 0, "jitter is still a click");
     app.on_cursor_moved(170.0, 100.0);
     assert_eq!(app.tabs[app.active].id, 91);
-    app.on_mouse_input(MouseButton::Right, ElementState::Pressed, false);
+    app.on_mouse_input(MouseButton::Right, ElementState::Pressed);
     assert_eq!(
         app.mouse_pressed, 0,
         "chrome presses do not become terminal buttons"
@@ -53,7 +53,7 @@ fn tab_drag_activates_once_and_captures_motion_wheel_other_presses_and_release()
         0,
         "wheel over the captured grid does not scroll it"
     );
-    app.on_mouse_input(MouseButton::Left, ElementState::Released, false);
+    app.on_mouse_input(MouseButton::Left, ElementState::Released);
     assert!(
         app.tabs[1].selecting,
         "a strip release does not finalize a terminal selection"
@@ -84,7 +84,7 @@ fn cancelled_drag_keeps_its_release_guard_across_escape_or_focus_loss() {
             assert!(app.tab_drag.captures_pointer());
         }
         assert_eq!(app.tab_drag.source(), None);
-        app.on_mouse_input(MouseButton::Left, ElementState::Released, false);
+        app.on_mouse_input(MouseButton::Left, ElementState::Released);
         assert!(
             app.tabs[1].selecting,
             "cancelled release still belongs to the strip"
@@ -123,7 +123,7 @@ fn lone_foreground_press_captures_release_without_cancelling_the_click_or_losing
         assert_eq!(app.tab_drag.source(), None);
         assert!(app.tab_drag.captures_pointer());
         app.on_cursor_moved(152.0, 20.0);
-        app.on_mouse_input(MouseButton::Left, ElementState::Released, false);
+        app.on_mouse_input(MouseButton::Left, ElementState::Released);
         assert!(!app.tab_drag.suppress_clicks());
         assert!(!app.tab_drag.captures_pointer());
         assert!(inputs.iter().all(|input| input.try_recv().is_err()));
@@ -248,7 +248,6 @@ fn confirm_close_modal_gates_hover_and_blocks_grid_presses_wheel_and_focus_dismi
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         None,
         Some((2, 0)),
         Some((2, 0)),
@@ -265,6 +264,35 @@ fn confirm_close_modal_gates_hover_and_blocks_grid_presses_wheel_and_focus_dismi
 }
 
 #[test]
+fn settings_blocks_new_terminal_presses_but_completes_existing_gestures() {
+    use winit::event::{ElementState, MouseButton};
+
+    let (mut app, inputs) = mouse_app();
+    let cell = Some((2, 0));
+    let route = |app: &mut super::App, state| {
+        app.route_mouse_input_at(MouseButton::Left, state, None, cell, cell);
+    };
+    app.settings.open = true;
+    route(&mut app, ElementState::Pressed);
+    assert!(!app.tabs[0].selecting);
+    assert!(app.tabs[0].selection.is_none());
+
+    app.tabs[0].terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+    route(&mut app, ElementState::Pressed);
+    assert!(inputs[0].try_recv().is_err());
+    assert_eq!(app.mouse_pressed, 0);
+
+    app.settings.open = false;
+    route(&mut app, ElementState::Pressed);
+    assert_eq!(inputs[0].try_recv().unwrap(), b"\x1b[<0;3;1M");
+
+    app.settings.open = true;
+    route(&mut app, ElementState::Released);
+    assert_eq!(inputs[0].try_recv().unwrap(), b"\x1b[<0;3;1m");
+    assert_eq!(app.mouse_pressed, 0);
+}
+
+#[test]
 fn presses_on_the_update_notice_are_chrome() {
     use crate::renderer::update_ui::NoticeTarget;
     use winit::event::{ElementState, MouseButton};
@@ -276,27 +304,13 @@ fn presses_on_the_update_notice_are_chrome() {
         NoticeTarget::Open,
     ] {
         for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
-            app.route_mouse_input_at(
-                button,
-                ElementState::Pressed,
-                true,
-                Some(target),
-                None,
-                None,
-            );
+            app.route_mouse_input_at(button, ElementState::Pressed, Some(target), None, None);
             assert_eq!(
                 app.mouse_pressed, 0,
                 "{target:?} {button:?} is no grid press"
             );
             assert!(!app.link_press);
-            app.route_mouse_input_at(
-                button,
-                ElementState::Released,
-                true,
-                Some(target),
-                None,
-                None,
-            );
+            app.route_mouse_input_at(button, ElementState::Released, Some(target), None, None);
             assert_eq!(app.mouse_pressed, 0);
         }
     }
@@ -309,20 +323,12 @@ fn presses_on_the_update_notice_are_chrome() {
 
     // Control: the same press off the notice is a terminal press, and a
     // drag that ends over the notice still finishes its selection.
-    app.route_mouse_input_at(
-        MouseButton::Left,
-        ElementState::Pressed,
-        false,
-        None,
-        None,
-        None,
-    );
+    app.route_mouse_input_at(MouseButton::Left, ElementState::Pressed, None, None, None);
     assert_eq!(app.mouse_pressed, 1);
     app.tabs[0].selecting = true;
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Released,
-        false,
         Some(NoticeTarget::Later),
         None,
         None,
@@ -348,7 +354,6 @@ fn sgr_click_reports_released_button_and_suppresses_same_cell_drag_jitter() {
         app.route_mouse_input_at(
             button,
             ElementState::Pressed,
-            false,
             None,
             Some((4, 1)),
             Some((4, 1)),
@@ -366,7 +371,6 @@ fn sgr_click_reports_released_button_and_suppresses_same_cell_drag_jitter() {
         app.route_mouse_input_at(
             button,
             ElementState::Released,
-            false,
             None,
             Some((4, 1)),
             Some((4, 1)),
@@ -393,7 +397,6 @@ fn sgr_drag_emits_only_after_leaving_press_cell_and_handles_off_grid_release() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         None,
         Some((3, 0)),
         Some((3, 0)),
@@ -411,7 +414,6 @@ fn sgr_drag_emits_only_after_leaving_press_cell_and_handles_off_grid_release() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Released,
-        false,
         None,
         None,
         Some((6, 0)),
@@ -422,21 +424,13 @@ fn sgr_drag_emits_only_after_leaving_press_cell_and_handles_off_grid_release() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         None,
         Some((2, 1)),
         Some((2, 1)),
     );
     assert_eq!(inputs[0].try_recv().unwrap(), b"\x1b[<0;3;2M");
     app.on_cursor_left();
-    app.route_mouse_input_at(
-        MouseButton::Left,
-        ElementState::Released,
-        false,
-        None,
-        None,
-        None,
-    );
+    app.route_mouse_input_at(MouseButton::Left, ElementState::Released, None, None, None);
     assert_eq!(inputs[0].try_recv().unwrap(), b"\x1b[<0;3;2m");
 }
 
@@ -454,7 +448,6 @@ fn mouse_reporting_pairs_presses_and_releases_across_shift_chrome_and_tabs() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Released,
-        false,
         None,
         Some((2, 0)),
         Some((2, 0)),
@@ -467,7 +460,6 @@ fn mouse_reporting_pairs_presses_and_releases_across_shift_chrome_and_tabs() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         None,
         Some((1, 0)),
         Some((1, 0)),
@@ -480,7 +472,6 @@ fn mouse_reporting_pairs_presses_and_releases_across_shift_chrome_and_tabs() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Released,
-        false,
         None,
         Some((3, 0)),
         Some((3, 0)),
@@ -493,7 +484,6 @@ fn mouse_reporting_pairs_presses_and_releases_across_shift_chrome_and_tabs() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         None,
         Some((2, 0)),
         Some((2, 0)),
@@ -503,7 +493,6 @@ fn mouse_reporting_pairs_presses_and_releases_across_shift_chrome_and_tabs() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Released,
-        false,
         None,
         Some((2, 0)),
         Some((2, 0)),
@@ -516,7 +505,6 @@ fn mouse_reporting_pairs_presses_and_releases_across_shift_chrome_and_tabs() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         None,
         Some((2, 0)),
         Some((2, 0)),
@@ -526,7 +514,6 @@ fn mouse_reporting_pairs_presses_and_releases_across_shift_chrome_and_tabs() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Released,
-        false,
         None,
         Some((2, 0)),
         Some((2, 0)),
@@ -544,7 +531,6 @@ fn sgr_multi_button_chord_reports_each_released_button_and_remaining_drag() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         None,
         Some((1, 0)),
         Some((1, 0)),
@@ -553,7 +539,6 @@ fn sgr_multi_button_chord_reports_each_released_button_and_remaining_drag() {
     app.route_mouse_input_at(
         MouseButton::Right,
         ElementState::Pressed,
-        false,
         None,
         Some((1, 0)),
         Some((1, 0)),
@@ -563,7 +548,6 @@ fn sgr_multi_button_chord_reports_each_released_button_and_remaining_drag() {
     app.route_mouse_input_at(
         MouseButton::Left,
         ElementState::Released,
-        false,
         None,
         Some((1, 0)),
         Some((1, 0)),
@@ -578,7 +562,6 @@ fn sgr_multi_button_chord_reports_each_released_button_and_remaining_drag() {
     app.route_mouse_input_at(
         MouseButton::Right,
         ElementState::Released,
-        false,
         None,
         Some((2, 0)),
         Some((2, 0)),
@@ -695,7 +678,6 @@ fn tab_menu_guards_and_outside_grid_dismiss_swallows_press_and_pty_mouse() {
         app.route_mouse_input_at(
             button,
             ElementState::Pressed,
-            false,
             None,
             Some((2, 0)),
             Some((2, 0)),
@@ -708,7 +690,6 @@ fn tab_menu_guards_and_outside_grid_dismiss_swallows_press_and_pty_mouse() {
         app.route_mouse_input_at(
             button,
             ElementState::Released,
-            false,
             None,
             Some((2, 0)),
             Some((2, 0)),
@@ -750,7 +731,6 @@ fn gutter_click_and_quad_click_select_command_output_and_fallback_without_marks(
     app.route_mouse_input(
         MouseButton::Left,
         ElementState::Pressed,
-        false,
         super::press::PointerHit {
             notice: None,
             cell: None,
@@ -774,7 +754,6 @@ fn gutter_click_and_quad_click_select_command_output_and_fallback_without_marks(
         app.route_mouse_input_at(
             MouseButton::Left,
             ElementState::Pressed,
-            false,
             None,
             Some((1, 1)),
             Some((1, 1)),
@@ -782,7 +761,6 @@ fn gutter_click_and_quad_click_select_command_output_and_fallback_without_marks(
         app.route_mouse_input_at(
             MouseButton::Left,
             ElementState::Released,
-            false,
             None,
             Some((1, 1)),
             Some((1, 1)),
@@ -799,7 +777,6 @@ fn gutter_click_and_quad_click_select_command_output_and_fallback_without_marks(
         app.route_mouse_input_at(
             MouseButton::Left,
             ElementState::Pressed,
-            false,
             None,
             Some((1, 3)),
             Some((1, 3)),

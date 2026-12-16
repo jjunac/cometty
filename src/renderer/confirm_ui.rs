@@ -136,179 +136,155 @@ pub(crate) fn show_confirm_close(
     confirm: &ConfirmClose,
     theme: Theme,
 ) -> (Option<ConfirmAction>, ConfirmRects) {
-    let viewport = ctx.viewport_rect();
-    // Full-viewport scrim absorbing pointer presses/drags so controls behind
-    // the modal (Settings, Logs, Find bar) cannot be clicked through it.
-    egui::Area::new(egui::Id::new("confirm-close-backdrop"))
-        .fixed_pos(viewport.min)
-        .order(egui::Order::Tooltip)
-        .show(ctx, |ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(viewport.size(), egui::Sense::CLICK | egui::Sense::DRAG);
-            ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
-        });
-
     let frame_pad = f32::from(CARD_INNER_MARGIN) * 2.0 + 2.0;
-    let outer_max_w = (viewport.width() - EDGE_MARGIN * 2.0).max(1.0);
+    let outer_max_w = (ctx.viewport_rect().width() - EDGE_MARGIN * 2.0).max(1.0);
     let inner_max_w = (outer_max_w.min(CARD_MAX_WIDTH) - frame_pad).max(1.0);
     let inner_min_w = (CARD_MIN_WIDTH - frame_pad).max(1.0).min(inner_max_w);
     let fg = theme.foreground.as_egui_color();
     let dot_color = theme.ansi(3).as_egui_color();
     let bg_tag_color = theme.ansi(4).as_egui_color();
 
-    let area = egui::Area::new(egui::Id::new("confirm-close-dialog"))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .order(egui::Order::Tooltip)
-        .show(ctx, |ui| {
-            let mut action = None;
-            let mut rects = ConfirmRects::default();
-            egui::Frame::popup(ui.style())
+    let id = egui::Id::new("confirm-close-dialog");
+    // Sharing a layer keeps a backdrop press from raising the scrim above the card.
+    let modal = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).order(egui::Order::Tooltip))
+        .backdrop_color(egui::Color32::from_black_alpha(120))
+        .frame(
+            egui::Frame::popup(&ctx.global_style())
                 .fill(theme.background.as_egui_color())
                 .stroke(egui::Stroke::new(1.0, theme.tab_border.as_egui_color()))
                 .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(CARD_INNER_MARGIN))
-                .show(ui, |ui| {
-                    ui.set_min_width(inner_min_w);
-                    ui.set_max_width(inner_max_w);
-                    text_line(
-                        ui,
-                        egui::RichText::new(confirm.headline())
-                            .color(fg)
-                            .strong()
-                            .size(15.0),
-                    );
-                    ui.add_space(4.0);
-                    text_line(
-                        ui,
-                        egui::RichText::new(confirm.summary()).color(fg.gamma_multiply(0.8)),
-                    );
+                .inner_margin(egui::Margin::same(CARD_INNER_MARGIN)),
+        )
+        .show(ctx, |ui| {
+            let mut action = None;
+            let mut rects = ConfirmRects::default();
+            ui.set_min_width(inner_min_w);
+            ui.set_max_width(inner_max_w);
+            text_line(
+                ui,
+                egui::RichText::new(confirm.headline())
+                    .color(fg)
+                    .strong()
+                    .size(15.0),
+            );
+            ui.add_space(4.0);
+            text_line(
+                ui,
+                egui::RichText::new(confirm.summary()).color(fg.gamma_multiply(0.8)),
+            );
 
-                    if !confirm.jobs.is_empty() {
-                        ui.add_space(10.0);
-                        let list_frame = egui::Frame::new()
-                            .fill(theme.scrollbar_track.as_egui_color())
-                            .stroke(egui::Stroke::new(
-                                1.0,
-                                theme.tab_border.as_egui_color().gamma_multiply(0.6),
-                            ))
-                            .corner_radius(egui::CornerRadius::same(5))
-                            .inner_margin(egui::Margin::symmetric(10, 8))
+            if !confirm.jobs.is_empty() {
+                ui.add_space(10.0);
+                let list_frame = egui::Frame::new()
+                    .fill(theme.scrollbar_track.as_egui_color())
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        theme.tab_border.as_egui_color().gamma_multiply(0.6),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let scroll_out = egui::ScrollArea::vertical()
+                            .id_salt("confirm-close-jobs")
+                            .max_height(JOB_LIST_MAX_HEIGHT)
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                let scroll_out = egui::ScrollArea::vertical()
-                                    .id_salt("confirm-close-jobs")
-                                    .max_height(JOB_LIST_MAX_HEIGHT)
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| {
-                                        for (idx, job) in confirm.jobs.iter().enumerate() {
-                                            if idx > 0 {
-                                                ui.add_space(4.0);
-                                            }
-                                            let (primary, secondary) = job.display_parts();
-                                            ui.horizontal_wrapped(|ui| {
-                                                let (dot_rect, _) = ui.allocate_exact_size(
-                                                    egui::vec2(8.0, 14.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                                ui.painter().circle_filled(
-                                                    dot_rect.center(),
-                                                    3.0,
-                                                    dot_color,
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(primary)
-                                                            .color(fg)
-                                                            .strong(),
-                                                    )
-                                                    .selectable(false),
-                                                );
-                                                if let Some(label) = secondary {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            egui::RichText::new(format!(
-                                                                "— {label}"
-                                                            ))
-                                                            .color(fg.gamma_multiply(0.7)),
-                                                        )
-                                                        .selectable(false),
-                                                    );
-                                                }
-                                                if job.background {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            egui::RichText::new("(background)")
-                                                                .small()
-                                                                .color(bg_tag_color),
-                                                        )
-                                                        .selectable(false),
-                                                    );
-                                                }
-                                            });
+                                for (idx, job) in confirm.jobs.iter().enumerate() {
+                                    if idx > 0 {
+                                        ui.add_space(4.0);
+                                    }
+                                    let (primary, secondary) = job.display_parts();
+                                    ui.horizontal_wrapped(|ui| {
+                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(8.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(
+                                            dot_rect.center(),
+                                            3.0,
+                                            dot_color,
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(primary).color(fg).strong(),
+                                            )
+                                            .selectable(false),
+                                        );
+                                        if let Some(label) = secondary {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!("— {label}"))
+                                                        .color(fg.gamma_multiply(0.7)),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        }
+                                        if job.background {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new("(background)")
+                                                        .small()
+                                                        .color(bg_tag_color),
+                                                )
+                                                .selectable(false),
+                                            );
                                         }
                                     });
-                                scroll_out.content_size.y > scroll_out.inner_rect.height() + 1.0
+                                }
                             });
-                        rects.job_list = Some(list_frame.response.rect);
-                        rects.list_scrollable = list_frame.inner;
-                    }
+                        scroll_out.content_size.y > scroll_out.inner_rect.height() + 1.0
+                    });
+                rects.job_list = Some(list_frame.response.rect);
+                rects.list_scrollable = list_frame.inner;
+            }
 
-                    ui.add_space(14.0);
-                    let show_buttons =
-                        |ui: &mut egui::Ui,
-                         rects: &mut ConfirmRects,
-                         action: &mut Option<ConfirmAction>| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let (confirm_clicked, confirm_rect) = modal_button(
-                                        ui,
-                                        ConfirmTarget::Confirm,
-                                        confirm.confirm_label(),
-                                        true,
-                                        theme,
-                                    );
-                                    rects.confirm = Some(confirm_rect);
-                                    if confirm_clicked {
-                                        *action = Some(ConfirmAction::Confirm);
-                                    }
-                                    ui.add_space(4.0);
-                                    let (cancel_clicked, cancel_rect) = modal_button(
-                                        ui,
-                                        ConfirmTarget::Cancel,
-                                        "Cancel",
-                                        false,
-                                        theme,
-                                    );
-                                    rects.cancel = Some(cancel_rect);
-                                    if cancel_clicked {
-                                        *action = Some(ConfirmAction::Cancel);
-                                    }
-                                },
-                            );
-                        };
-                    let hint = egui::Label::new(
-                        egui::RichText::new("Enter to confirm · Esc to cancel")
-                            .small()
-                            .color(fg.gamma_multiply(0.55)),
-                    )
-                    .selectable(false);
-                    if ui.available_width() >= 340.0 {
-                        ui.horizontal(|ui| {
-                            ui.add(hint);
-                            show_buttons(ui, &mut rects, &mut action);
-                        });
-                    } else {
-                        ui.add(hint);
-                        ui.add_space(6.0);
-                        show_buttons(ui, &mut rects, &mut action);
+            ui.add_space(14.0);
+            let show_buttons = |ui: &mut egui::Ui,
+                                rects: &mut ConfirmRects,
+                                action: &mut Option<ConfirmAction>| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (confirm_clicked, confirm_rect) = modal_button(
+                        ui,
+                        ConfirmTarget::Confirm,
+                        confirm.confirm_label(),
+                        true,
+                        theme,
+                    );
+                    rects.confirm = Some(confirm_rect);
+                    if confirm_clicked {
+                        *action = Some(ConfirmAction::Confirm);
+                    }
+                    ui.add_space(4.0);
+                    let (cancel_clicked, cancel_rect) =
+                        modal_button(ui, ConfirmTarget::Cancel, "Cancel", false, theme);
+                    rects.cancel = Some(cancel_rect);
+                    if cancel_clicked {
+                        *action = Some(ConfirmAction::Cancel);
                     }
                 });
+            };
+            let hint = egui::Label::new(
+                egui::RichText::new("Enter to confirm · Esc to cancel")
+                    .small()
+                    .color(fg.gamma_multiply(0.55)),
+            )
+            .selectable(false);
+            if ui.available_width() >= 340.0 {
+                ui.horizontal(|ui| {
+                    ui.add(hint);
+                    show_buttons(ui, &mut rects, &mut action);
+                });
+            } else {
+                ui.add(hint);
+                ui.add_space(6.0);
+                show_buttons(ui, &mut rects, &mut action);
+            }
             (action, rects)
         });
-    let (action, mut rects) = area.inner;
-    rects.body = Some(area.response.rect);
+    let (action, mut rects) = modal.inner;
+    rects.body = Some(modal.response.rect);
     (action, rects)
 }
 
@@ -453,8 +429,9 @@ mod tests {
         let confirm = sample_confirm();
         let ctx = egui::Context::default();
         let mut underneath_clicked = false;
-        let run = |events: Vec<egui::Event>, underneath_clicked: &mut bool| {
+        let run = |events: Vec<egui::Event>, show_modal, underneath_clicked: &mut bool| {
             let mut action = None;
+            let mut rects = ConfirmRects::default();
             let output = ctx.run_ui(input(events), |ui| {
                 egui::Area::new(egui::Id::new("underneath"))
                     .fixed_pos(egui::pos2(8.0, 8.0))
@@ -464,16 +441,19 @@ mod tests {
                             *underneath_clicked = true;
                         }
                     });
-                action = show_confirm_close(ui.ctx(), &confirm, Theme::default()).0;
+                if show_modal {
+                    (action, rects) = show_confirm_close(ui.ctx(), &confirm, Theme::default());
+                }
             });
             output.drop_without_applying_deltas();
-            action
+            (action, rects)
         };
-        run(Vec::new(), &mut underneath_clicked);
-        run(Vec::new(), &mut underneath_clicked);
-        let actions: Vec<_> = click(egui::pos2(24.0, 18.0))
+        run(Vec::new(), true, &mut underneath_clicked);
+        let (_, rects) = run(Vec::new(), true, &mut underneath_clicked);
+        let backdrop = egui::pos2(24.0, 18.0);
+        let actions: Vec<_> = click(backdrop)
             .into_iter()
-            .filter_map(|ev| run(ev, &mut underneath_clicked))
+            .filter_map(|ev| run(ev, true, &mut underneath_clicked).0)
             .collect();
         assert!(
             actions.is_empty(),
@@ -483,6 +463,19 @@ mod tests {
             !underneath_clicked,
             "backdrop absorbs clicks over underlying panels"
         );
+
+        let actions: Vec<_> = click(rects.cancel.unwrap().center())
+            .into_iter()
+            .filter_map(|ev| run(ev, true, &mut underneath_clicked).0)
+            .collect();
+        assert_eq!(actions, [ConfirmAction::Cancel]);
+        assert!(!underneath_clicked);
+
+        run(Vec::new(), false, &mut underneath_clicked);
+        for ev in click(backdrop) {
+            run(ev, false, &mut underneath_clicked);
+        }
+        assert!(underneath_clicked, "underlying panel works after dismissal");
     }
 
     #[test]

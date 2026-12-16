@@ -4,7 +4,7 @@ use super::confirm_ui::{self, ConfirmAction, ConfirmRects};
 use super::search_ui::{self, SearchUiOutput};
 use super::tabbar_ui::{TabbarOutput, TabbarView};
 use super::update_ui::{self, NoticeRects, UpdateAction};
-use super::{PaneView, Renderer, ScrollCtx};
+use super::{PaneScroll, PaneView, Renderer, ScrollCtx};
 
 pub(crate) struct OverlayOutput {
     pub(crate) scroll_to: Option<(u64, usize)>,
@@ -80,6 +80,35 @@ struct ScrollbarTrack {
     thumb_h: f32,
     total: usize,
     visible: usize,
+}
+
+pub(super) fn overlay_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|options| {
+        // The overlay consumes one-shot actions and updates app state during paint.
+        options.max_passes = std::num::NonZeroUsize::MIN;
+        // Zoom shortcuts scale the terminal, not the chrome.
+        options.zoom_with_keyboard = false;
+    });
+    ctx
+}
+
+pub(super) fn run_overlay_pass(
+    ctx: &egui::Context,
+    input: egui::RawInput,
+    mut paint: impl FnMut(&egui::Context),
+) -> egui::FullOutput {
+    // run_ui invokes the widget plugins' pass hooks, including label drag cleanup.
+    ctx.run_ui(input, |ui| paint(ui.ctx()))
+}
+
+fn scrollbar_area(pane_id: u64, track: egui::Rect) -> egui::Area {
+    egui::Area::new(egui::Id::new(("scrollbar", pane_id)))
+        .fixed_pos(track.min)
+        .default_size(track.size())
+        .constrain(false)
+        .sense(egui::Sense::hover())
+        .order(egui::Order::Foreground)
 }
 
 /// Passive backpressure notice at the bottom center of the window.
@@ -198,28 +227,41 @@ impl Renderer {
         let egui_input = self.egui_state.take_egui_input(scroll.window);
         let ctx = self.egui_ctx.clone();
         crate::perf::add(crate::perf::Metric::EguiPass, 1);
-        ctx.begin_pass(egui_input);
-        if let Some((hover, pane_rect)) = scroll.prompt_hover {
-            self.paint_prompt_hover_tooltip(&ctx, hover, pane_rect, metrics);
-        }
-        if let Some(notice) = scroll.input_notice {
-            paint_input_notice(&ctx, notice, metrics.screen_w_pts);
-        }
-        let tab_actions = self.paint_top_bar_and_menus(&ctx, &mut scroll, metrics);
-        let (scroll_to, scrollbar_delay) = self.paint_pane_scrollbars(&ctx, panes, metrics.scale);
-        // A zoomed split hides its other panes: say so, top-left of the pane.
-        if scroll.pane_zoomed
-            && let Some(pane) = panes.first()
-        {
-            self.paint_zoom_badge(&ctx, pane.rect, metrics.scale);
-        }
-        let (search_actions, mut update_action) =
-            self.paint_floating_chrome(&ctx, &mut scroll, metrics);
-        if scrollbar_delay != std::time::Duration::MAX {
-            ctx.request_repaint_after(scrollbar_delay);
-        }
-        let confirm_action = self.paint_panels_and_modals(&ctx, &mut scroll, &mut update_action);
-        let mut full_output = ctx.end_pass();
+        let (
+            mut tab_actions,
+            mut scroll_to,
+            mut search_actions,
+            mut update_action,
+            mut confirm_action,
+        ) = (
+            TabbarOutput::default(),
+            None,
+            SearchUiOutput::default(),
+            None,
+            None,
+        );
+        let mut full_output = run_overlay_pass(&ctx, egui_input, |ctx| {
+            if let Some((hover, pane_rect)) = scroll.prompt_hover {
+                self.paint_prompt_hover_tooltip(ctx, hover, pane_rect, metrics);
+            }
+            if let Some(notice) = scroll.input_notice {
+                paint_input_notice(ctx, notice, metrics.screen_w_pts);
+            }
+            tab_actions = self.paint_top_bar_and_menus(ctx, &mut scroll, metrics);
+            let scrollbar_delay;
+            (scroll_to, scrollbar_delay) = self.paint_pane_scrollbars(ctx, panes, metrics.scale);
+            // A zoomed split hides its other panes: say so, top-left of the pane.
+            if scroll.pane_zoomed
+                && let Some(pane) = panes.first()
+            {
+                self.paint_zoom_badge(ctx, pane.rect, metrics.scale);
+            }
+            (search_actions, update_action) = self.paint_floating_chrome(ctx, &mut scroll, metrics);
+            if scrollbar_delay != std::time::Duration::MAX {
+                ctx.request_repaint_after(scrollbar_delay);
+            }
+            confirm_action = self.paint_panels_and_modals(ctx, &mut scroll, &mut update_action);
+        });
         // Earliest frame egui wants next: animations, hover fades, smooth
         // scrolling and tooltip delays all land here. `MAX` = nothing
         // pending; the app schedules its event-loop wake off this.
@@ -415,7 +457,15 @@ impl Renderer {
         let mut scroll_to = None;
         let mut scrollbar_delay = std::time::Duration::MAX;
         for pane in panes.iter_mut() {
-            let (pane_scroll, delay) = self.paint_pane_scrollbar(ctx, pane, scale);
+            let (pane_scroll, delay) = Self::paint_pane_scrollbar(
+                ctx,
+                pane.id,
+                pane.rect,
+                &mut pane.scroll,
+                scale,
+                &self.user_config.scrollbar,
+                self.theme,
+            );
             if let Some(target) = pane_scroll {
                 scroll_to = Some((pane.id, target));
             }
@@ -425,48 +475,38 @@ impl Renderer {
     }
 
     fn paint_pane_scrollbar(
-        &self,
         ctx: &egui::Context,
-        pane: &mut PaneView<'_>,
+        pane_id: u64,
+        rect: crate::panes::Rect,
+        scroll: &mut PaneScroll<'_>,
         scale: f32,
+        cfg: &crate::config::ScrollbarConfig,
+        theme: crate::theme::Theme,
     ) -> (Option<usize>, std::time::Duration) {
-        let rect = pane.rect;
-        let (total, visible, offset, is_alt) = (
-            pane.scroll.total,
-            pane.scroll.visible,
-            pane.scroll.offset,
-            pane.scroll.is_alt,
-        );
-        let scrollbar = &mut *pane.scroll.ui;
+        let (total, visible, offset, is_alt) =
+            (scroll.total, scroll.visible, scroll.offset, scroll.is_alt);
+        let scrollbar = &mut *scroll.ui;
         let opacity = scrollbar.opacity;
-        let cfg = &self.user_config.scrollbar;
-        let theme = self.theme;
         let mut hovered = false;
         let mut scroll_to = None;
-        egui::Area::new(egui::Id::new(("scrollbar", pane.id)))
-            .fixed_pos(egui::pos2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let track_h = rect.h as f32 / scale;
-                let Some((thumb_y, thumb_h)) =
-                    crate::scrollbar::geometry(track_h, total, visible, offset, cfg)
-                else {
-                    return;
-                };
-                if !scrollbar.interactive(is_alt) {
-                    return;
-                }
-                let track_w = cfg.track_width;
-                let pad = cfg.pad;
-                let track_x = rect.right() as f32 / scale - track_w - pad;
-                let track_top = rect.y as f32 / scale;
-                let track_rect = egui::Rect::from_min_size(
-                    egui::pos2(track_x, track_top),
-                    egui::vec2(track_w, track_h),
-                );
+        let track_h = rect.h as f32 / scale;
+        if scrollbar.interactive(is_alt)
+            && let Some((thumb_y, thumb_h)) =
+                crate::scrollbar::geometry(track_h, total, visible, offset, cfg)
+        {
+            let track = egui::Rect::from_min_size(
+                egui::pos2(
+                    rect.right() as f32 / scale - cfg.track_width - cfg.pad,
+                    rect.y as f32 / scale,
+                ),
+                egui::vec2(cfg.track_width, track_h),
+            );
+            scrollbar_area(pane_id, track).show(ctx, |ui| {
+                let (track_rect, resp) =
+                    ui.allocate_exact_size(track.size(), egui::Sense::CLICK | egui::Sense::DRAG);
                 let thumb_rect = egui::Rect::from_min_size(
-                    egui::pos2(track_x, track_top + thumb_y),
-                    egui::vec2(track_w, thumb_h),
+                    track_rect.min + egui::vec2(0.0, thumb_y),
+                    egui::vec2(track_rect.width(), thumb_h),
                 );
                 let painter = ui.painter().clone();
                 let track_col = theme
@@ -475,8 +515,6 @@ impl Renderer {
                     .gamma_multiply((opacity * 0.45).clamp(0.0, 1.0));
                 painter.rect_filled(track_rect, egui::CornerRadius::same(4), track_col);
 
-                // Non-focusable thumb: dragging must not steal PTY focus.
-                let resp = ui.allocate_rect(track_rect, egui::Sense::CLICK | egui::Sense::DRAG);
                 hovered = resp.hovered() || resp.dragged();
                 let active = scrollbar.is_dragging() || resp.dragged() || resp.hovered();
                 let thumb_base = if active {
@@ -494,7 +532,7 @@ impl Renderer {
                     &resp,
                     scrollbar,
                     ScrollbarTrack {
-                        top: track_top,
+                        top: track_rect.top(),
                         height: track_h,
                         thumb_y,
                         thumb_h,
@@ -504,6 +542,7 @@ impl Renderer {
                     cfg,
                 );
             });
+        }
         // Scrollbar fade/drag advances inside the pass, so its repaint
         // request (while still animating) is part of the frame's
         // `repaint_delay` below instead of being dropped after `end_pass`.
@@ -602,7 +641,134 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::{scrollbar_idle, should_skip_overlay};
+    use super::*;
+
+    #[test]
+    fn scrolled_split_panes_leave_the_tab_strip_clickable() {
+        use crate::config::Config;
+        use crate::scrollbar::ScrollbarUi;
+        use crate::tabbar::{StripTarget, TabDrag, TabLabel};
+        use egui::{Event, PointerButton, pos2};
+
+        let ctx = overlay_context();
+        let config = Config::default();
+        let theme = crate::theme::Theme::default();
+        let tabs = [1, 2].map(|id| TabLabel {
+            id,
+            title: format!("Tab {id}"),
+            ..Default::default()
+        });
+        let mut strip = super::super::tabbar_ui::TabbarUi::default();
+        let mut drag = TabDrag::default();
+        let mut scrollbars =
+            std::array::from_fn::<_, 2, _>(|_| ScrollbarUi::new(std::time::Instant::now()));
+        let mut frame = |events| {
+            let mut selected = None;
+            let mut tab_pos = None;
+            let mut scroll_to = [None, None];
+            run_overlay_pass(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    selected = strip
+                        .show(
+                            ctx,
+                            TabbarView {
+                                width: 800.0,
+                                height: config.tabbar.height,
+                                screen_height: 600.0,
+                                tabs: &tabs,
+                                active: Some(0),
+                                background: &[],
+                                peeking: None,
+                                popover_open: false,
+                                context_menu: None,
+                                hover_card: None,
+                                now: std::time::Instant::now(),
+                            },
+                            &mut drag,
+                            &config.tabbar,
+                            theme,
+                        )
+                        .selected_tab;
+                    let y = config.tabbar.height * 0.5;
+                    tab_pos = (0..800)
+                        .map(|x| pos2(x as f32, y))
+                        .filter(|pos| strip.target_at(pos.x, pos.y) == StripTarget::Tab(2))
+                        .nth(12);
+                    for (i, scrollbar) in scrollbars.iter_mut().enumerate() {
+                        scroll_to[i] = Renderer::paint_pane_scrollbar(
+                            ctx,
+                            3 + i as u64,
+                            crate::panes::Rect {
+                                x: 400 * i as u32,
+                                y: config.tabbar.height as u32,
+                                w: 400,
+                                h: 600 - config.tabbar.height as u32,
+                            },
+                            &mut PaneScroll {
+                                ui: scrollbar,
+                                total: 200,
+                                visible: 30,
+                                offset: 80,
+                                is_alt: false,
+                            },
+                            1.0,
+                            &config.scrollbar,
+                            theme,
+                        )
+                        .0;
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            (selected, tab_pos, scroll_to)
+        };
+        let button = |pressed, pos| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(vec![]);
+        frame(vec![]);
+        let tab = frame(vec![]).1.unwrap();
+        frame(vec![Event::PointerMoved(tab)]);
+        frame(vec![button(true, tab)]);
+        let (selected, _, targets) = frame(vec![button(false, tab)]);
+        assert_eq!(selected, Some(2));
+        assert_eq!(targets, [None, None]);
+
+        let track = pos2(
+            400.0 - config.scrollbar.pad - config.scrollbar.track_width * 0.5,
+            80.0,
+        );
+        frame(vec![Event::PointerMoved(track)]);
+        frame(vec![button(true, track)]);
+        let (selected, _, targets) = frame(vec![button(false, track)]);
+        assert_eq!(selected, None);
+        assert!(targets[0].is_some_and(|offset| offset > 80));
+        assert_eq!(targets[1], None);
+
+        let height = 600.0 - config.tabbar.height;
+        let (thumb_y, thumb_height) =
+            crate::scrollbar::geometry(height, 200, 30, 80, &config.scrollbar).unwrap();
+        let thumb = pos2(track.x, config.tabbar.height + thumb_y + thumb_height * 0.5);
+        frame(vec![Event::PointerMoved(thumb)]);
+        frame(vec![button(true, thumb)]);
+        frame(vec![Event::PointerMoved(thumb + egui::vec2(0.0, 10.0))]);
+        let end = thumb + egui::vec2(0.0, 35.0);
+        let (_, _, targets) = frame(vec![Event::PointerMoved(end)]);
+        assert!(targets[0].is_some_and(|offset| offset < 80));
+        assert_eq!(targets[1], None);
+        frame(vec![button(false, end)]);
+        assert!(!scrollbars[0].is_dragging());
+    }
 
     #[test]
     fn scrollbar_is_idle_when_alt_or_faded_and_not_dragged() {

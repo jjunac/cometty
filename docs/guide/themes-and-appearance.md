@@ -2,6 +2,8 @@
 
 Every visual setting in Cometty—from the color theme and font metrics to cursor blinking, split-pane dimming, and tab-bar geometry—can be adjusted live in **Settings** (`Cmd+,` on macOS / `Ctrl+,` on Linux) or configured in `~/.config/cometty/config.toml`.
 
+While Settings is open, clicking the terminal behind it won't select terminal text, open a link, or send a mouse click to a running app.
+
 ## Built-in color themes
 
 Cometty ships with five curated dark color themes:

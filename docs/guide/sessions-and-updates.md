@@ -35,7 +35,7 @@ By default (`[window] confirm_close = "running"`), Cometty protects active termi
 
 - Closing a pane or tab, bulk-closing tabs, closing the window (`Cmd+Shift+W`), or quitting (`Cmd+Q` / Dock Quit) checks whether any affected pane has an active foreground process running inside its shell (such as `ssh`, `nvim`, `cargo build`, or an AI agent—including jobs running in parked background tabs when closing the window or quitting).
 - **Idle shell prompts close immediately** without prompting.
-- When one or more jobs would be terminated, Cometty displays a modal listing each running command and its working directory. Press **Enter** to confirm or **Esc** to cancel.
+- When one or more jobs would be terminated, Cometty displays a modal listing each running command and its working directory. Press **Enter** to confirm or **Esc** to cancel. Clicking outside leaves the dialog open and doesn't activate anything behind it.
 - You can change this policy in **Settings → Window → Confirm close** (`[window] confirm_close`):
   - `"running"` *(default)* — prompt only when an active foreground job would be killed
   - `"always"` — prompt before closing any tab, pane, or window

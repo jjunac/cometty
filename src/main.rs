@@ -464,12 +464,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.on_cursor_left();
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                // NB: egui's `consumed` flag claims left-presses across the
-                // whole window, so selection uses an explicit scrollbar
-                // hit-test instead; releases always finalize a drag.
-                // Exception: with the settings panel open, presses over egui
-                // chrome belong to the panel (see `on_mouse_input`).
-                self.on_mouse_input(button, state, egui_consumed);
+                // Use explicit hit tests for app presses rather than egui's
+                // consumption flag; releases still finalize existing gestures.
+                self.on_mouse_input(button, state);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // Wheel over the egui scrollbar still scrolls the same view.

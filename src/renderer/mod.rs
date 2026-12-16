@@ -531,11 +531,8 @@ impl Renderer {
         let chrome_capacity = CHROME_VERTEX_CAPACITY;
         let chrome_buf = pane_slot::new_vertex_buffer(&device, chrome_capacity);
 
-        let egui_ctx = egui::Context::default();
+        let egui_ctx = overlay::overlay_context();
         egui_ctx.set_visuals(theme.to_egui_visuals());
-        // App-owned `Cmd/Ctrl + +/-/0` zooms the terminal font, not egui chrome
-        // (scaling egui would desync tab-bar height and pointer coordinates).
-        egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,

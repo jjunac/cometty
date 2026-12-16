@@ -740,16 +740,70 @@ mod tests {
 
     /// Screen position of the first painted text run equal to `text`.
     fn text_pos(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Pos2> {
-        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        text_rect(shapes, text).map(|rect| rect.center())
+    }
+
+    fn text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Rect> {
+        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
             match shape {
                 egui::Shape::Text(t) if t.galley.text() == text => {
-                    Some(t.pos + t.galley.rect.center().to_vec2())
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
                 }
                 egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
                 _ => None,
             }
         }
         shapes.iter().find_map(|c| find(&c.shape, text))
+    }
+
+    #[test]
+    fn label_selection_stops_at_release_in_the_production_overlay_pass() {
+        use crate::renderer::overlay::{overlay_context, run_overlay_pass};
+        use egui::{Event, OutputCommand, PointerButton};
+
+        let mut settings = panel(SettingsSection::Updates);
+        settings.update_status.version = "1234567890".into();
+        let mut config = Config::default();
+        let ctx = overlay_context();
+        let mut frame = |events| {
+            let mut output = run_overlay_pass(&ctx, raw_input(events), |ctx| {
+                show_settings(ctx, &mut settings, &mut config);
+            });
+            let shapes = std::mem::take(&mut output.shapes);
+            let copied = output.platform_output.commands.iter().find_map(|cmd| {
+                if let OutputCommand::CopyText(text) = cmd {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            });
+            output.drop_without_applying_deltas();
+            (shapes, copied)
+        };
+        frame(vec![]);
+        let (shapes, _) = frame(vec![]);
+        let label = text_rect(&shapes, "Current version: 1234567890").unwrap();
+        let at = |fraction| egui::pos2(label.left() + label.width() * fraction, label.center().y);
+        let button = |pressed, pos| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(vec![Event::PointerMoved(at(0.10))]);
+        frame(vec![button(true, at(0.10))]);
+        frame(vec![Event::PointerMoved(at(0.50))]);
+        frame(vec![button(false, at(0.50))]);
+        let (_, selected) = frame(vec![Event::Copy]);
+        let selected = selected.expect("intentional label drag selects copyable text");
+        assert!(!selected.is_empty());
+
+        frame(vec![Event::PointerMoved(at(0.90))]);
+        assert_eq!(
+            frame(vec![Event::Copy]).1.as_deref(),
+            Some(selected.as_str())
+        );
     }
 
     /// Status labels and the check button render from `UpdateStatusView` only

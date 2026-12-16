@@ -160,9 +160,11 @@ prompt.
   shifted neighbour from being closed. Confirming `CloseWindow` / `Quit` exits
   the event loop with `self.tabs` still populated so `exiting()` saves the
   session snapshot as usual.
-- **Modal invariants:** `renderer/confirm_ui.rs` paints a full-viewport dim
-  backdrop and centered themed card at `Order::Tooltip` (above Settings, Logs,
-  Find bar, Tab bar, Scrollbar, and Update notice) using non-focusable
+- **Modal invariants:** `renderer/confirm_ui.rs` paints a dim backdrop and
+  centered themed card in one egui modal layer at `Order::Tooltip` (above
+  Settings, Logs, Find bar, Tab bar, Scrollbar, and Update notice). A backdrop
+  press neither dismisses the modal nor raises the scrim above the card. The
+  card uses non-focusable
   `Sense::CLICK` buttons so terminal keyboard/IME handoff stays clean after
   dismissal. `App::on_keyboard` owns `Enter` (non-repeat confirm) and `Escape`
   (cancel only the modal, preserving Settings underneath if open); all other
@@ -226,6 +228,13 @@ Tab switches invalidate search state as needed; equal tab-local versions do not
 prove equal terminal contents.
 
 ## Selection and mouse routing
+
+Visible per-pane egui scrollbars own only their track rectangles, even while
+kept visible by a nonzero scrollback offset. The overlay uses a single
+`egui::Context::run_ui` pass so widget plugin hooks run (including selectable
+label drag cleanup) without repeating one-shot overlay actions. Settings and
+close confirmation block new terminal presses independently of egui's
+consumption hint; releases still finish a previously started gesture.
 
 Selections use global row/column coordinates, projected to the viewport for
 paint. `history_dropped` rebases both endpoints and drag anchor; cancel when an

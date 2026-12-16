@@ -2,6 +2,8 @@
 
 Cometty keeps a compact, reflowable scrollback history for every pane, pairs it with smart-case search, and turns URLs and local file paths into one-click links.
 
+You can use the tab bar while viewing older output; there's no need to scroll back to the live prompt first.
+
 ## Scrollback history & reflow
 
 - **Scrolling:** Use the mouse wheel, trackpad, draggable scrollbar thumb, **View → Scroll to Top / Bottom** (macOS), or keyboard shortcuts:
