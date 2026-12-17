@@ -1,0 +1,40 @@
+/* Site colors drawn from Cometty itself: the accent is the logo's comet cyan
+   (also used by CometSky.vue), and dark mode uses the default Tokyo Night
+   theme's background and surface colors (src/theme.rs). */
+
+:root {
+  --vp-c-brand-1: #0e7490;
+  --vp-c-brand-2: #0b6a82;
+  --vp-c-brand-3: #0e7490;
+  --vp-c-brand-soft: rgba(14, 116, 144, 0.14);
+}
+
+.dark {
+  --vp-c-brand-1: #7dd3e8;
+  --vp-c-brand-2: #0b6a82;
+  --vp-c-brand-3: #0e7490;
+  --vp-c-brand-soft: rgba(125, 211, 232, 0.16);
+
+  /* VitePress presses buttons to brand-1, which is too light for white text here. */
+  --vp-button-brand-active-bg: var(--vp-c-brand-2);
+
+  --vp-c-bg: #1a1b26;
+  --vp-c-bg-alt: #16161e;
+  --vp-c-bg-elv: #1f2335;
+  --vp-c-bg-soft: #1f2335;
+
+  --vp-c-border: #414868;
+  --vp-c-divider: #292e42;
+  --vp-c-gutter: #13141c;
+}
+
+@media (min-width: 768px) {
+  .VPNavBarSearch #local-search {
+    width: 100%;
+    max-width: 240px;
+  }
+
+  .VPNavBarSearch #local-search .DocSearch-Button {
+    justify-content: space-between;
+  }
+}

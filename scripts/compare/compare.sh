@@ -3,9 +3,10 @@
 #
 # Usage:
 #   scripts/compare/compare.sh [--out DIR] [--no-build] [--cometty-app PATH] [compare.py options...]
-#   scripts/compare/compare.sh --report DIR        re-render DIR/summary.md and DIR/guide.md (and publish to docs/guide/performance.md unless --no-publish)
+#   scripts/compare/compare.sh --report DIR        re-render DIR/summary.md, DIR/guide.md and DIR/guide.json (and publish them unless --no-publish)
 #
-# The guide page is published to docs/guide/performance.md; pass --no-publish
+# The guide page is published to docs/guide/performance.md and its chart data to
+# docs/.vitepress/data/performance.json; pass --no-publish
 # (e.g. for smoke runs) to leave the published page untouched.
 #
 # compare.py options (defaults in brackets):
@@ -34,6 +35,7 @@ publish() {
   /usr/bin/python3 -I scripts/compare/report.py "$1"
   if [[ "$PUBLISH" == 1 ]]; then
     cp "$1/guide.md" docs/guide/performance.md
+    cp "$1/guide.json" docs/.vitepress/data/performance.json
     printf 'Results: %s/summary.md (guide page published to docs/guide/performance.md)\n' "$1"
   else
     printf 'Results: %s/summary.md (guide page not published)\n' "$1"
@@ -46,7 +48,7 @@ while [[ $# -gt 0 ]]; do
     --cometty-app) APP="${2:?}"; shift 2 ;;
     --report) REPORT="${2:?}"; shift 2 ;;
     --no-publish) PUBLISH=0; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) PASS+=("$1"); shift ;;
   esac
 done

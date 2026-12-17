@@ -1,3 +1,4 @@
+import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
@@ -15,6 +16,17 @@ export default defineConfig({
         !link.startsWith('../guide/') &&
         !link.startsWith('../dev/')),
   ],
+  vite: {
+    resolve: {
+      alias: [
+        {
+          // Home feature grid with the benchmark card (theme/HomeFeatures.vue).
+          find: /^.*\/VPHomeFeatures\.vue$/,
+          replacement: fileURLToPath(new URL('./theme/HomeFeatures.vue', import.meta.url)),
+        },
+      ],
+    },
+  },
   themeConfig: {
     nav: [
       { text: 'Home', link: '/' },

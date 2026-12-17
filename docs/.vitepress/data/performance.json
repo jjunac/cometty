@@ -1,0 +1,574 @@
+{
+ "measured": "2026-12-14T18:05:30Z",
+ "cpu": "Apple M3 Pro",
+ "macos": "26.7.3",
+ "revision": "43c4053",
+ "charts": [
+  {
+   "id": "startup",
+   "title": "Time to first window",
+   "unit": "ms",
+   "better": "lower",
+   "digits": 0,
+   "whisker": "min–max across launches",
+   "series": [
+    "window"
+   ],
+   "bars": [
+    {
+     "terminal": "cometty",
+     "label": "Cometty",
+     "values": [
+      412.4649
+     ],
+     "ranges": [
+      [
+       410.98,
+       817.1859
+      ]
+     ]
+    },
+    {
+     "terminal": "terminal",
+     "label": "Terminal.app",
+     "values": [
+      433.948
+     ],
+     "ranges": [
+      [
+       413.244,
+       451.663
+      ]
+     ]
+    },
+    {
+     "terminal": "iterm2",
+     "label": "iTerm2",
+     "values": [
+      827.44
+     ],
+     "ranges": [
+      [
+       777.7457,
+       971.7772
+      ]
+     ]
+    },
+    {
+     "terminal": "ghostty",
+     "label": "Ghostty",
+     "values": [
+      440.943
+     ],
+     "ranges": [
+      [
+       431.957,
+       446.4319
+      ]
+     ]
+    },
+    {
+     "terminal": "kitty",
+     "label": "kitty",
+     "values": [
+      497.6258
+     ],
+     "ranges": [
+      [
+       489.033,
+       969.3241
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "idle-cpu",
+   "title": "Idle CPU",
+   "unit": "%",
+   "better": "lower",
+   "digits": 2,
+   "whisker": "min–max across runs",
+   "series": [
+    "CPU"
+   ],
+   "bars": [
+    {
+     "terminal": "cometty",
+     "label": "Cometty",
+     "values": [
+      0.0198
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "terminal",
+     "label": "Terminal.app",
+     "values": [
+      0.0538
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "iterm2",
+     "label": "iTerm2",
+     "values": [
+      1.4705
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "ghostty",
+     "label": "Ghostty",
+     "values": [
+      1.4604
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "kitty",
+     "label": "kitty",
+     "values": [
+      0.1426
+     ],
+     "ranges": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": "idle-wakeups",
+   "title": "Idle wakeups",
+   "unit": "/s",
+   "better": "lower",
+   "digits": 0,
+   "whisker": "min–max across runs",
+   "series": [
+    "wakeups"
+   ],
+   "bars": [
+    {
+     "terminal": "cometty",
+     "label": "Cometty",
+     "values": [
+      0.4494
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "terminal",
+     "label": "Terminal.app",
+     "values": [
+      0.516
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "iterm2",
+     "label": "iTerm2",
+     "values": [
+      3.9286
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "ghostty",
+     "label": "Ghostty",
+     "values": [
+      155.1677
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "kitty",
+     "label": "kitty",
+     "values": [
+      21.1381
+     ],
+     "ranges": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": "idle-energy",
+   "title": "Idle energy",
+   "unit": "mW",
+   "better": "lower",
+   "digits": 2,
+   "whisker": "min–max across runs",
+   "series": [
+    "energy"
+   ],
+   "bars": [
+    {
+     "terminal": "cometty",
+     "label": "Cometty",
+     "values": [
+      0.0115
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "terminal",
+     "label": "Terminal.app",
+     "values": [
+      0.075
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "iterm2",
+     "label": "iTerm2",
+     "values": [
+      2.0609
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "ghostty",
+     "label": "Ghostty",
+     "values": [
+      0.6495
+     ],
+     "ranges": [
+      null
+     ]
+    },
+    {
+     "terminal": "kitty",
+     "label": "kitty",
+     "values": [
+      0.0489
+     ],
+     "ranges": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": "throughput",
+   "title": "Parse throughput",
+   "unit": "MiB/s",
+   "better": "higher",
+   "digits": 1,
+   "whisker": null,
+   "series": [
+    "ascii",
+    "sgr",
+    "unicode",
+    "scroll_region",
+    "redraw"
+   ],
+   "bars": [
+    {
+     "terminal": "cometty",
+     "label": "Cometty",
+     "values": [
+      43.9778,
+      138.4381,
+      27.7248,
+      70.6731,
+      91.436
+     ],
+     "ranges": [
+      null,
+      null,
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "terminal",
+     "label": "Terminal.app",
+     "values": [
+      38.5565,
+      26.6978,
+      49.2698,
+      40.9276,
+      42.992
+     ],
+     "ranges": [
+      null,
+      null,
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "iterm2",
+     "label": "iTerm2",
+     "values": [
+      90.2622,
+      13.4465,
+      4.0781,
+      6.1637,
+      72.1332
+     ],
+     "ranges": [
+      null,
+      null,
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "ghostty",
+     "label": "Ghostty",
+     "values": [
+      87.948,
+      74.5051,
+      23.0697,
+      85.6651,
+      83.6814
+     ],
+     "ranges": [
+      null,
+      null,
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "kitty",
+     "label": "kitty",
+     "values": [
+      152.3306,
+      83.4721,
+      118.2309,
+      187.6959,
+      168.096
+     ],
+     "ranges": [
+      null,
+      null,
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": "memory",
+   "title": "Memory footprint",
+   "unit": "MiB",
+   "better": "lower",
+   "digits": 1,
+   "whisker": null,
+   "series": [
+    "fresh",
+    "tabs_10_sgr",
+    "peak"
+   ],
+   "bars": [
+    {
+     "terminal": "cometty",
+     "label": "Cometty",
+     "values": [
+      61.7197,
+      345.9543,
+      510.5167
+     ],
+     "ranges": [
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "terminal",
+     "label": "Terminal.app",
+     "values": [
+      52.2977,
+      708.0325,
+      830.0325
+     ],
+     "ranges": [
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "iterm2",
+     "label": "iTerm2",
+     "values": [
+      250.205,
+      405.4553,
+      519.4709
+     ],
+     "ranges": [
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "ghostty",
+     "label": "Ghostty",
+     "values": [
+      165.2198,
+      792.0489,
+      820.7989
+     ],
+     "ranges": [
+      null,
+      null,
+      null
+     ]
+    },
+    {
+     "terminal": "kitty",
+     "label": "kitty",
+     "values": [
+      146.5646,
+      525.1274,
+      632.7837
+     ],
+     "ranges": [
+      null,
+      null,
+      null
+     ]
+    }
+   ],
+   "seriesLabels": {
+    "tabs_10_sgr": "10 tabs with colored output"
+   }
+  },
+  {
+   "id": "latency",
+   "title": "Key → pixel latency (p50)",
+   "unit": "ms",
+   "better": "lower",
+   "digits": 1,
+   "whisker": "p50–p95",
+   "series": [
+    "idle",
+    "loaded"
+   ],
+   "bars": [
+    {
+     "terminal": "cometty",
+     "label": "Cometty",
+     "values": [
+      15.6575,
+      19.4119
+     ],
+     "ranges": [
+      [
+       15.6575,
+       33.7053
+      ],
+      [
+       19.4119,
+       26.1945
+      ]
+     ]
+    },
+    {
+     "terminal": "terminal",
+     "label": "Terminal.app",
+     "values": [
+      20.8658,
+      18.661
+     ],
+     "ranges": [
+      [
+       20.8658,
+       27.5642
+      ],
+      [
+       18.661,
+       58.4314
+      ]
+     ]
+    },
+    {
+     "terminal": "iterm2",
+     "label": "iTerm2",
+     "values": [
+      28.5853,
+      76.5584
+     ],
+     "ranges": [
+      [
+       28.5853,
+       43.3335
+      ],
+      [
+       76.5584,
+       128.4385
+      ]
+     ]
+    },
+    {
+     "terminal": "ghostty",
+     "label": "Ghostty",
+     "values": [
+      24.9991,
+      23.0877
+     ],
+     "ranges": [
+      [
+       24.9991,
+       32.3796
+      ],
+      [
+       23.0877,
+       28.3417
+      ]
+     ]
+    },
+    {
+     "terminal": "kitty",
+     "label": "kitty",
+     "values": [
+      13.1686,
+      12.427
+     ],
+     "ranges": [
+      [
+       13.1686,
+       19.6574
+      ],
+      [
+       12.427,
+       18.3889
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

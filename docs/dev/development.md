@@ -215,6 +215,23 @@ the right side of the hero through the custom theme's `home-hero-image` slot
 (`docs/.vitepress/theme/DemoFigure.vue`). The default `hero.image` is sized for
 a logo, so the demo uses the slot with custom sizing instead.
 
+The feature grid itself is `docs/.vitepress/theme/HomeFeatures.vue`, which replaces
+VitePress's internal `VPHomeFeatures` through the `vite.resolve.alias` entry in
+`docs/.vitepress/config.mts`. It renders the frontmatter `features` with
+VitePress's own `VPFeature` in the left half and a performance card
+(`docs/.vitepress/theme/BenchHighlights.vue`) in the right half on desktop.
+On narrower screens the performance card stacks below the features. That card
+shows compact bar charts from the published benchmark data (see
+[performance](performance.md#cross-terminal-comparison-macos)). The alias depends on
+VitePress's internal file name, so check the home page after a VitePress upgrade.
+
+Site colors live in `docs/.vitepress/theme/style.css`. The accent is the logo's
+comet cyan (the same palette as the landing page's `CometSky.vue`), and dark mode
+uses Tokyo Night's background and surface colors from `src/theme.rs`. Keep link
+text at WCAG AA contrast and brand buttons readable with white text when changing them.
+The same stylesheet widens VitePress's navbar search button on desktop without
+changing the mobile icon or the search dialog.
+
 The capture launches the release binary (`target/release/cometty`; `--no-build`
 skips the build) with a throwaway `HOME`, config, and XDG state directory. Its
 confined config fixes Tokyo Night, 15 pt monospace, a 960x640 window, no cursor

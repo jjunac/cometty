@@ -13,31 +13,25 @@ These benchmarks compare the real macOS applications under matched window, font,
 
 Medians are shown; ranges are min–max across runs.
 
-## Terminals
+## Terminals and grid size
 
-| Terminal | Version |
-| --- | --- |
-| Cometty | 0.4.0 (117) rev 43c4053 |
-| Terminal.app | 2.15 (470.2) |
-| iTerm2 | 3.7.9 (3.7.9) |
-| Ghostty | 1.3.1 (15212) |
-| kitty | 0.49.2 (0.49.2) |
-
-## Grid size
+| Terminal | Version | cols×rows |
+| --- | --- | --- |
+| Cometty | 0.4.0 (117) rev 43c4053 | 117x37 |
+| Terminal.app | 2.15 (470.2) | 123x38 |
+| iTerm2 | 3.7.9 (3.7.9) | 123x39 |
+| Ghostty | 1.3.1 (15212) | 117x40 |
+| kitty | 0.49.2 (0.49.2) | 117x40 |
 
 Throughput, latency and memory depend on cols×rows; differences come from each terminal's cell metrics, padding and chrome at the same window size.
-
-| Terminal | cols×rows |
-| --- | --- |
-| Cometty | 117x37 |
-| Terminal.app | 123x38 |
-| iTerm2 | 123x39 |
-| Ghostty | 117x40 |
-| kitty | 117x40 |
 
 ## Startup
 
 Launch command → first on-screen window / → agent process start.
+
+<BenchChart id="startup" />
+
+::: details Table
 
 | Terminal | window ms | child ms | window range |
 | --- | --- | --- | --- |
@@ -47,7 +41,17 @@ Launch command → first on-screen window / → agent process start.
 | Ghostty | 441 | 472 | 432-446 |
 | kitty | 498 | 564 | 489-969 |
 
+:::
+
 ## Idle (one window, cursor blink off)
+
+<BenchChart id="idle-cpu" />
+
+<BenchChart id="idle-wakeups" />
+
+<BenchChart id="idle-energy" />
+
+::: details Table
 
 | Terminal | CPU % | CPU range | wakeups/s | energy mW |
 | --- | --- | --- | --- | --- |
@@ -57,9 +61,15 @@ Launch command → first on-screen window / → agent process start.
 | Ghostty | 1.46 | 1.46-1.46 | 155 | 0.65 |
 | kitty | 0.14 | 0.14-0.14 | 21 | 0.05 |
 
+:::
+
 ## Throughput (DA1-synchronized; parse, not presentation)
 
 MiB/s, median of all samples (higher is better); terminal CPU seconds per MiB in parentheses.
+
+<BenchChart id="throughput" />
+
+::: details Table
 
 | Terminal | ascii | sgr | unicode | scroll_region | redraw |
 | --- | --- | --- | --- | --- | --- |
@@ -69,11 +79,17 @@ MiB/s, median of all samples (higher is better); terminal CPU seconds per MiB in
 | Ghostty | 87.9 (0.015) | 74.5 (0.017) | 23.1 (0.046) | 85.7 (0.015) | 83.7 (0.016) |
 | kitty | 152.3 (0.007) | 83.5 (0.014) | 118.2 (0.009) | 187.7 (0.006) | 168.1 (0.007) |
 
+:::
+
 ## Memory (phys_footprint, MiB, all terminal-owned processes)
 
 Includes GPU/IOSurface memory attributed to the process.
 
-| Terminal | fresh | ascii_10k | sgr_10k | tabs_10_sgr | closed_to_1 | peak |
+<BenchChart id="memory" />
+
+::: details Table
+
+| Terminal | fresh | ascii_10k | sgr_10k | 10 tabs with colored output | closed_to_1 | peak |
 | --- | --- | --- | --- | --- | --- | --- |
 | Cometty | 61.7 | 64.6 | 94.1 | 346.0 | 346.4 | 510.5 |
 | Terminal.app | 52.3 | 52.8 | 89.5 | 708.0 | 254.7 | 830.0 |
@@ -81,9 +97,15 @@ Includes GPU/IOSurface memory attributed to the process.
 | Ghostty | 165.2 | 187.8 | 196.4 | 792.0 | 422.5 | 820.8 |
 | kitty | 146.6 | 183.3 | 185.9 | 525.1 | 202.8 | 632.8 |
 
+:::
+
 ## Key → pixel latency (ms)
 
 Post of a synthetic key event → display time of the first captured frame showing the change. Includes capture quantization at the display rate (common to all). `loaded`: another tab floods ASCII output meanwhile. `input` is key post → bytes read by the child.
+
+<BenchChart id="latency" />
+
+::: details Table
 
 | Terminal | mode | p50 | p95 | p99 | max | input p50 | misses | n |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -97,3 +119,5 @@ Post of a synthetic key event → display time of the first captured frame showi
 | Ghostty | loaded | 23.1 | 28.3 | 32.6 | 34.9 | 1.55 | 0 | 200 |
 | kitty | idle | 13.2 | 19.7 | 25.7 | 26.6 | 2.92 | 0 | 200 |
 | kitty | loaded | 12.4 | 18.4 | 21.6 | 24.0 | 1.41 | 0 | 200 |
+
+:::

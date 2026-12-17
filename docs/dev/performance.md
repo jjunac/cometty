@@ -237,7 +237,7 @@ make bench-compare                                   # all terminals and suites,
 make bench-compare COMPARE_TERMINALS=cometty,kitty COMPARE_SUITES=throughput COMPARE_RUNS=1
 bash scripts/compare/compare.sh --help               # every option
 bash scripts/compare/compare.sh --report DIR         # re-render (and publish) the summary and guide page
-make bench-compare COMPARE_RUNS=1 COMPARE_ARGS=--no-publish   # smoke run, keep docs/guide/performance.md
+make bench-compare COMPARE_RUNS=1 COMPARE_ARGS=--no-publish   # smoke run, keep the published page and charts
 ```
 
 Run it from a terminal that is **not** being measured. A separate cometty works,
@@ -282,13 +282,26 @@ Results go to `target/compare/<UTC>/`:
 
 - `summary.md` and `summary.csv`: medians and min–max ranges, plus the raw output path.
 - `guide.md`: the user-facing page copied to [`docs/guide/performance.md`](../guide/performance.md).
+  The introduction lists terminal versions and observed grid sizes together. Each
+  benchmark section has a bar chart with its table folded into a `::: details Table` block.
+- `guide.json`: the chart specs (title, unit, lower/higher-is-better, series, per-terminal
+  medians and optional whisker ranges) copied to
+  [`docs/.vitepress/data/performance.json`](../.vitepress/data/performance.json).
 - `raw/*.jsonl`: every sample.
 - `footprint/`: per-checkpoint breakdowns.
 - `config/`: the exact configs used.
 - `meta.json`, `environment.txt`, `source.patch`, and copies of the scripts.
 
-`guide.md` is copied to [`docs/guide/performance.md`](../guide/performance.md) unless
-`--no-publish` is passed. Its header records the date, host, power source and Cometty
+`guide.md` and `guide.json` are published (copied to the paths above) unless
+`--no-publish` is passed. Both come from the same report run, so the page's charts and
+tables always agree. The generic `BenchChart.vue` theme component renders any spec by
+id, with values and their units centered above the bar tips, or left-aligned to
+the bar start if they would overhang. Capped whiskers are centered over the bars
+when ranges are available.
+The landing page's performance card (`BenchHighlights.vue`) selects a few charts without
+whiskers. The report supplies display labels for filled-tab memory checkpoints while
+retaining stable series IDs. Chart definitions live only in `report.py`; never hand-edit
+the published files. The guide header records the date, host, power source and Cometty
 revision. A run on battery power gets a warning. `--no-publish` leaves the published
 page untouched, so use it for smoke or partial runs.
 
@@ -367,7 +380,7 @@ Artifacts include exact source/config/ops (including local dependency patches),
 binary/lockfile hashes, per-sample
 process CPU, DA1 success, and optional stderr/native samples. Instrumented runs
 are diagnostic evidence, not headline comparison scores. None of these commands
-publishes or overwrites `docs/guide/performance.md`.
+publishes or overwrites `docs/guide/performance.md` or its chart data.
 
 ### Idle probe (macOS)
 
