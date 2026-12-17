@@ -14,7 +14,7 @@ Cometty reads its configuration from `$HOME/.config/cometty/config.toml`. Missin
   cometty --list-themes
   ```
   `--config` selects the file to both read **and save**. `--theme` overrides the theme for that session only without overwriting your saved preference.
-- **External edits:** Direct edits to `config.toml` on disk are read on the next launch (saving in the in-app Settings dialog overwrites the file with the running state). Use absolute paths for `[shell] shell` and `[shell] cwd`; shell arguments support quotes and backslashes, not `$VARIABLE` or `~` expansion.
+- **External edits:** Direct edits to `config.toml` on disk are read on the next launch (saving in the in-app Settings dialog overwrites the file with the running state). Saved files contain only the values that differ from the defaults, so keys you never changed follow future default improvements; a value set back to its default is removed from the file. Use absolute paths for `[shell] shell` and `[shell] cwd`; shell arguments support quotes and backslashes, not `$VARIABLE` or `~` expansion.
 
 ## Starter `config.toml` example
 
@@ -155,7 +155,7 @@ Shortcut letters are single case-insensitive ASCII letters/digits. `super` refer
 | `input.lines_per_tick` | `7.0` | Mouse-wheel scroll distance in lines (`0.1`–`100.0`) |
 | `input.pixel_fallback_line_height` | `20.0` | Fallback line height for pixel-based wheel events (`1.0`–`200.0`) |
 | `selection.double_click_ms` | `400` | Multi-click timing window in milliseconds (`0`–`5000`) |
-| `selection.word_regex` | `"[A-Za-z0-9_]+"` | Regular expression for double-click word selection (invalid or empty patterns fall back to the default; legacy `word_extra_chars` is migrated automatically on load) |
+| `selection.word_regex` | `"[\w\-./~:@+%#=?&]*[\w\-/~@+%#=&]"` | Regular expression for double-click word selection. The default selects shell tokens whole (Unicode words, paths with `:line:col`, URLs, emails, `--flag=value`, versions, `host:port`) and drops a trailing `.`, `:` or `?`. Settings offers presets (Shell token, Path, Unicode word, ASCII word, Non-blank). Invalid or empty patterns fall back to the default; the previous default `"[A-Za-z0-9_]+"` is migrated to the new one on load (use `"[[:alnum:]_]+"` to keep that behavior); legacy `word_extra_chars` is migrated automatically |
 
 ## Links and clipboard permissions (`[links]`, `[clipboard]`)
 

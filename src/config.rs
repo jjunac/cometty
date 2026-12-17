@@ -323,9 +323,8 @@ pub struct SelectionConfig {
     #[setting(label = "Double-click ms", range = 0..=5000, default = 400)]
     pub double_click_ms: u64,
     /// Match-words regex for double-click selection (default
-    /// `"[A-Za-z0-9_]+"`, the old alphanumeric-plus-`word_extra_chars`
-    /// behavior). Invalid or empty patterns fall back to the default at
-    /// runtime and are repaired on load.
+    /// [`DEFAULT_WORD_REGEX`], a shell-token pattern). Invalid or empty
+    /// patterns fall back to the default at runtime and are repaired on load.
     #[setting(
         label = "Word regex",
         custom = WordRegex,
@@ -336,14 +335,36 @@ pub struct SelectionConfig {
     pub word_regex: String,
     /// Deprecated: pre-regex extra word chars (default `"_"`). Loaded for
     /// migration but never saved (`skip_serializing`); a non-default value
-    /// with a default `word_regex` is converted to `[A-Za-z0-9…]+` on load.
+    /// with a default (or legacy-default) `word_regex` is converted to
+    /// `[A-Za-z0-9…]+` on load.
     #[serde(default, skip_serializing)]
     #[setting(skip, default = "")]
     pub word_extra_chars: String,
 }
 
-/// Default match-words pattern (also the pre-regex alphanumeric + `_` behavior).
-pub const DEFAULT_WORD_REGEX: &str = "[A-Za-z0-9_]+";
+/// Default match-words pattern: a shell token. Unicode word characters plus
+/// path/URL/flag punctuation, so paths with `:line:col`, URLs, emails,
+/// `--flag=value`, versions and `host:port` select whole; the final class
+/// drops a trailing `.`, `:` or `?` (sentence punctuation).
+pub const DEFAULT_WORD_REGEX: &str = r"[\w\-./~:@+%#=?&]*[\w\-/~@+%#=&]";
+
+/// Former default (ASCII alphanumerics + `_`). Saved configs holding exactly
+/// this string are migrated to [`DEFAULT_WORD_REGEX`] on load.
+const LEGACY_DEFAULT_WORD_REGEX: &str = "[A-Za-z0-9_]+";
+
+/// Settings panel presets for `[selection] word_regex` as `(label, pattern)`.
+/// The ASCII preset is spelled differently from
+/// [`LEGACY_DEFAULT_WORD_REGEX`] so choosing it survives the load migration.
+pub const WORD_REGEX_PRESETS: &[(&str, &str)] = &[
+    ("Shell token", DEFAULT_WORD_REGEX),
+    ("Path", r"[\w\-./~]+"),
+    ("Unicode word", r"\w+"),
+    ("ASCII word", "[[:alnum:]_]+"),
+    (
+        "Non-blank (stop at quotes/brackets)",
+        r#"[^\s"'`()\[\]{}<>|,;│]*[^\s"'`()\[\]{}<>|,;│.:!?]"#,
+    ),
+];
 
 struct CachedWordRegex {
     pattern: String,
@@ -411,6 +432,19 @@ impl SelectionConfig {
     pub fn word_regex_valid(&self) -> bool {
         is_valid_word_regex(&self.word_regex)
     }
+}
+
+/// Remove entries of `table` equal to `defaults`, recursing into sub-tables
+/// and dropping those left empty.
+fn prune_defaults(table: &mut toml::Table, defaults: &toml::Table) {
+    table.retain(|key, value| match (value, defaults.get(key)) {
+        (toml::Value::Table(sub), Some(toml::Value::Table(sub_defaults))) => {
+            prune_defaults(sub, sub_defaults);
+            !sub.is_empty()
+        }
+        (value, Some(default)) => value != default,
+        (_, None) => true,
+    });
 }
 
 /// Accepted range for `[log] buffer_lines` (also the settings panel's
@@ -773,14 +807,16 @@ impl Config {
 
     /// Atomically persist to `path` (temp file + rename). Creates parent
     /// directories as needed. Never writes invalid TOML: serialization of
-    /// `Config` always succeeds, and callers sanitize before saving.
+    /// `Config` always succeeds, and callers sanitize before saving. Only
+    /// values that differ from [`Config::default`] are written, so later
+    /// default changes reach files that never overrode them.
     pub fn save_to_path(&self, path: &std::path::Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
         }
-        let text = toml::to_string_pretty(self)?;
+        let text = self.overrides_toml()?;
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)?;
@@ -795,6 +831,18 @@ impl Config {
         self.save_to_path(&path)
     }
 
+    /// TOML holding only the keys whose values differ from
+    /// [`Config::default`]; sections left empty are dropped.
+    fn overrides_toml(&self) -> anyhow::Result<String> {
+        let toml::Value::Table(mut table) = toml::Value::try_from(self)? else {
+            anyhow::bail!("config did not serialize to a TOML table");
+        };
+        if let toml::Value::Table(defaults) = toml::Value::try_from(Config::default())? {
+            prune_defaults(&mut table, &defaults);
+        }
+        Ok(toml::to_string_pretty(&table)?)
+    }
+
     /// Repair a loaded file so a bad value can't break layout: every
     /// section is clamped/normalized by its `#[setting]` annotations
     /// ([`Phase::Load`]).
@@ -803,7 +851,10 @@ impl Config {
         // with a default `word_regex` becomes `[A-Za-z0-9…]+`. Runs before
         // regex validation so a migrated pattern is itself validated.
         if !self.selection.word_extra_chars.is_empty()
-            && self.selection.word_regex == DEFAULT_WORD_REGEX
+            && matches!(
+                self.selection.word_regex.as_str(),
+                DEFAULT_WORD_REGEX | LEGACY_DEFAULT_WORD_REGEX
+            )
         {
             let legacy = self.selection.word_extra_chars.clone();
             if legacy != "_" {
@@ -818,6 +869,10 @@ impl Config {
             }
         }
         self.selection.word_extra_chars.clear();
+        // Full-file saves froze the old default; move them to the new one.
+        if self.selection.word_regex == LEGACY_DEFAULT_WORD_REGEX {
+            self.selection.word_regex = DEFAULT_WORD_REGEX.to_owned();
+        }
         self.visit_sections(&mut SanitizeSections(Phase::Load));
         self
     }
@@ -855,7 +910,7 @@ mod tests {
         assert_eq!(c.tabbar.inset_x, 38.0);
         assert_eq!(c.tabbar.title_format, "$command | $cwd");
         assert_eq!(c.selection.double_click_ms, 400);
-        assert_eq!(c.selection.word_regex, "[A-Za-z0-9_]+");
+        assert_eq!(c.selection.word_regex, DEFAULT_WORD_REGEX);
         assert!(c.selection.word_extra_chars.is_empty());
         assert_eq!(c.input.lines_per_tick, 7.0);
         assert_eq!(c.input.close_tab_key, "w");
@@ -1122,6 +1177,57 @@ mod tests {
             toml::from_str("[selection]\nword_regex=\"[a-z]+\"\nword_extra_chars=\"_-\"\n")
                 .unwrap();
         assert_eq!(both.sanitized().selection.word_regex, "[a-z]+");
+        // The old full-file default migrates; presets and the no-op legacy
+        // `_` value land on the current default or stay as chosen.
+        let old: Config = toml::from_str("[selection]\nword_regex=\"[A-Za-z0-9_]+\"\n").unwrap();
+        assert_eq!(old.sanitized().selection.word_regex, DEFAULT_WORD_REGEX);
+        let underscore: Config =
+            toml::from_str("[selection]\nword_regex=\"[A-Za-z0-9_]+\"\nword_extra_chars=\"_\"\n")
+                .unwrap();
+        assert_eq!(
+            underscore.sanitized().selection.word_regex,
+            DEFAULT_WORD_REGEX
+        );
+        for &(name, pattern) in WORD_REGEX_PRESETS {
+            assert!(regex::Regex::new(pattern).is_ok(), "{name}");
+            let mut c = Config::default();
+            c.selection.word_regex = pattern.to_owned();
+            assert_eq!(c.sanitized().selection.word_regex, pattern, "{name}");
+        }
+    }
+
+    #[test]
+    fn save_writes_only_overrides() {
+        let dir =
+            std::env::temp_dir().join(format!("cometty-test-overrides-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        Config::default().save_to_path(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "");
+        assert_eq!(Config::load_from_path(&path).unwrap(), Config::default());
+
+        let mut c = Config::default();
+        c.font.size = 16.0;
+        c.selection.word_regex = "[a-z]+".into();
+        c.save_to_path(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(table.len(), 2, "{text}");
+        assert_eq!(table["font"].as_table().unwrap().len(), 1, "{text}");
+        assert_eq!(table["selection"].as_table().unwrap().len(), 1, "{text}");
+        assert_eq!(Config::load_from_path(&path).unwrap(), c);
+
+        // A legacy full file (old word default included) prunes on save.
+        let mut legacy = toml::Value::try_from(Config::default()).unwrap();
+        legacy["selection"]["word_regex"] = LEGACY_DEFAULT_WORD_REGEX.into();
+        legacy["window"]["title"] = "mine".into();
+        std::fs::write(&path, toml::to_string_pretty(&legacy).unwrap()).unwrap();
+        let loaded = Config::load_from_path(&path).unwrap();
+        loaded.save_to_path(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            "[window]\ntitle = \"mine\""
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

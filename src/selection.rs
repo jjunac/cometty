@@ -169,7 +169,7 @@ fn resolve_lead(cells: &[SelCell], x: usize) -> usize {
 }
 
 /// Expand a cell to its word on a single visual row (match-words regex).
-/// The pattern (`config.word_regex`, default `"[A-Za-z0-9_]+"`) is run with
+/// The pattern (`config.word_regex`, default [`crate::config::DEFAULT_WORD_REGEX`]) is run with
 /// `find_iter`; the match containing `x` wins. A cell in no match (space,
 /// delimiter) selects just itself. Wide / emoji clusters select as a single
 /// unit (lead + continuation) without consulting the regex.
@@ -522,7 +522,7 @@ mod tests {
     fn expand_word_stops_at_delimiters() {
         use crate::config::SelectionConfig;
         let cfg = SelectionConfig::default();
-        let row = narrow_row("foo bar_baz-qux");
+        let row = narrow_row("foo bar_baz,qux");
         assert_eq!(expand_word(&row, 1, &cfg), (0, 2));
         assert_eq!(expand_word(&row, 5, &cfg), (4, 10));
         // On a delimiter selects just that cell.
@@ -537,11 +537,20 @@ mod tests {
         let row = vec![
             SelCell::wide("中"),
             SelCell::continuation(),
+            SelCell::narrow(" "),
             SelCell::narrow("a"),
         ];
         assert_eq!(expand_word(&row, 0, &cfg), (0, 1));
         assert_eq!(expand_word(&row, 1, &cfg), (0, 1));
-        assert_eq!(expand_word(&row, 2, &cfg), (2, 2));
+        assert_eq!(expand_word(&row, 3, &cfg), (3, 3));
+        // Unicode `\w` matches CJK, so an adjacent narrow word joins it and
+        // the trailing/leading wide cell keeps its continuation.
+        let joined = vec![
+            SelCell::wide("中"),
+            SelCell::continuation(),
+            SelCell::narrow("a"),
+        ];
+        assert_eq!(expand_word(&joined, 2, &cfg), (0, 2));
     }
 
     #[test]
@@ -554,9 +563,39 @@ mod tests {
         // Path-ish runs stay whole with a permissive pattern.
         let row = narrow_row("/tmp/foo-bar.txt baz");
         assert_eq!(expand_word(&row, 6, &cfg), (0, 15));
-        // Default pattern would split the same row at `-` and `.`.
-        let def = SelectionConfig::default();
-        assert_eq!(expand_word(&row, 6, &def), (5, 7));
+        // The ASCII preset would split the same row at `-` and `.`.
+        let ascii = SelectionConfig {
+            word_regex: "[[:alnum:]_]+".to_string(),
+            ..SelectionConfig::default()
+        };
+        assert_eq!(expand_word(&row, 6, &ascii), (5, 7));
+    }
+
+    #[test]
+    fn expand_word_default_selects_shell_tokens() {
+        use crate::config::SelectionConfig;
+        let cfg = SelectionConfig::default();
+        let pick = |text: &str, x: usize| {
+            let (s, e) = expand_word(&narrow_row(text), x, &cfg);
+            text.chars().skip(s).take(e + 1 - s).collect::<String>()
+        };
+        assert_eq!(pick("café-crème", 2), "café-crème");
+        assert_eq!(pick("at ~/src/sel.rs:172:5 now", 8), "~/src/sel.rs:172:5");
+        assert_eq!(
+            pick("see https://gh.com/a/b?t=f#x.", 12),
+            "https://gh.com/a/b?t=f#x"
+        );
+        assert_eq!(pick("mail user@example.com,", 8), "user@example.com");
+        assert_eq!(pick("--word-regex=foo", 4), "--word-regex=foo");
+        assert_eq!(pick("v1.2.3", 3), "v1.2.3");
+        assert_eq!(pick("192.168.0.1:8080", 3), "192.168.0.1:8080");
+        assert_eq!(pick("(see foo.rs).", 7), "foo.rs");
+        assert_eq!(pick("error: foo.rs:", 9), "foo.rs");
+        assert_eq!(pick("end of sentence.", 10), "sentence");
+        assert_eq!(pick("\"quoted\"", 2), "quoted");
+        assert_eq!(pick("a|b", 0), "a");
+        // Punctuation outside any token selects just itself.
+        assert_eq!(pick("end of sentence.", 15), ".");
     }
 
     #[test]

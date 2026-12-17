@@ -27,7 +27,7 @@ You can use the tab bar while viewing older output; there's no need to scroll ba
 
 - **Copy & paste:** Use `Cmd+C` / `Cmd+V` on macOS or `Ctrl+Shift+C` / `Ctrl+Shift+V` on Linux (both modifier sets are enabled by default and configurable under `[input]`).
 - **Bypassing TUI mouse capture (`Shift`):** When a terminal application like `vim`, `nvim`, `tmux`, or `htop` enables mouse reporting, normal clicks and wheel scrolls are sent to the program. Hold **Shift** while clicking, dragging, or scrolling to force local text selection or local history scrolling.
-- **Custom word pattern:** Double-click word boundaries follow `[selection] word_regex` (default `"[A-Za-z0-9_]+"`). You can edit this regex live in **Settings → Selection → Word regex** with instant validation.
+- **Custom word pattern:** Double-click word boundaries follow `[selection] word_regex`. The default selects shell tokens whole—paths like `~/src/main.rs:42:7`, URLs, `user@host`, `--flag=value`, `v1.2.3`, `127.0.0.1:8080`, and non-ASCII words—while stopping at spaces, quotes, brackets, `,;|` and dropping a trailing `.`, `:` or `?`. Pick a preset (Shell token, Path, Unicode word, ASCII word, Non-blank) or edit the regex live in **Settings → Selection → Word regex** with instant validation.
 
 ## Searching scrollback
 

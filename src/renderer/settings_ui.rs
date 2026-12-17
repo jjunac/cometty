@@ -11,7 +11,7 @@ use crate::app::settings::{
     CheckButtonState, SettingsPanel, SettingsSection, UpdateStatusView, is_known_theme, reset_all,
     reset_section,
 };
-use crate::config::{Config, DEFAULT_WORD_REGEX, is_valid_word_regex};
+use crate::config::{Config, DEFAULT_WORD_REGEX, WORD_REGEX_PRESETS, is_valid_word_regex};
 use crate::settings_meta::{
     Custom, Phase, Row, SectionVisitor, Settings, Widget, is_default, reset_row, sanitize_row,
 };
@@ -388,9 +388,31 @@ fn row_widget<S>(ui: &mut egui::Ui, row: &Row<S>, s: &mut S) -> bool {
         Widget::U64(n) => drag(ui, label, (n.get)(s), &n.range),
         Widget::Usize(n) => drag(ui, label, (n.get)(s), &n.range),
         Widget::Flag(get) => ui.checkbox(get(s), label).changed(),
-        Widget::Text { get, .. } | Widget::Custom(Custom::WordRegex(get)) => {
+        Widget::Text { get, .. } => {
             ui.label(label);
             ui.text_edit_singleline(get(s)).changed()
+        }
+        Widget::Custom(Custom::WordRegex(get)) => {
+            ui.label(label);
+            let pattern = get(s);
+            let preset = WORD_REGEX_PRESETS
+                .iter()
+                .find(|(_, p)| *p == pattern.as_str())
+                .map_or("Custom", |(name, _)| name);
+            let mut changed = false;
+            egui::ComboBox::from_id_salt(("settings-word-regex", label))
+                .selected_text(preset)
+                .show_ui(ui, |ui| {
+                    for &(name, p) in WORD_REGEX_PRESETS {
+                        if ui.selectable_label(pattern.as_str() == p, name).clicked()
+                            && pattern.as_str() != p
+                        {
+                            *pattern = p.to_owned();
+                            changed = true;
+                        }
+                    }
+                });
+            changed | ui.text_edit_singleline(pattern).changed()
         }
         Widget::Choice { get, options, .. } => {
             ui.label(label);

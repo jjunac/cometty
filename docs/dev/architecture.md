@@ -173,9 +173,15 @@ Sources: [`config.rs`](../../src/config.rs),
    One worker owns at most one in-flight write, one replaceable pending snapshot,
    and one result. Generation checks prevent stale results from overriding newer
    status; sequential writes prevent an older save from landing after a newer one.
-5. Saves create parent directories, serialize TOML, write a sibling temporary
-   file, then rename. Panel close forces dispatch; application shutdown flushes
-   and joins the writer in `exiting`. Failures remain visible in settings.
+5. Saves create parent directories, serialize only the keys that differ from
+   `Config::default()` (`prune_defaults`; empty sections are dropped), write a
+   sibling temporary file, then rename. Because untouched keys are never
+   persisted, changing a default reaches existing users; files written before
+   this (full dumps) shrink on their next save. A changed default that older
+   full files may have frozen still needs a load migration in
+   `Config::sanitized` (e.g. the pre-shell-token `word_regex`). Panel close
+   forces dispatch; application shutdown flushes and joins the writer in
+   `exiting`. Failures remain visible in settings.
 
 Do not move filesystem writes back into the render path or enqueue a save for
 every slider frame. The atomic replacement path is not a claim of crash-durable
@@ -205,8 +211,8 @@ the macro generates the `SettingsSection` enum (`ALL`, `title`) plus
 `SectionVisitor`. Three consumers share those rows:
 
 - the panel renders rows generically (`ShowSection`); only `Custom` rows
-  (theme picker, word regex, min/max dims) and section footers (theme preview,
-  update status) have bespoke widget code;
+  (theme picker, word regex with its `WORD_REGEX_PRESETS` combo, min/max dims)
+  and section footers (theme preview, update status) have bespoke widget code;
 - `Config::sanitized` repairs loaded files (`Phase::Load`);
 - the panel repairs a just-edited value (`Phase::Edit`). Text trimming and
   invalid word-regex replacement only run on load so typing is never undone,
