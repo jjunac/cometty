@@ -107,7 +107,12 @@ fn shorten_home_with(path: &str, home: Option<&str>) -> String {
 
 /// Executable basename of `pid` (`nvim`, `cargo`, `zsh`, …).
 pub fn command(pid: i32) -> Option<String> {
-    platform::command(pid)
+    platform::command(pid, false)
+}
+
+/// Exact executable basename for close-confirmation exclusions.
+pub fn executable_basename(pid: i32) -> Option<String> {
+    platform::command(pid, true)
 }
 
 /// Full command line of `pid` (`cargo test --locked`, `zsh -l`, …), with
@@ -141,6 +146,12 @@ fn exe_name(path: &str) -> Option<String> {
     let path = path.strip_suffix(" (deleted)").unwrap_or(path);
     let name = path.rsplit('/').next()?.trim();
     (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn exact_exe_name(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?;
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// Normalize `argv[0]` into a clean display program name (basename, dropping
@@ -362,7 +373,7 @@ mod platform {
         })
     }
 
-    pub fn command(pid: i32) -> Option<String> {
+    pub fn command(pid: i32, exact: bool) -> Option<String> {
         let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: `buf` is a live buffer of exactly `buffersize` bytes.
         let len = unsafe {
@@ -376,7 +387,11 @@ mod platform {
             return None;
         }
         let path = std::str::from_utf8(&buf[..len as usize]).ok()?;
-        super::exe_name(path)
+        if exact {
+            super::exact_exe_name(path)
+        } else {
+            super::exe_name(path)
+        }
     }
 
     pub fn command_line(pid: i32) -> Option<String> {
@@ -579,9 +594,19 @@ mod platform {
         })
     }
 
-    pub fn command(pid: i32) -> Option<String> {
+    pub fn command(pid: i32, exact: bool) -> Option<String> {
         let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-        super::exe_name(&exe.to_string_lossy())
+        if exact {
+            let path = exe.to_str()?;
+            // The kernel appends this suffix to deleted paths; the exact name
+            // is ambiguous when the suffix itself could be part of the name.
+            if path.ends_with(" (deleted)") {
+                return None;
+            }
+            super::exact_exe_name(path)
+        } else {
+            super::exe_name(&exe.to_string_lossy())
+        }
     }
 
     pub fn command_line(pid: i32) -> Option<String> {
@@ -679,7 +704,7 @@ mod platform {
 mod platform {
     use super::ProcessTreeSample;
 
-    pub fn command(_pid: i32) -> Option<String> {
+    pub fn command(_pid: i32, _exact: bool) -> Option<String> {
         None
     }
 
@@ -725,6 +750,7 @@ mod tests {
         assert_eq!(exe_name("zsh"), Some("zsh".to_string()));
         assert_eq!(exe_name("/usr/bin/"), None);
         assert_eq!(exe_name(""), None);
+        assert_eq!(exact_exe_name("/usr/bin/ssh "), Some("ssh ".to_owned()));
     }
 
     #[test]

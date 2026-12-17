@@ -211,7 +211,8 @@ the macro generates the `SettingsSection` enum (`ALL`, `title`) plus
 `SectionVisitor`. Three consumers share those rows:
 
 - the panel renders rows generically (`ShowSection`); only `Custom` rows
-  (theme picker, word regex with its `WORD_REGEX_PRESETS` combo, min/max dims)
+  (theme picker, word regex with its `WORD_REGEX_PRESETS` combo, min/max dims,
+  add/remove string list for close exclusions)
   and section footers (theme preview, update status) have bespoke widget code;
 - `Config::sanitized` repairs loaded files (`Phase::Load`);
 - the panel repairs a just-edited value (`Phase::Edit`). Text trimming and

@@ -90,6 +90,9 @@ pub enum Custom<S> {
     WordRegex(Get<S, String>),
     /// Min/max pair: no zeros, `min <= max`, capped at `u16::MAX`.
     DimPair(Get<S, usize>, Get<S, usize>),
+    /// Editable list of names. Entries are trimmed, blank ones dropped, and
+    /// duplicates removed on load and edit.
+    StringList(Get<S, Vec<String>>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,7 +170,7 @@ pub fn normalize_min_max(
     (lo, hi, (lo, hi) != (min, max))
 }
 
-fn set_if_changed(value: &mut String, fixed: String) {
+fn set_if_changed<T: PartialEq>(value: &mut T, fixed: T) {
     if *value != fixed {
         *value = fixed;
     }
@@ -246,6 +249,18 @@ pub fn sanitize_row<S>(row: &Row<S>, s: &mut S, d: &mut S, phase: Phase) -> Opti
             *max(s) = hi;
             repaired.then_some("repaired (no zero, min ≤ max)")
         }
+        Widget::Custom(Custom::StringList(get)) => {
+            let list = get(s);
+            let mut seen = std::collections::HashSet::new();
+            let cleaned: Vec<String> = list
+                .iter()
+                .map(|e| e.trim())
+                .filter(|e| !e.is_empty() && seen.insert(*e))
+                .map(str::to_owned)
+                .collect();
+            set_if_changed(list, cleaned);
+            None
+        }
     }
 }
 
@@ -280,6 +295,7 @@ pub fn is_default<S>(row: &Row<S>, s: &mut S, d: &mut S) -> bool {
         | Widget::KeyLabel(get)
         | Widget::Custom(Custom::ThemeName(get) | Custom::WordRegex(get)) => eq(*get, s, d),
         Widget::Custom(Custom::DimPair(min, max)) => eq(*min, s, d) && eq(*max, s, d),
+        Widget::Custom(Custom::StringList(get)) => eq(*get, s, d),
     }
 }
 
@@ -301,6 +317,7 @@ pub fn reset_row<S>(row: &Row<S>, s: &mut S, d: &mut S) {
             reset(*min, s, d);
             reset(*max, s, d);
         }
+        Widget::Custom(Custom::StringList(get)) => reset(*get, s, d),
     }
 }
 

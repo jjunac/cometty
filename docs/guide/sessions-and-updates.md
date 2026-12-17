@@ -33,12 +33,13 @@ Configure in **Settings → Session → Restore on launch** or `~/.config/comett
 
 By default (`[window] confirm_close = "running"`), Cometty protects active terminal work from accidental `Cmd+W` / `Cmd+Q` presses:
 
-- Closing a pane or tab, bulk-closing tabs, closing the window (`Cmd+Shift+W`), or quitting (`Cmd+Q` / Dock Quit) checks whether any affected pane has an active foreground process running inside its shell (such as `ssh`, `nvim`, `cargo build`, or an AI agent—including jobs running in parked background tabs when closing the window or quitting).
-- **Idle shell prompts close immediately** without prompting.
-- When one or more jobs would be terminated, Cometty displays a modal listing each running command and its working directory. Press **Enter** to confirm or **Esc** to cancel. Clicking outside leaves the dialog open and doesn't activate anything behind it.
+- Closing a pane or tab, bulk-closing tabs, closing the window (`Cmd+Shift+W`), or quitting (`Cmd+Q` / Dock Quit) checks for active foreground jobs in the affected panes. Window close and quit also check parked tabs.
+- **Idle prompts and excluded jobs don't trigger confirmation.** In **Settings → Window → Don't confirm for**, add or remove program names. The defaults are `ssh`, `mosh`, `mosh-client`, `et`, `tmux`, and `screen`. Remove all entries to restore confirmation for every detected job.
+- Names match the current foreground process-group leader's executable basename exactly, including case. Use `ssh`, not `/usr/bin/ssh` or `ssh host`. Wildcards aren't expanded, and a wrapper or pipeline may have a different foreground leader. Jobs whose executable name can't be resolved are still protected.
+- In `running` mode, the dialog lists only the jobs that triggered confirmation and warns if excluded jobs will also terminate. Excluding a client suppresses the warning; it doesn't keep that client connected or guarantee that work survives. Press **Enter** to confirm or **Esc** to cancel. Clicking outside leaves the dialog open and doesn't activate anything behind it.
 - You can change this policy in **Settings → Window → Confirm close** (`[window] confirm_close`):
-  - `"running"` *(default)* — prompt only when an active foreground job would be killed
-  - `"always"` — prompt before closing any tab, pane, or window
+  - `"running"` *(default)* — prompt only when a non-excluded foreground job would be terminated
+  - `"always"` — prompt even when idle, ignoring the exclusion list
   - `"never"` — close and quit immediately without prompting
 
 ## Automatic updates (macOS)

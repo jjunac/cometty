@@ -72,11 +72,21 @@ impl RunningJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConfirmClose {
     pub action: PendingClose,
-    /// Targeted tabs with an active foreground job (empty only under
-    /// `confirm_close = "always"` when all targeted tabs are idle).
+    /// Jobs shown in the modal: triggering jobs in `running` mode, or all
+    /// detected jobs in `always` mode.
     pub jobs: Vec<RunningJob>,
+    /// Running jobs on `[window] confirm_close_exclude` that didn't trigger
+    /// this prompt but will still be terminated (`"running"` mode only).
+    pub excluded: Vec<RunningJob>,
     /// Total number of tabs `action` would close.
     pub tab_count: usize,
+}
+
+/// Running jobs found for a close request, split by the exclusion list.
+#[derive(Default)]
+struct TargetJobs {
+    triggering: Vec<RunningJob>,
+    excluded: Vec<RunningJob>,
 }
 
 impl ConfirmClose {
@@ -159,19 +169,36 @@ pub(crate) fn should_confirm(
 }
 
 impl App {
-    /// Collect live running foreground jobs for the given tab indices.
-    fn running_jobs_for_indices(&self, indices: &[usize]) -> Vec<RunningJob> {
-        let mut jobs = Vec::new();
+    fn close_jobs(
+        &self,
+        mode: ConfirmCloseMode,
+        indices: &[usize],
+        only_pane: Option<u64>,
+    ) -> TargetJobs {
+        let mut jobs = TargetJobs::default();
+        if mode == ConfirmCloseMode::Never {
+            return jobs;
+        }
         for &i in indices {
             let Some(tab) = self.tabs.get(i) else {
                 continue;
             };
             for pane in &tab.panes {
-                if let Some(command) = pane.live_foreground_job() {
-                    jobs.push(RunningJob {
+                if only_pane.is_some_and(|id| id != pane.id) {
+                    continue;
+                }
+                if let Some(job) = pane.live_foreground_job() {
+                    let list = if mode == ConfirmCloseMode::Running
+                        && job.is_excluded(&self.config.window.confirm_close_exclude)
+                    {
+                        &mut jobs.excluded
+                    } else {
+                        &mut jobs.triggering
+                    };
+                    list.push(RunningJob {
                         tab_id: tab.id,
                         pane_id: pane.id,
-                        command,
+                        command: job.command,
                         label: self.title_for_tab(i, tab),
                         background: tab.background,
                     });
@@ -201,15 +228,12 @@ impl App {
             return self.tabs.is_empty();
         };
         let mode = self.config.window.confirm_close_mode();
-        let jobs = if mode == ConfirmCloseMode::Never {
-            Vec::new()
-        } else {
-            self.running_jobs_for_indices(&[index])
-        };
-        if should_confirm(mode, jobs.len(), 1) {
+        let jobs = self.close_jobs(mode, &[index], None);
+        if should_confirm(mode, jobs.triggering.len(), 1) {
             self.open_confirm_close(ConfirmClose {
                 action: PendingClose::Tab { id },
-                jobs,
+                jobs: jobs.triggering,
+                excluded: jobs.excluded,
                 tab_count: 1,
             });
             return false;
@@ -227,34 +251,22 @@ impl App {
         let Some(index) = self.tab_index(tab_id) else {
             return self.tabs.is_empty();
         };
-        let Some(pane) = self.tabs[index].pane(pane_id) else {
+        if self.tabs[index].pane(pane_id).is_none() {
             return false;
-        };
+        }
         if self.tabs[index].panes.len() == 1 {
             return self.request_close_tab(tab_id);
         }
         let mode = self.config.window.confirm_close_mode();
-        let jobs = if mode == ConfirmCloseMode::Never {
-            Vec::new()
-        } else {
-            pane.live_foreground_job()
-                .map(|command| RunningJob {
-                    tab_id,
-                    pane_id,
-                    command,
-                    label: self.title_for_tab(index, &self.tabs[index]),
-                    background: self.tabs[index].background,
-                })
-                .into_iter()
-                .collect()
-        };
-        if should_confirm(mode, jobs.len(), 1) {
+        let jobs = self.close_jobs(mode, &[index], Some(pane_id));
+        if should_confirm(mode, jobs.triggering.len(), 1) {
             self.open_confirm_close(ConfirmClose {
                 action: PendingClose::Pane {
                     tab: tab_id,
                     pane: pane_id,
                 },
-                jobs,
+                jobs: jobs.triggering,
+                excluded: jobs.excluded,
                 tab_count: 1,
             });
             return false;
@@ -331,17 +343,14 @@ impl App {
             return false;
         }
         let mode = self.config.window.confirm_close_mode();
-        let jobs = if mode == ConfirmCloseMode::Never {
-            Vec::new()
-        } else {
-            self.running_jobs_for_indices(&indices)
-        };
-        if should_confirm(mode, jobs.len(), indices.len()) {
+        let jobs = self.close_jobs(mode, &indices, None);
+        if should_confirm(mode, jobs.triggering.len(), indices.len()) {
             let ids: Vec<u64> = indices.iter().map(|&i| self.tabs[i].id).collect();
             let tab_count = ids.len();
             self.open_confirm_close(ConfirmClose {
                 action: PendingClose::Tabs { keep_id, ids },
-                jobs,
+                jobs: jobs.triggering,
+                excluded: jobs.excluded,
                 tab_count,
             });
             return true;
@@ -378,15 +387,12 @@ impl App {
         }
         let mode = self.config.window.confirm_close_mode();
         let indices: Vec<usize> = (0..tab_count).collect();
-        let jobs = if mode == ConfirmCloseMode::Never {
-            Vec::new()
-        } else {
-            self.running_jobs_for_indices(&indices)
-        };
-        if should_confirm(mode, jobs.len(), tab_count) {
+        let jobs = self.close_jobs(mode, &indices, None);
+        if should_confirm(mode, jobs.triggering.len(), tab_count) {
             self.open_confirm_close(ConfirmClose {
                 action,
-                jobs,
+                jobs: jobs.triggering,
+                excluded: jobs.excluded,
                 tab_count,
             });
             if activate_window {
@@ -482,6 +488,7 @@ impl App {
                     .any(|t| t.id == *tab && t.panes.len() > 1 && t.pane(*pane).is_some());
                 if alive {
                     confirm.jobs.retain(|job| job.pane_id == *pane);
+                    confirm.excluded.retain(|job| job.pane_id == *pane);
                 }
                 alive
             }
@@ -489,6 +496,7 @@ impl App {
                 let alive = tab_alive(*id, false);
                 if alive {
                     confirm.jobs.retain(|job| job_alive(job, false));
+                    confirm.excluded.retain(|job| job_alive(job, false));
                 }
                 alive
             }
@@ -496,11 +504,13 @@ impl App {
                 ids.retain(|&id| tab_alive(id, true));
                 confirm.tab_count = ids.len();
                 confirm.jobs.retain(|job| job_alive(job, true));
+                confirm.excluded.retain(|job| job_alive(job, true));
                 !ids.is_empty()
             }
             PendingClose::CloseWindow | PendingClose::Quit => {
                 confirm.tab_count = self.tabs.len();
                 confirm.jobs.retain(|job| job_alive(job, false));
+                confirm.excluded.retain(|job| job_alive(job, false));
                 !self.tabs.is_empty()
             }
         };
@@ -593,7 +603,7 @@ mod tests {
     #[test]
     fn running_tab_prompts_on_close_and_respects_cancel_and_confirm() {
         let (mut app, _) = app_with_tabs(2);
-        mark_running(&mut app.tabs[0], Some("ssh"));
+        mark_running(&mut app.tabs[0], Some("vim"));
         app.active = 0;
 
         assert!(!app.request_close_active_tab());
@@ -602,7 +612,7 @@ mod tests {
         assert_eq!(confirm.headline(), "Close this tab?");
         assert_eq!(confirm.confirm_label(), "Close Tab");
         assert_eq!(confirm.jobs.len(), 1);
-        assert_eq!(confirm.jobs[0].command.as_deref(), Some("ssh"));
+        assert_eq!(confirm.jobs[0].command.as_deref(), Some("vim"));
         assert!(!confirm.jobs[0].background);
         assert_eq!(app.tabs.len(), 2, "tab is not closed before confirming");
 
@@ -628,6 +638,47 @@ mod tests {
         assert!(!app.request_close_active_tab());
         assert!(app.confirm_pending_close());
         assert!(app.tabs.is_empty());
+    }
+
+    #[test]
+    fn excluded_jobs_skip_confirm_for_tab_bulk_close_window_and_quit() {
+        let (mut app, _) = app_with_tabs(4);
+        mark_running(&mut app.tabs[1], Some("ssh"));
+        mark_running(&mut app.tabs[2], Some("tmux"));
+        mark_running(&mut app.tabs[3], Some("mosh-client"));
+        app.park_tab(3);
+
+        assert!(app.request_quit(false));
+        assert!(app.request_close_window());
+        assert!(!app.request_close_tab(1));
+        assert!(app.request_close_other_tabs(0));
+        assert!(app.confirm_close.is_none());
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [0, 3]);
+    }
+
+    #[test]
+    fn exclusions_require_an_exact_name_and_an_empty_list_restores_the_prompt() {
+        let (mut app, _) = app_with_tabs(3);
+        app.config.window.confirm_close_exclude = vec!["sleep".into()];
+        mark_running(&mut app.tabs[0], Some("sleep"));
+        mark_running(&mut app.tabs[1], Some("Sleep"));
+        mark_running(&mut app.tabs[2], None);
+        assert!(!app.request_close_window());
+        let confirm = app.confirm_close.as_ref().unwrap();
+        assert_eq!(confirm.excluded[0].tab_id, 0);
+        assert_eq!(
+            confirm
+                .jobs
+                .iter()
+                .map(|job| job.command.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("Sleep"), None]
+        );
+        app.cancel_pending_close();
+
+        app.config.window.confirm_close_exclude.clear();
+        assert!(!app.request_close_tab(0));
+        assert_eq!(app.confirm_close.as_ref().unwrap().jobs[0].tab_id, 0);
     }
 
     #[test]
@@ -698,7 +749,7 @@ mod tests {
     fn quit_escalates_tab_confirmation_and_ignores_duplicate_quit() {
         let (mut app, _) = app_with_tabs(2);
         mark_running(&mut app.tabs[0], Some("vim"));
-        mark_running(&mut app.tabs[1], Some("ssh"));
+        mark_running(&mut app.tabs[1], Some("nvim"));
 
         assert!(!app.request_close_tab(0));
         assert_eq!(
@@ -746,7 +797,8 @@ mod tests {
 
         assert!(app.request_close_tabs_to_right(0));
         assert_eq!(app.confirm_close.as_ref().unwrap().tab_count, 3);
-        assert_eq!(app.confirm_close.as_ref().unwrap().jobs.len(), 2);
+        assert_eq!(app.confirm_close.as_ref().unwrap().jobs.len(), 1);
+        assert_eq!(app.confirm_close.as_ref().unwrap().excluded[0].tab_id, 1);
 
         // Tab 1 exits naturally while the modal is open.
         outputs[1](PtyEvent::Exit);
@@ -756,6 +808,7 @@ mod tests {
         assert_eq!(confirm.tab_count, 2);
         assert_eq!(confirm.jobs.len(), 1);
         assert_eq!(confirm.jobs[0].tab_id, 2);
+        assert!(confirm.excluded.is_empty());
 
         // Confirming closes surviving tabs 2 & 3 and keeps anchor tab 0.
         assert!(!app.confirm_pending_close());
@@ -775,8 +828,17 @@ mod tests {
         assert_eq!(confirm.summary(), "This tab will be closed.");
         app.cancel_pending_close();
 
-        app.config.window.confirm_close = "never".into();
         mark_running(&mut app.tabs[0], Some("ssh"));
+        assert!(!app.request_close_active_tab());
+        let confirm = app
+            .confirm_close
+            .as_ref()
+            .expect("always ignores exclusions");
+        assert_eq!(confirm.jobs[0].command.as_deref(), Some("ssh"));
+        assert!(confirm.excluded.is_empty());
+        app.cancel_pending_close();
+
+        app.config.window.confirm_close = "never".into();
         mark_running(&mut app.tabs[1], Some("nvim"));
         assert!(!app.request_close_active_tab());
         assert!(app.confirm_close.is_none());
@@ -891,7 +953,7 @@ mod tests {
             !app.tabs[0].running,
             "cache was never refreshed, proving the live probe caught it"
         );
-        if let Some(name) = cmd {
+        if let Some(name) = cmd.command {
             assert!(
                 name.contains("sleep"),
                 "expected sleep command name, got {name:?}"
@@ -902,6 +964,15 @@ mod tests {
         assert!(!app.request_close_active_tab());
         assert!(app.confirm_close.is_some());
         assert_eq!(app.tabs.len(), 1);
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            app.cancel_pending_close();
+            app.config.window.confirm_close_exclude.push("sleep".into());
+            assert!(app.request_close_active_tab());
+            assert!(app.confirm_close.is_none());
+            assert!(app.tabs.is_empty());
+        }
 
         // Clean up the spawned child promptly via supervisor.
         app.tabs.clear();

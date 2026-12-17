@@ -1030,6 +1030,22 @@ mod command_tests {
     }
 
     #[test]
+    fn closing_an_excluded_pane_does_not_check_its_siblings() {
+        let (mut app, _first) = app_with_tab();
+        app.config.window.confirm_close = "running".into();
+        let (second, _out) = split(&mut app, Axis::Columns);
+        app.tabs[0].pane_mut(0).unwrap().running = true;
+        let pane = app.tabs[0].pane_mut(second).unwrap();
+        pane.running = true;
+        pane.set_cached_command_for_test(Some("ssh".into()));
+
+        assert!(!app.request_close_pane(0, second));
+        assert!(app.confirm_close.is_none());
+        assert!(app.tabs[0].pane(second).is_none());
+        assert!(app.tabs[0].pane(0).is_some());
+    }
+
+    #[test]
     fn a_running_job_in_an_unfocused_pane_guards_closing_the_tab() {
         let (mut app, _first) = app_with_tab();
         app.config.window.confirm_close = "running".into();
@@ -1181,6 +1197,7 @@ mod command_tests {
         app.confirm_close = Some(crate::app::confirm::ConfirmClose {
             action: crate::app::confirm::PendingClose::Quit,
             jobs: Vec::new(),
+            excluded: Vec::new(),
             tab_count: 1,
         });
         assert!(!app.toggle_pane_zoom());

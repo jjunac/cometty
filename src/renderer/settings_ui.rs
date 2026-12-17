@@ -456,7 +456,52 @@ fn row_widget<S>(ui: &mut egui::Ui, row: &Row<S>, s: &mut S) -> bool {
             let max_changed = ui.add(egui::DragValue::new(max(s)).range(range)).changed();
             min_changed || max_changed
         }
+        Widget::Custom(Custom::StringList(get)) => string_list(ui, label, get(s)),
     }
+}
+
+/// Removable chips plus an add field. The draft lives in egui temp memory so
+/// a partially typed name never reaches the config.
+fn string_list(ui: &mut egui::Ui, label: &str, list: &mut Vec<String>) -> bool {
+    ui.label(label);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        let mut remove = None;
+        for (i, name) in list.iter().enumerate() {
+            if ui
+                .button(format!("{name}  ×"))
+                .on_hover_text(format!("Remove {name}"))
+                .clicked()
+            {
+                remove = Some(i);
+            }
+        }
+        if let Some(i) = remove {
+            list.remove(i);
+            changed = true;
+        }
+        let id = egui::Id::new(("settings-string-list", label));
+        let mut draft = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .hint_text("add program")
+                .desired_width(110.0),
+        );
+        let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let add = ui
+            .add_enabled(!draft.trim().is_empty(), egui::Button::new("Add"))
+            .clicked();
+        if submitted || add {
+            let name = draft.trim();
+            if !name.is_empty() && !list.iter().any(|e| e == name) {
+                list.push(name.to_owned());
+                changed = true;
+            }
+            draft.clear();
+        }
+        ui.data_mut(|d| d.insert_temp(id, draft));
+    });
+    changed
 }
 
 /// Follow-up lines under a row: custom-value fields and validity warnings.
@@ -776,6 +821,43 @@ mod tests {
             }
         }
         shapes.iter().find_map(|c| find(&c.shape, text))
+    }
+
+    #[test]
+    fn close_exclusions_can_be_removed_added_and_reset() {
+        let mut settings = panel(SettingsSection::Window);
+        let mut config = Config::default();
+        let ctx = egui::Context::default();
+        run_frame(&ctx, &mut settings, &mut config, vec![]);
+        let (shapes, _) = run_frame(&ctx, &mut settings, &mut config, vec![]);
+        let ssh = text_pos(&shapes, "ssh  ×").expect("default exclusion");
+        assert!(click_at(&ctx, &mut settings, &mut config, ssh).changed);
+        assert!(
+            !config
+                .window
+                .confirm_close_exclude
+                .iter()
+                .any(|e| e == "ssh")
+        );
+
+        let (shapes, _) = run_frame(&ctx, &mut settings, &mut config, vec![]);
+        let field = text_pos(&shapes, "add program").expect("program entry field");
+        click_at(&ctx, &mut settings, &mut config, field);
+        let (shapes, out) = run_frame(
+            &ctx,
+            &mut settings,
+            &mut config,
+            vec![egui::Event::Text("sleep".into())],
+        );
+        assert!(!out.changed, "drafts aren't saved");
+        let add = text_pos(&shapes, "Add").expect("add button");
+        assert!(click_at(&ctx, &mut settings, &mut config, add).changed);
+        assert_eq!(config.window.confirm_close_exclude.last().unwrap(), "sleep");
+
+        let (shapes, _) = run_frame(&ctx, &mut settings, &mut config, vec![]);
+        let reset = text_pos(&shapes, "Reset section").expect("section reset");
+        assert!(click_at(&ctx, &mut settings, &mut config, reset).changed);
+        assert_eq!(config.window, Config::default().window);
     }
 
     #[test]

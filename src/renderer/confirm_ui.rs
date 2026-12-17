@@ -240,6 +240,17 @@ pub(crate) fn show_confirm_close(
                 rects.list_scrollable = list_frame.inner;
             }
 
+            if !confirm.excluded.is_empty() {
+                ui.add_space(6.0);
+                text_line(
+                    ui,
+                    egui::RichText::new(
+                        "Running processes on your exclusion list will also be terminated.",
+                    )
+                    .color(fg.gamma_multiply(0.8)),
+                );
+            }
+
             ui.add_space(14.0);
             let show_buttons = |ui: &mut egui::Ui,
                                 rects: &mut ConfirmRects,
@@ -349,6 +360,7 @@ mod tests {
                     background: true,
                 },
             ],
+            excluded: Vec::new(),
             tab_count: 3,
         }
     }
@@ -372,6 +384,17 @@ mod tests {
         }
         output.drop_without_applying_deltas();
         texts
+    }
+
+    #[test]
+    fn modal_warns_without_listing_excluded_jobs() {
+        let mut confirm = sample_confirm();
+        let excluded = confirm.jobs.remove(0);
+        confirm.excluded.push(excluded);
+        let texts = painted_texts(&confirm);
+        assert!(texts.iter().any(|t| t.contains("exclusion list")));
+        assert!(texts.iter().any(|t| t == "cargo"));
+        assert!(!texts.iter().any(|t| t.contains("ssh")));
     }
 
     #[test]
@@ -491,6 +514,7 @@ mod tests {
                     background: i % 2 == 0,
                 })
                 .collect(),
+            excluded: Vec::new(),
             tab_count: 20,
         };
         let ctx = egui::Context::default();

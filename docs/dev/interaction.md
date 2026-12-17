@@ -143,8 +143,8 @@ Cometty**, and macOS Dock Quit / `Cmd+Tab → Q`. Natural shell exits
 prompt.
 
 - **Live foreground check:** at the moment close/quit is requested (never on
-  idle frames or paint), `Tab::live_foreground_job` queries live
-  `pty.foreground_pgid()` versus `pty.shell_pid()` plus `procinfo::command`.
+  idle frames or paint), `Pane::live_foreground_job` queries live
+  `pty.foreground_pgid()` versus `pty.shell_pid()` plus `procinfo::executable_basename`.
   Silent foreground processes (`sleep`, hung `ssh`, idle editors) are detected
   even without recent PTY output, and root-owned jobs (`sudo`, where
   `proc_pidpath` fails with `EPERM`) still trigger confirmation as `"Running
@@ -153,6 +153,15 @@ prompt.
   parked tab is running closes immediately (the parked tab is promoted, not
   killed), while window close and quit inspect parked tabs too and tag them
   `(background)` in the modal.
+- **Exclusions:** a shared close-job collector checks `[window]
+  confirm_close_exclude` in `"running"` mode only, against the live
+  foreground process-group leader's executable basename (case-sensitive).
+  Cached display names and unknown names cannot exempt jobs; this does not
+  walk descendants or infer names from program status. The modal lists only
+  triggering jobs in this mode and warns if other jobs are excluded;
+  reconciliation drops vanished panes from both sets. `"always"` still
+  confirms even when idle and lists all detected jobs. `"never"` skips
+  inspection. Close targets and process shutdown are unchanged.
 - **Stable identities & reconciliation:** `ConfirmClose` stores target `Tab::id`s
   rather than vector indices. PTY draining continues while the modal is open;
   if a targeted tab exits naturally, `App::reconcile_confirm_close` removes its

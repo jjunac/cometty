@@ -73,7 +73,7 @@ pub struct FontConfig {
 /// options, runtime gating, and the macOS termination hook.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConfirmCloseMode {
-    /// Prompt only when an active foreground process would be terminated.
+    /// Prompt only when a non-excluded foreground process would be terminated.
     #[default]
     Running,
     /// Prompt before closing any tab, window, or quitting with open tabs.
@@ -123,10 +123,20 @@ pub struct WindowConfig {
         label = "Confirm close",
         choice = ConfirmCloseMode::NAMES,
         hint = "Ask before closing tabs or quitting: \"running\" prompts only \
-                when an active foreground process would be terminated.",
+                when a foreground process not on the exclusion list would be terminated.",
         default = ConfirmCloseMode::Running.as_str()
     )]
     pub confirm_close: String,
+    /// Exact executable names whose foreground jobs don't trigger the
+    /// `"running"` close confirmation. `"always"` ignores this list.
+    #[setting(
+        label = "Don't confirm for",
+        custom = StringList,
+        hint = "Exact executable names that don't trigger confirmation in Running mode. \
+                Always ignores this list.",
+        default = ["ssh", "mosh", "mosh-client", "et", "tmux", "screen"].map(String::from).to_vec()
+    )]
+    pub confirm_close_exclude: Vec<String>,
 }
 
 impl WindowConfig {
@@ -1150,6 +1160,33 @@ mod tests {
         let serialized = toml::to_string_pretty(&never).unwrap();
         let reloaded: Config = toml::from_str(&serialized).unwrap();
         assert_eq!(reloaded.window.confirm_close, "never");
+    }
+
+    #[test]
+    fn close_exclusions_preserve_custom_and_empty_overrides() {
+        let defaults: Config = toml::from_str("[window]\nwidth = 900").unwrap();
+        assert_eq!(
+            defaults.window.confirm_close_exclude,
+            ["ssh", "mosh", "mosh-client", "et", "tmux", "screen"]
+        );
+        assert!(
+            !defaults
+                .overrides_toml()
+                .unwrap()
+                .contains("confirm_close_exclude")
+        );
+
+        for (array, expected) in [
+            (r#"[" tmux ", "tmux", "", "SSH"]"#, &["tmux", "SSH"][..]),
+            ("[]", &[][..]),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[window]\nconfirm_close_exclude = {array}")).unwrap();
+            let config = config.sanitized();
+            assert_eq!(config.window.confirm_close_exclude, expected);
+            let reloaded: Config = toml::from_str(&config.overrides_toml().unwrap()).unwrap();
+            assert_eq!(reloaded.window.confirm_close_exclude, expected);
+        }
     }
 
     #[test]

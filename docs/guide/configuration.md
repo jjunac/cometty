@@ -69,7 +69,8 @@ restore = "scrollback"
 | `font.underline_factor` | `0.07` | Text underline thickness relative to line height (`0.0`–`0.5`) |
 | `window.title` | `"cometty"` | Fallback window title when the shell supplies none |
 | `window.width`, `window.height` | `800`, `600` | Initial logical window size (`100`–`10000`; overridden by a restored session; editing in Settings resizes the live window) |
-| `window.confirm_close` | `"running"` | Confirm before closing panes/tabs, closing the window, or quitting: `running` (only when an active foreground process would be terminated), `always`, or `never` |
+| `window.confirm_close` | `"running"` | Confirm before closing panes/tabs, closing the window, or quitting: `running` (only when an active foreground process not on the exclusion list would be terminated), `always`, or `never` |
+| `window.confirm_close_exclude` | `["ssh", "mosh", "mosh-client", "et", "tmux", "screen"]` | Exact, case-sensitive foreground executable names that don't trigger confirmation in `running` mode. Set to `[]` to exclude nothing. `always` ignores this list |
 | `cursor.blink_ms` | `530` | Blink interval in milliseconds (`1`–`10000`) |
 | `cursor.blink_timeout_ms` | `10000` | Stop blinking this long after the last keyboard, IME, or paste input (`0`–`600000`; `0` blinks forever). Typing or refocusing restarts blinking. Unfocused windows never blink and show a steady cursor (hollow outline for `block`) |
 | `cursor.default_shape` | `"block"` | Initial cursor shape for new panes: `block`, `underline`, or `bar` (applications can change it via `DECSCUSR`) |

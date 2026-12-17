@@ -45,6 +45,41 @@ pub(crate) struct TitleRefresh {
     pub job_ended: bool,
 }
 
+/// A foreground job found by [`Pane::live_foreground_job`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ForegroundJob {
+    /// Executable basename to show in the close prompt, if any is known.
+    pub command: Option<String>,
+    /// `command` is the job's current executable (resolved live), not a
+    /// stale cached name, so it may match `[window] confirm_close_exclude`.
+    pub identified: bool,
+}
+
+impl ForegroundJob {
+    fn live(name: String) -> Self {
+        Self {
+            command: Some(name),
+            identified: true,
+        }
+    }
+
+    fn display_only(command: Option<String>) -> Self {
+        Self {
+            command,
+            identified: false,
+        }
+    }
+
+    /// Whether `exclude` lists this job's verified executable name.
+    pub(crate) fn is_excluded(&self, exclude: &[String]) -> bool {
+        self.identified
+            && self
+                .command
+                .as_deref()
+                .is_some_and(|name| exclude.iter().any(|e| e == name))
+    }
+}
+
 /// Cached view-space link runs for the hint underlines. Rebuilt only when
 /// the grid view, link settings, tab working directory, or modifier-press
 /// generation changed, so holding the hint modifier and moving the pointer
@@ -560,7 +595,7 @@ impl Pane {
         local_cwd_for(osc7, osc7_local, self.shell_cwd(), shell_foreground)
     }
 
-    /// Live foreground-job check for close confirmation: returns `Some(cmd)`
+    /// Live foreground-job check for close confirmation: returns `Some(job)`
     /// when an active foreground process would be terminated, or `None` when
     /// the tab is idle at its shell prompt.
     ///
@@ -568,19 +603,21 @@ impl Pane {
     /// than relying on the output-driven `self.running` cache, so silent
     /// foreground jobs (`sleep`, hung `ssh`, idle editors) are caught even
     /// without recent output. Root-owned jobs where `procinfo::command` returns
-    /// `None` still return `Some(None)`. Falls back to cached state only when
-    /// neither OS pid is available (headless stub PTYs in unit tests).
-    pub(crate) fn live_foreground_job(&self) -> Option<Option<String>> {
+    /// `None` still return a job without a command. Falls back to cached state
+    /// only when neither OS pid is available (headless stub PTYs in unit tests).
+    pub(crate) fn live_foreground_job(&self) -> Option<ForegroundJob> {
         let shell_pid = self.pty.shell_pid();
         let pgid = self.pty.foreground_pgid();
         if shell_pid.is_some() || pgid.is_some() {
             if job_is_running(pgid, shell_pid) {
-                let cmd = pgid.and_then(procinfo::command).or_else(|| {
-                    (pgid == self.foreground.pgid)
-                        .then(|| self.foreground.command.clone())
-                        .flatten()
+                return Some(match pgid.and_then(procinfo::executable_basename) {
+                    Some(name) => ForegroundJob::live(name),
+                    None => ForegroundJob::display_only(
+                        (pgid == self.foreground.pgid)
+                            .then(|| self.foreground.command.clone())
+                            .flatten(),
+                    ),
                 });
-                return Some(cmd);
             }
             // When the shell itself owns the TTY (e.g. a directly-configured
             // OSC 7501 program like `[shell] shell = "opencode"`), also honor
@@ -591,24 +628,36 @@ impl Pane {
             if pgid.is_some() && !shell_just_regained {
                 let status = self.terminal.status().summary();
                 if status.working > 0 || status.blocked > 0 {
-                    let cmd = pgid
-                        .and_then(procinfo::command)
-                        .or_else(|| self.foreground.command.clone());
-                    return Some(cmd);
+                    return Some(match pgid.and_then(procinfo::executable_basename) {
+                        Some(name) => ForegroundJob::live(name),
+                        None => ForegroundJob::display_only(self.foreground.command.clone()),
+                    });
                 }
             }
             return None;
         }
+        // Stub PTYs have no kernel identity; the cached name is the only one.
         let status = self.terminal.status().summary();
-        if self.running || status.working > 0 || status.blocked > 0 {
-            Some(self.foreground.command.clone())
-        } else {
-            None
-        }
+        (self.running || status.working > 0 || status.blocked > 0).then(|| ForegroundJob {
+            identified: cfg!(test) && self.foreground.command.is_some(),
+            command: self.foreground.command.clone(),
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn set_cached_command_for_test(&mut self, command: Option<String>) {
         self.foreground.command = command;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unverified_cached_name_cannot_exclude_a_job() {
+        let exclude = ["ssh".to_owned()];
+        assert!(ForegroundJob::live("ssh".into()).is_excluded(&exclude));
+        assert!(!ForegroundJob::display_only(Some("ssh".into())).is_excluded(&exclude));
     }
 }
