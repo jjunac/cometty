@@ -2,6 +2,37 @@
 
 Release notes for every Cometty version, newest first. `scripts/release.py` adds each entry in the release commit, and the app embeds this file to show what changed after an upgrade (`docs/guide/sessions-and-updates.md#whats-new`).
 
+## 0.4.1 - 2026-12-17
+
+### Features
+
+- make the update check interval configurable (d49bc14)
+- add close confirmation exclusions (ssh, mosh, tmux, ...)' (1740032)
+- broaden double-click selection and save only config overrides (7fb7790)
+
+### Bug Fixes
+
+- restore mouse interaction across terminal overlays (eb3fdbd)
+
+### Other Changes
+
+- Create LICENSE (01f6c2b)
+
+<details>
+<summary>Maintenance</summary>
+
+- **docs:** add benchmark charts and polish the site theme and navigation (6527c04)
+- **docs:** favicon (85a0308)
+- **ci:** deploy VitePress docs with Cloudflare Workers (13fc12d)
+- **docs:** move benchmarking to the user docs (0bf21e1)
+- **docs:** introduce VitePress user doc site + retructuring of the doc (0b35654)
+- **docs:** update benchmark data (db6f0e9)
+- **refactor:** unify settings metadata and split core modules (43c4053)
+
+</details>
+
+**Full Changelog**: https://github.com/jjunac/cometty/compare/v0.4.0...v0.4.1
+
 ## 0.4.0 - 2026-12-02
 
 ### Features
