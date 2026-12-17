@@ -20,6 +20,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::{App, UserEvent};
 use crate::app::settings::{CheckButtonState, SettingsSection, UpdateStatusView};
+use crate::config::UpdateConfig;
 use crate::links::open::OpenError;
 use crate::renderer::update_ui::UpdateAction;
 use crate::update::fsops::{self, JOB_LOCK_PATIENCE};
@@ -75,8 +76,7 @@ pub(crate) enum Delivery {
 pub(crate) struct Launch<'a> {
     /// `CARGO_PKG_VERSION` in the app.
     pub running: &'a str,
-    /// `[update] enabled`.
-    pub enabled: bool,
+    pub settings: &'a UpdateConfig,
     /// `platform::launched_from_app_bundle()`.
     pub bundled: bool,
     /// `current_exe()`, or an empty path when it is unavailable.
@@ -110,12 +110,12 @@ impl UpdateController {
     /// executable path, and the staging directory. All are pure path and
     /// environment reads; the writability probe is left to the workers, so
     /// the UI thread touches no file system.
-    pub(crate) fn from_env(enabled: bool, now: Instant, wall: SystemTime) -> Self {
+    pub(crate) fn from_env(settings: &UpdateConfig, now: Instant, wall: SystemTime) -> Self {
         let exe = std::env::current_exe().unwrap_or_default();
         Self::new(
             Launch {
                 running: RUNNING_VERSION,
-                enabled,
+                settings,
                 bundled: crate::platform::launched_from_app_bundle(),
                 exe: &exe,
                 staging_dir: staging::default_dir(),
@@ -137,9 +137,13 @@ impl UpdateController {
             );
         }
         let mode = resolve_mode(launch.bundled, launch.exe, launch.staging_dir.as_deref());
-        let mut scheduler = Scheduler::default();
         // An inert updater never schedules, whatever the setting says.
-        scheduler.launch(launch.enabled && running.is_some(), now, wall);
+        let scheduler = Scheduler::new(
+            launch.settings.enabled && running.is_some(),
+            launch.settings.check_interval(),
+            now,
+            wall,
+        );
         let (tx, rx) = mpsc::channel();
         Self {
             running,
@@ -238,7 +242,7 @@ impl UpdateController {
     /// [`Self::check_due`]): applies `CheckStarted`, consumes the deadline,
     /// and hands the job the launch mode and staging directory. A check runs
     /// in every mode; notify-only jobs stop after the feed. A spawn error
-    /// becomes `Failed(Spawn)` and re-arms the daily schedule like any other
+    /// becomes `Failed(Spawn)` and re-arms the recurring schedule like any other
     /// failed check. Returns whether the notice changed.
     pub(crate) fn begin_check(
         &mut self,
@@ -276,7 +280,7 @@ impl UpdateController {
     /// that is all: the install job keeps its handle so its `Installed` is
     /// not discarded as stale. Otherwise a check job is cancelled, dropped,
     /// and abandoned, and the state returns to `Idle` through `Disabled`.
-    pub(crate) fn set_enabled(&mut self, enabled: bool, now: Instant, wall: SystemTime) -> bool {
+    fn set_enabled(&mut self, enabled: bool, now: Instant, wall: SystemTime) -> bool {
         if enabled {
             if self.running.is_some() {
                 self.scheduler.set_enabled(true, now, wall);
@@ -293,6 +297,17 @@ impl UpdateController {
             log::debug!(target: TARGET, "abandoned update job {} ({:?})", job.id, job.kind);
         }
         self.apply_event(Event::Disabled)
+    }
+
+    fn apply_settings(
+        &mut self,
+        old: &UpdateConfig,
+        new: &UpdateConfig,
+        now: Instant,
+        wall: SystemTime,
+    ) -> bool {
+        self.scheduler.set_interval(new.check_interval());
+        old.enabled != new.enabled && self.set_enabled(new.enabled, now, wall)
     }
 
     /// "Restart to update". Valid only for a `Staged` update in
@@ -470,7 +485,7 @@ impl UpdateController {
     /// the state still shows work in progress (Checking, Downloading,
     /// Verifying, Installing) and no terminal message came, the job died
     /// without a result and fails with `WorkerPanicked`. The job's end then
-    /// re-arms the daily schedule. `Installed` marks the install job's
+    /// re-arms the recurring schedule. `Installed` marks the install job's
     /// terminal message and records the bundle to relaunch.
     pub(crate) fn deliver(&mut self, msg: WorkerMsg, now: Instant, wall: SystemTime) -> Delivery {
         let Some(msg) = self.accept(msg) else {
@@ -572,12 +587,12 @@ impl App {
         self.update_view_changed(changed);
     }
 
-    /// `apply_settings_changes`: `[update] enabled` changed. Touches neither
+    /// `apply_settings_changes`: `[update]` changed. Touches neither
     /// the renderer nor its shaping caches.
-    pub(crate) fn update_enabled_changed(&mut self, now: Instant) {
+    pub(crate) fn update_settings_changed(&mut self, old: &UpdateConfig, now: Instant) {
         let changed = self
             .update
-            .set_enabled(self.config.update.enabled, now, SystemTime::now());
+            .apply_settings(old, &self.config.update, now, SystemTime::now());
         self.update_view_changed(changed);
     }
 
@@ -748,18 +763,32 @@ fn outcome_text(state: &UpdateState) -> Option<String> {
 mod tests {
     use super::*;
     use crate::update::release::{Asset, AssetProblem, Release, SelectedAssets};
-    use crate::update::schedule::{CHECK_INTERVAL, ENABLE_DELAY, STARTUP_DELAY};
+    use crate::update::schedule::{ENABLE_DELAY, STARTUP_DELAY};
     use std::time::Duration;
+
+    const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
     fn wall0() -> SystemTime {
         SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_735_689_600)
     }
 
     fn controller(running: &str, enabled: bool, now: Instant) -> UpdateController {
+        let settings = UpdateConfig {
+            enabled,
+            ..UpdateConfig::default()
+        };
+        controller_with_settings(running, &settings, now)
+    }
+
+    fn controller_with_settings(
+        running: &str,
+        settings: &UpdateConfig,
+        now: Instant,
+    ) -> UpdateController {
         UpdateController::new(
             Launch {
                 running,
-                enabled,
+                settings,
                 bundled: false,
                 exe: Path::new("/Users/me/dev/cometty/target/debug/cometty"),
                 staging_dir: Some(PathBuf::from("/tmp/cometty-test/updates")),
@@ -834,7 +863,7 @@ mod tests {
         let c = UpdateController::new(
             Launch {
                 running: "0.4.0",
-                enabled: true,
+                settings: &UpdateConfig::default(),
                 bundled: true,
                 exe: Path::new("/Applications/Cometty.app/Contents/MacOS/cometty"),
                 staging_dir: Some(PathBuf::from("/tmp/cometty-test/updates")),
@@ -995,7 +1024,7 @@ mod tests {
             c.deliver(WorkerMsg::Event { job, event }, now, wall0());
         }
         assert!(matches!(c.state, UpdateState::Staged { .. }));
-        // The check's `Finished` re-arms the daily schedule, which stays
+        // The check's `Finished` re-arms the recurring schedule, which stays
         // suspended while the bundle is staged.
         assert!(!applied(c.deliver(finished(job), now, wall0())));
         assert!(matches!(c.state, UpdateState::Staged { .. }));
@@ -1122,9 +1151,13 @@ mod tests {
     }
 
     #[test]
-    fn check_spawn_error_fails_and_retries_a_day_later() {
+    fn check_spawn_error_retries_after_the_configured_interval() {
         let now = Instant::now();
-        let mut c = controller("0.4.0", true, now);
+        let settings = UpdateConfig {
+            check_interval_hours: 24,
+            ..UpdateConfig::default()
+        };
+        let mut c = controller_with_settings("0.4.0", &settings, now);
         c.begin_check(now, wall0(), noop_wake(), |_, _| {
             Err(io::Error::other("no threads"))
         });
@@ -1136,7 +1169,52 @@ mod tests {
             }
         );
         assert!(c.job.is_none());
+        assert_eq!(c.deadline(), Some(now + 24 * CHECK_INTERVAL));
+    }
+
+    #[test]
+    fn editing_the_interval_keeps_the_armed_deadline_until_the_next_completion() {
+        let now = Instant::now();
+        let wall = wall0();
+        let old = UpdateConfig::default();
+        let new = UpdateConfig {
+            check_interval_hours: 4,
+            ..old.clone()
+        };
+        let mut c = controller_with_settings("0.4.0", &old, now);
+        let first = begin_check(&mut c);
+        c.deliver(finished(first), now, wall);
+        let edit_offset = Duration::from_secs(60);
+        assert!(!c.apply_settings(&old, &new, now + edit_offset, wall + edit_offset));
         assert_eq!(c.deadline(), Some(now + CHECK_INTERVAL));
+
+        let next = begin_check(&mut c);
+        let elapsed = CHECK_INTERVAL + Duration::from_secs(5);
+        c.deliver(finished(next), now + elapsed, wall + elapsed);
+        assert_eq!(c.deadline(), Some(now + elapsed + 4 * CHECK_INTERVAL));
+    }
+
+    #[test]
+    fn editing_the_interval_during_a_manual_check_keeps_the_job() {
+        let now = Instant::now();
+        let wall = wall0();
+        for enabled in [true, false] {
+            let old = UpdateConfig {
+                enabled,
+                ..UpdateConfig::default()
+            };
+            let new = UpdateConfig {
+                check_interval_hours: 6,
+                ..old.clone()
+            };
+            let mut c = controller_with_settings("0.4.0", &old, now);
+            c.request_check(now, wall, noop_wake(), |_, _| Ok(()));
+            let job = c.job.as_ref().unwrap().id;
+            assert!(!c.apply_settings(&old, &new, now, wall));
+            assert_eq!(c.deadline(), None);
+            applied(c.deliver(finished(job), now, wall));
+            assert_eq!(c.deadline(), enabled.then_some(now + 6 * CHECK_INTERVAL));
+        }
     }
 
     #[test]
@@ -1443,7 +1521,7 @@ mod tests {
     }
 
     #[test]
-    fn finished_without_a_result_fails_and_schedules_a_day_out() {
+    fn finished_without_a_result_fails_and_schedules_an_hour_out_by_default() {
         let now = Instant::now();
         let mut c = controller("0.4.0", true, now);
         let job = begin_check(&mut c);
@@ -1468,7 +1546,7 @@ mod tests {
     /// The same holds when the job dies mid-download or mid-verification,
     /// whether or not the worker reports a panic.
     #[test]
-    fn finished_mid_pipeline_fails_and_schedules_a_day_out() {
+    fn finished_mid_pipeline_fails_and_rearms_the_schedule() {
         let stages: [&[Event]; 2] = [
             &[Event::Newer(downloadable(v050())), Event::DownloadStarted],
             &[
@@ -1943,7 +2021,7 @@ mod tests {
             let mut c = UpdateController::new(
                 Launch {
                     running: &running,
-                    enabled: true,
+                    settings: &UpdateConfig::default(),
                     bundled: false,
                     exe: Path::new(""),
                     staging_dir: Some(fx.staging()),
@@ -2038,7 +2116,7 @@ mod tests {
             assert!(busy.notice_changed);
             assert_eq!(c.notice(), None, "no lingering Downloading notice");
             assert!(c.job.is_none(), "Finished ended the job");
-            assert!(c.deadline().is_some(), "the daily schedule is re-armed");
+            assert!(c.deadline().is_some(), "the recurring schedule is re-armed");
             assert_eq!(fetch.requests(), [RequestKind::Feed]);
 
             drop(held);

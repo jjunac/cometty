@@ -1,4 +1,4 @@
-//! Check scheduling: launch delay, daily interval, and sleep-aware due checks
+//! Check scheduling: launch delay, recurring interval, and sleep-aware due checks
 //! (`docs/dev/update.md#state-machine`).
 //!
 //! The [`Scheduler`] is pure: every operation takes the current `Instant` and
@@ -19,14 +19,12 @@ use std::time::{Duration, Instant, SystemTime};
 pub(crate) const STARTUP_DELAY: Duration = Duration::from_secs(5);
 /// Delay from enabling the update setting to the next check.
 pub(crate) const ENABLE_DELAY: Duration = Duration::from_secs(1);
-/// Interval from a check's completion, whatever its outcome, to the next one
-///.
-pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Decides when the next update check is due.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Scheduler {
     enabled: bool,
+    interval: Duration,
     /// Monotonic deadline plus the wall-clock time it stood for.
     next: Option<(Instant, SystemTime)>,
     in_flight: bool,
@@ -45,13 +43,23 @@ fn arm(now: Instant, wall: SystemTime, delay: Duration) -> Option<(Instant, Syst
 impl Scheduler {
     /// Initial setup: the first check is `STARTUP_DELAY` after launch when
     /// enabled, and nothing is scheduled when disabled.
-    pub(crate) fn launch(&mut self, enabled: bool, now: Instant, wall: SystemTime) {
-        self.enabled = enabled;
-        self.next = if enabled {
-            arm(now, wall, STARTUP_DELAY)
-        } else {
-            None
-        };
+    pub(crate) fn new(enabled: bool, interval: Duration, now: Instant, wall: SystemTime) -> Self {
+        Self {
+            enabled,
+            interval,
+            next: if enabled {
+                arm(now, wall, STARTUP_DELAY)
+            } else {
+                None
+            },
+            in_flight: false,
+            suspended: false,
+        }
+    }
+
+    /// Keep the armed deadline; the new interval applies at job completion.
+    pub(crate) fn set_interval(&mut self, interval: Duration) {
+        self.interval = interval;
     }
 
     /// Enabling schedules a check `ENABLE_DELAY` out; disabling
@@ -83,13 +91,13 @@ impl Scheduler {
     }
 
     /// The in-flight job ended with any outcome, failures included: the next
-    /// check is one `CHECK_INTERVAL` after completion when automatic checks
+    /// check is one configured interval after completion when automatic checks
     /// are enabled, or unscheduled when disabled (for example after a manual
     /// check).
     pub(crate) fn job_finished(&mut self, now: Instant, wall: SystemTime) {
         self.in_flight = false;
         self.next = if self.enabled {
-            arm(now, wall, CHECK_INTERVAL)
+            arm(now, wall, self.interval)
         } else {
             None
         };
@@ -126,6 +134,8 @@ impl Scheduler {
 mod tests {
     use super::*;
 
+    const CHECK_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
+
     /// A fixed, realistic wall-clock origin (2025-01-01T00:00:00Z).
     fn wall0() -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_735_689_600)
@@ -133,8 +143,7 @@ mod tests {
 
     fn launched(enabled: bool) -> (Scheduler, Instant, SystemTime) {
         let (now, wall) = (Instant::now(), wall0());
-        let mut s = Scheduler::default();
-        s.launch(enabled, now, wall);
+        let s = Scheduler::new(enabled, CHECK_INTERVAL, now, wall);
         (s, now, wall)
     }
 
@@ -193,7 +202,7 @@ mod tests {
         let (mut s, now, wall) = launched(true);
         s.job_started();
         s.job_finished(now, wall);
-        // Two days of sleep: the wall clock moved, the monotonic clock barely did.
+        // The wall clock moved by more than one interval during sleep.
         let awake = now + Duration::from_secs(10);
         let awake_wall = wall + CHECK_INTERVAL * 2;
         assert!(awake < s.deadline().unwrap());
@@ -237,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn enabling_while_a_manual_job_is_in_flight_arms_daily_after_it_finishes() {
+    fn enabling_while_a_manual_job_is_in_flight_arms_interval_after_it_finishes() {
         let (mut s, now, wall) = launched(false);
         s.job_started();
         let mid = now + Duration::from_secs(2);
@@ -249,7 +258,7 @@ mod tests {
         let done = now + Duration::from_secs(5);
         let done_wall = wall + Duration::from_secs(5);
         s.job_finished(done, done_wall);
-        // Completion schedules the daily interval instead of re-checking after ENABLE_DELAY.
+        // Completion uses the configured interval instead of ENABLE_DELAY.
         assert_eq!(s.deadline(), Some(done + CHECK_INTERVAL));
         assert!(!s.due(done + ENABLE_DELAY, done_wall + ENABLE_DELAY));
         assert!(s.due(done + CHECK_INTERVAL, done_wall + CHECK_INTERVAL));

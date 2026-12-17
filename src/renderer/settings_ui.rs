@@ -561,8 +561,8 @@ fn show_section_footer(
     }
 }
 
-/// Updater status and the manual check button. `[update] enabled` is a
-/// plain row that `ConfigSaver` persists; the button returns `true` on
+/// Updater status and the manual check button. The `[update]` settings are
+/// plain rows that `ConfigSaver` persists; the button returns `true` on
 /// click without mutating `config`, and the panel never touches updater
 /// state directly.
 fn show_update_status(ui: &mut egui::Ui, status: &UpdateStatusView) -> bool {
@@ -910,10 +910,8 @@ mod tests {
         );
     }
 
-    /// Status labels and the check button render from `UpdateStatusView` only
-    /// (no controller).
     #[test]
-    fn updates_section_shows_status_labels() {
+    fn updates_section_shows_interval_control_and_status_labels() {
         let mut settings = panel(SettingsSection::Updates);
         settings.update_status = UpdateStatusView {
             version: "0.4.0".into(),
@@ -928,6 +926,7 @@ mod tests {
         assert!(!out.changed, "painting status alone is not an edit");
         assert!(!out.check_updates, "painting status does not trigger check");
         for text in [
+            "Update check interval (hours)",
             "Current version: 0.4.0",
             "Running from Cargo: notices only.",
             "Last check: up to date",

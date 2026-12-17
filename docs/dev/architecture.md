@@ -334,11 +334,13 @@ dropped, and a `Finished` without a result in a working state becomes a failure.
   with `app::scheduling::earlier` beside the config and session savers.
   `service_update` spawns a check when it is due and never blocks. The deadline is
   absent while disabled, while a check is in flight, and while an update is staged
-  or installing. Otherwise it is a single timer, normally a day out (5 s after
-  launch, 1 s after enabling), so an idle window gains no periodic wakeup.
+  or installing. Otherwise it is one deadline: 5 s after launch, 1 s after
+  enabling, or the configured interval after job completion (1 h by default).
+  There is no separate polling timer.
 - **Housekeeping:** started at the end of `resumed`, after the initial tabs spawn,
   in self-update mode only and regardless of `[update] enabled`.
-- **Settings:** an `[update]` edit calls `update_enabled_changed`. Disabling clears
+- **Settings:** an `[update]` edit calls `update_settings_changed`. An interval
+  edit leaves the current deadline and any running job alone. Disabling clears
   the deadline and cancels and abandons a check, but not housekeeping or a running
   install job. **Check for updates** emits `UpdateAction::CheckNow`, which starts
   an immediate check (even when automatic checks are off) without mutating

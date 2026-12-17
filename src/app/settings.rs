@@ -140,7 +140,7 @@ pub struct ApplyActions {
     pub log: bool,
     /// `[update]` changed. Deliberately not part of `chrome`: an update-only
     /// edit must not reach `Renderer::apply_config` (keeps shaping caches).
-    /// `apply_settings_changes` forwards it to `update_enabled_changed`.
+    /// `apply_settings_changes` forwards it to `update_settings_changed`.
     pub update: bool,
     pub any: bool,
 }
@@ -334,6 +334,7 @@ mod tests {
         assert_eq!(SettingsSection::Updates.title(), "Updates");
         let mut c = Config::default();
         c.update.enabled = false;
+        c.update.check_interval_hours = 24;
         c.font.size = 24.0;
         reset_section(&mut c, SettingsSection::Updates);
         assert_eq!(c.update, Config::default().update);

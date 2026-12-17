@@ -192,6 +192,7 @@ See [Logs, Safety & Troubleshooting](troubleshooting.md#built-in-logs-viewer) fo
 
 | Section / key | Default | Meaning |
 | --- | --- | --- |
-| `update.enabled` | `true` | Check GitHub Releases for a new version 5 s after launch and daily; when running from a writable `Cometty.app` on macOS, also download and stage verified updates in the background for a confirmed **Restart to update** |
+| `update.enabled` | `true` | Check GitHub Releases for a new version 5 s after launch and then at the configured interval; when running from a writable `Cometty.app` on macOS, also download and stage verified updates in the background for a confirmed **Restart to update** |
+| `update.check_interval_hours` | `1` | Whole hours to wait after a check finishes before the next automatic check (`1`–`24`). Editing this setting leaves an already scheduled check unchanged. |
 
 See [Sessions, Updates & What's New](sessions-and-updates.md#automatic-updates-macos) for user-facing update behavior or [Developer Docs → Updates](../dev/update.md) for the technical architecture and trust model.

@@ -44,9 +44,10 @@ By default (`[window] confirm_close = "running"`), Cometty protects active termi
 
 ## Automatic updates (macOS)
 
-Cometty checks GitHub Releases for new published versions about **5 seconds after launch** and every **24 hours** thereafter.
+Cometty checks GitHub Releases for new published versions about **5 seconds after launch**. By default, the next automatic check runs **1 hour after the last check finishes**.
 
 - **Toggle automatic checks:** Clear **Settings → Updates → Check for updates automatically** (or set `[update] enabled = false` in `config.toml`) to stop all automatic network requests.
+- **Change the interval:** Set **Settings → Updates → Update check interval (hours)** (or `[update] check_interval_hours` in `config.toml`) to a whole number from **1 to 24**. The next check stays on schedule; the new interval starts when that check finishes. Set it to `24` for the previous daily cadence.
 - **Manual check on demand:** Click **Settings → Updates → Check for updates** (or choose **Cometty → Check for Updates…** in the macOS menu bar) to check immediately at any time, even when automatic checks are disabled.
 - **Privacy:** Each check fetches only the static `latest.json` release manifest over HTTPS from GitHub Releases, sending solely an `Accept` header and a `User-Agent` header with your Cometty version.
 

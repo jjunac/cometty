@@ -194,7 +194,7 @@ impl App {
         // touched until the event loop runs (housekeeping at the end of
         // `resumed`, checks from `about_to_wait`).
         let update = update::UpdateController::from_env(
-            config.update.enabled,
+            &config.update,
             Instant::now(),
             std::time::SystemTime::now(),
         );
@@ -495,7 +495,7 @@ impl App {
         }
         // Model-only: the renderer and its shaping caches are untouched.
         if actions.update {
-            self.update_enabled_changed(Instant::now());
+            self.update_settings_changed(&old.update, Instant::now());
         }
         // Theme name edits are skipped live while a CLI --theme owns the
         // session; `bold_is_bright` applies live either way.

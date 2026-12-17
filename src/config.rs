@@ -9,6 +9,7 @@
 //! (`--theme`, `--config`).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use cometty_macros::{Settings, SettingsSections};
 use serde::{Deserialize, Serialize};
@@ -755,16 +756,30 @@ pub struct PanesConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Settings)]
 #[serde(default)]
 #[settings(
-    intro = "Checks GitHub for new Cometty releases at launch and once a day. \
+    intro = "Checks GitHub for new Cometty releases after launch and at the configured interval. \
              When running from the app bundle, a verified update is downloaded \
              in the background and installed only after you choose \
              \"Restart to update\"."
 )]
 pub struct UpdateConfig {
-    /// Check GitHub for new releases at launch and daily; in an `.app`
+    /// Check GitHub for new releases at launch and periodically; in an `.app`
     /// bundle, also download and stage them for a confirmed restart.
     #[setting(label = "Check for updates automatically", default = true)]
     pub enabled: bool,
+    #[setting(
+        label = "Update check interval (hours)",
+        hint = "Wait this long after a check finishes before checking again. \
+                Changing the interval does not move an already scheduled check.",
+        range = 1..=24,
+        default = 1
+    )]
+    pub check_interval_hours: u64,
+}
+
+impl UpdateConfig {
+    pub(crate) fn check_interval(&self) -> Duration {
+        Duration::from_secs(self.check_interval_hours * 60 * 60)
+    }
 }
 
 /// The whole config file. Field order is the Settings sidebar order; each
@@ -1301,6 +1316,7 @@ mod tests {
         // Older files predate the `[update]` table entirely.
         let no_table = load("no-table.toml", "[theme]\nname=\"vscode\"\n");
         assert!(no_table.update.enabled);
+        assert_eq!(no_table.update.check_interval_hours, 1);
         assert_eq!(no_table.theme.name, "vscode");
         // An `[update]` table without `enabled` also keeps the default.
         let no_key = load("no-key.toml", "[update]\n");
@@ -1308,7 +1324,17 @@ mod tests {
         // An explicit opt-out survives load and sanitize.
         let off = load("off.toml", "[update]\nenabled=false\n");
         assert!(!off.update.enabled);
+        assert_eq!(off.update.check_interval_hours, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_check_interval_keeps_valid_values_and_clamps_out_of_range_values() {
+        for (hours, expected) in [(0, 1), (12, 12), (25, 24)] {
+            let config: Config =
+                toml::from_str(&format!("[update]\ncheck_interval_hours={hours}\n")).unwrap();
+            assert_eq!(config.sanitized().update.check_interval_hours, expected);
+        }
     }
 
     #[test]

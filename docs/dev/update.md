@@ -108,7 +108,7 @@ jobs within one process and across instances. On a busy lock:
 
 | Holder that gave up | Result |
 | --- | --- |
-| Check job | Ends quietly (`debug`); state stays `Available`, which shows no notice once the job has ended (the progress notice disappears with it); next check in 24 h. The holder is another instance's job, which stages the release for both |
+| Check job | Ends quietly (`debug`); state stays `Available`, which shows no notice once the job has ended (the progress notice disappears with it); the next automatic check uses the configured interval. The holder is another instance's job, which stages the release for both |
 | Housekeeping | Skipped for this launch |
 | Install job | `Staged` with the failure: the Ready notice explains it and Restart can retry |
 
@@ -278,8 +278,8 @@ Controller rules ([`app/update.rs`](../../src/app/update.rs)):
   "Later" dismissal so an explicitly requested check surfaces the release again.
   When automatic checks are disabled, finishing a manual check leaves no
   follow-up deadline scheduled; when enabled, it consumes any pending deadline
-  and re-arms the 24 h cadence on completion.
-- **Schedule.** The end of a check or install job re-arms the daily schedule
+  and re-arms the configured interval on completion.
+- **Schedule.** The end of a check or install job re-arms the recurring schedule
   when automatic checks are enabled, whatever the outcome (when disabled, no
   deadline is stored). A spawn error is `Failed(Spawn)` and follows the same
   rule.
@@ -294,7 +294,10 @@ Controller rules ([`app/update.rs`](../../src/app/update.rs)):
   at most once.
 - **Scheduler.**
   - Deadlines are `(Instant, SystemTime)` pairs: 5 s after construction, 1 s
-    after enabling, and 24 h after each finished check or install job.
+    after enabling, and `[update] check_interval_hours` (1–24 hours, default 1)
+    after each finished check or install job. An interval-only edit updates the
+    duration used at job completion without changing an armed deadline or
+    interrupting a job in flight.
   - A check is due when either clock passes its half. On macOS `Instant` stops
     during sleep, so the first loop turn after waking runs an overdue check.
   - It is suspended while Staged or Installing, so "Later" leaves checks off
@@ -326,7 +329,7 @@ selectable. Clicking never takes egui focus or IME from the terminal.
   choosing it on the progress notice also hides that version's Ready notice.
 - The progress notice shows only while a job is in flight. The controller hides
   it (and repaints) when a job ends with the state still `Available`, for
-  example after a busy staging lock, so it never lingers for 24 h.
+  example after a busy staging lock, so it does not linger until the next check.
 
 After a relaunch (or any launch of a newer version), the separate
 [What's new window](architecture.md#whats-new-after-an-upgrade) shows the
@@ -429,7 +432,7 @@ read, and refuses the first byte past the cap.
 | Any other ureq error | `Http` |
 | A body over its cap | `TooLarge` |
 
-Each of these failures is retried at the next daily check.
+Each of these failures is retried at the next automatic check when enabled.
 
 ## Test coverage and open work
 
